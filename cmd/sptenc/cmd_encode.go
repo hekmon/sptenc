@@ -396,7 +396,8 @@ var encodeCommand = &cli.Command{
 			fmt.Fprintf(bypass, "\tDetected %d scenes in %s\n",
 				1+len(scenes), time.Since(start).Round(time.Second),
 			)
-			// Apply min-segment-length filter if requested.
+			// Apply min-segment-length filter if requested: the second step of core.SelectScenes, the
+			// detection applied the threshold (see there why SelectScenes itself must not be called here)
 			if minSegLen := cmd.Duration(minSegmentLengthFlagName); minSegLen > 0 {
 				var filtered []ffmpeg.Scene
 				if filtered, err = pipeline.FilterShortScenes(scenes, videoStream.RFrameRate, totalDuration, minSegLen); err != nil {

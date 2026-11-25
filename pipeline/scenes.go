@@ -8,7 +8,8 @@ import (
 )
 
 // FilterShortScenes wraps core.FilterShortScenes, handling the type conversion
-// between ffmpeg.Scene and core.Scene.
+// between ffmpeg.Scene and core.Scene. It is how encode and split select their scenes after a
+// detection that applied their threshold (see core.SelectScenes, WHO CALLS IT).
 func FilterShortScenes(scenes []ffmpeg.Scene, frameRate string, totalDuration, minDuration time.Duration) ([]ffmpeg.Scene, error) {
 	if minDuration <= 0 || len(scenes) == 0 {
 		return scenes, nil

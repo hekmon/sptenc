@@ -54,7 +54,7 @@ func TestSceneDetectorProperties(t *testing.T) {
 		formattedThreshold, score  string // of 24.2765 and 24.277
 		reusable, reusableAtSearch float64
 	}{
-		{SceneDetectorScdet, 0, 100, 10, 8, 40, "24.2765", "24.28", 24.2765, 8},
+		{SceneDetectorScdet, 0, 100, 10, 8, 40, "24.2765", "24.277", 24.2765, 8},
 		// scores rounded and compared rounded by sptenc: the score is its own reusable threshold
 		{SceneDetectorTransNetV2, 0.3, 1, 0.5, 0.3, 0.9, "24.2765", "24.2770", 24.277, 0.3},
 	} {
@@ -137,6 +137,11 @@ func TestSceneDetectorEntriesComplete(t *testing.T) {
 		}
 		if p.scoreDecimals < 0 || p.thresholdDecimals < -1 {
 			t.Errorf("%s: invalid decimals %+v", d, p)
+		}
+		// scores are printed at the resolution the detector reports them: no decimal lost, none
+		// made up (a score one step above another prints differently, and reads back as itself)
+		if step := math.Pow10(-p.scoreDecimals); math.Abs(step-p.scoreResolution) > step/1e6 {
+			t.Errorf("%s: scores printed with %d decimals, reported at a resolution of %v", d, p.scoreDecimals, p.scoreResolution)
 		}
 	}
 }
@@ -252,6 +257,33 @@ func TestReusableThreshold_SameSelection(t *testing.T) {
 		if len(fromScore) != len(fromThreshold) {
 			t.Errorf("score %v: %d scenes from the score but %d from the reusable threshold",
 				scene.Score, len(fromScore), len(fromThreshold))
+		}
+	}
+}
+
+// The scores of a scene list are printed at the resolution the detector reports them, so that
+// two scores one step apart print apart, and the rule of the reusable threshold reads as it
+// computes: half a step under the score for scdet, the score itself for TransNetV2.
+func TestFormatScoreResolution(t *testing.T) {
+	for _, tc := range []struct {
+		detector SceneDetector
+		scores   []float64
+		printed  []string
+		rule     string
+	}{
+		{SceneDetectorScdet, []float64{7.398, 7.399, 100, 0.001}, []string{"7.398", "7.399", "100.000", "0.001"},
+			"half a 0.001 step under the score: scdet compares the threshold with the unrounded score"},
+		{SceneDetectorTransNetV2, []float64{0.6123, 0.6124, 1, 0.3}, []string{"0.6123", "0.6124", "1.0000", "0.3000"},
+			"the score itself: transnetv2 compares the threshold with the score as printed"},
+		{"", []float64{7.398}, []string{"7.398"}, "the score itself"},
+	} {
+		for i, score := range tc.scores {
+			if got := tc.detector.FormatScore(score); got != tc.printed[i] {
+				t.Errorf("%q: score %v: expected %q, got %q", tc.detector, score, tc.printed[i], got)
+			}
+		}
+		if got := tc.detector.ReusableThresholdRule(); got != tc.rule {
+			t.Errorf("%q: expected the rule %q, got %q", tc.detector, tc.rule, got)
 		}
 	}
 }

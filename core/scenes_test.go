@@ -543,7 +543,8 @@ func TestGetCandidates(t *testing.T) {
 		t.Errorf("expected 4 candidates without minimum duration, got %v", candidates)
 	}
 
-	// Each candidate must be what SelectScenes (so encode) gives for its threshold.
+	// Each candidate must be what SelectScenes gives for its threshold (what encode gives at its
+	// reusable threshold is held by pipeline/scenes_selection_test.go).
 	for _, candidate := range mustCandidates(t, scenes, 100, total, minDuration) {
 		if !sameBoundaries(candidate.Scenes, mustSelect(t, scenes, candidate.Threshold, total, minDuration)) {
 			t.Errorf("candidate %v does not match SelectScenes", candidate.Threshold)

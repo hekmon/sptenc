@@ -9,7 +9,8 @@ import (
 
 // FilterShortScenes removes scene boundaries that would create segments shorter
 // than minDuration. It is applied after scene detection and threshold filtering
-// but before splitting, so the QP search and VMAF evaluation operate on
+// (SelectScenes explains why in that order, and who applies it how) but before
+// splitting, so the QP search and VMAF evaluation operate on
 // segments that are long enough to be encoder-meaningful and to yield
 // statistically valid percentile metrics (p1 needs ≥100 frames, p5 needs ≥20).
 // frameRate is the rate of the video stream, as ffprobe writes it ("num/den"):
@@ -196,12 +197,62 @@ type Candidate struct {
 
 // SelectScenes returns the scene boundaries a given threshold produces: boundaries scoring
 // below the threshold are dropped first, then the ones creating segments shorter than
-// minDuration are merged (see FilterShortScenes).
+// minDuration are merged (see FilterShortScenes). The input is never modified, every call
+// starts from the full list.
 //
-// Every command must get its scenes this way, in this order: the threshold picks the cuts,
-// the minimum duration is a guardrail applied on the cuts that were picked. The input is
-// never modified, every call starts from the full list: GetCandidates explains why both
-// points are load-bearing.
+// This is the rule every command cuts by, in this order: the threshold picks the cuts, the
+// minimum duration is a guardrail applied on the cuts that were picked. The sections below
+// explain why both the order and the full list are load-bearing.
+//
+// # WHO CALLS IT, AND WHO APPLIES THE RULE WITHOUT IT
+//
+// The threshold searches (thresholds, batchsearch) call it, through GetCandidates, on the list
+// detected at their minimum threshold. encode and split do not: they detect at their own
+// threshold, so the detection itself drops the boundaries scoring below it, and they merge with
+// FilterShortScenes on what it returns, which is the full list for that threshold. Same steps,
+// same order, the threshold applied by the detector instead of here.
+//
+// They must not call it: this function compares the threshold with the score sptenc knows, and
+// for scdet that is the score ffmpeg prints, rounded to 3 decimals, while ffmpeg compared the
+// threshold with the real one. A boundary scoring 24.27745, printed 24.277, is kept by ffmpeg
+// at a threshold of 24.2774, and would be dropped again here. TransNetV2 compares the threshold
+// with the score it reports (see pipeline.DetectScenesTransNetV2), so both ways agree there.
+//
+// The two paths give the same scenes because a search never reports a score as the threshold
+// to reuse, but the threshold that makes the detection keep exactly the boundaries this function
+// kept (pipeline.SceneDetector.ReusableThreshold). TestSelectionPaths_Scdet and
+// TestSelectionPaths_TransNetV2 (pipeline/scenes_selection_test.go) hold them together: every
+// candidate's scenes, detected again at its reusable threshold and merged as encode does, are the
+// candidate's scenes.
+//
+// # WHY THE THRESHOLD FIRST AND THE MERGE AFTER, PER THRESHOLD, NOT ONCE ON THE FULL LIST
+//
+// Merging once upfront then applying each threshold is simpler and was the original design.
+// It is wrong. Which segments are too short depends on which markers are kept, so it
+// depends on the threshold (markers at time/score 8s/40, 10s/15 and 40s/35, 5s minimum):
+//
+//	threshold 15: 8s, 10s, 40s -> the 8s-10s segment is too short -> the merge removes the 8s marker
+//	threshold 35: 8s, 40s      -> nothing is too short            -> no merge at all
+//
+// Merging is not a cleanup of the markers list, it is a repair of one particular set of
+// markers. The upfront merge is the repair threshold 15 needs. Reused for every threshold, it
+// removes the 8s marker for 35 and 40 too, where it was never an issue: a weak marker (10s/15)
+// deletes a strong one (8s/40) before being dropped itself by the threshold. Consequences:
+//   - a search measures file sizes on scenes poorer than they should be (on a simulated
+//     95 min film, about a hundred markers scoring 40+ were lost this way at each candidate);
+//   - the scenes of a threshold depend on the minimum threshold used for detection, which is
+//     only supposed to bound the search;
+//   - the best threshold of a search does not give the same scenes once handed to encode, which
+//     only ever sees the markers at or above its own threshold. Finding a threshold on one
+//     episode to encode the rest of the season is the main use of a search.
+//
+// # WHY EVERY SELECTION STARTS FROM THE FULL LIST, NOT FROM THE PREVIOUS RESULT
+//
+// Chaining (dropping the next scores from the already merged list of a lower threshold) looks
+// equivalent. It is not: it has the same flaw as the upfront merge, one step at a time, and adds
+// another one: the scenes of a threshold would depend on which thresholds were computed before
+// it (in a search, on minDrop and maxCandidates). Starting from the full list, the scenes of a
+// threshold depend on two things only: the threshold and the minimum duration.
 func SelectScenes(scenes []Scene, threshold float64, frameRate string, totalDuration, minDuration time.Duration) ([]Scene, error) {
 	selected := make([]Scene, 0, len(scenes))
 	for _, scene := range scenes {
@@ -233,37 +284,16 @@ func SelectScenes(scenes []Scene, threshold float64, frameRate string, totalDura
 // when the line crosses a score, and only then: any threshold between 15 and 35 gives exactly
 // what 35 gives. Scores are the only thresholds worth testing.
 //
-// # WHY SHORT SEGMENTS ARE MERGED PER CANDIDATE, NOT ONCE ON THE FULL LIST
+// # THE SCENES OF A CANDIDATE
 //
-// Merging once upfront then applying each threshold is simpler and was the original design.
-// It is wrong. Which segments are too short depends on which markers are kept, so it
-// depends on the candidate (5s minimum in this example):
-//
-//	candidate 15: 8s, 10s, 40s -> the 8s-10s segment is too short -> the merge removes the 8s marker
-//	candidate 35: 8s, 40s      -> nothing is too short            -> no merge at all
-//
-// Merging is not a cleanup of the markers list, it is a repair of one particular set of
-// markers. The upfront merge is the repair candidate 15 needs. Reused for every candidate, it
-// removes the 8s marker for 35 and 40 too, where it was never an issue: a weak marker (10s/15)
-// deletes a strong one (8s/40) before being dropped itself by the threshold. Consequences:
-//   - the search measures file sizes on scenes poorer than they should be (on a simulated
-//     95 min film, about a hundred markers scoring 40+ were lost this way at each candidate);
-//   - the scenes of a candidate depend on the minimum threshold used for detection, which is
-//     only supposed to bound the search;
-//   - the best threshold does not give the same scenes once handed to encode, which only ever
-//     sees the markers at or above its own threshold. Finding a threshold on one episode to
-//     encode the rest of the season is the main use of a search.
-//
-// # WHY EACH CANDIDATE STARTS FROM THE FULL LIST, NOT FROM THE PREVIOUS CANDIDATE RESULT
-//
-// Chaining (dropping the next scores from the already merged list of the previous candidate)
-// looks equivalent. It is not: it has the same flaw as the upfront merge, one step at a
-// time, and adds another one: the scenes of a candidate would depend on which candidates were
-// computed before it, so on minDrop and maxCandidates.
-//
-// Starting from the full list, the scenes of a candidate depend on two things only: the
-// threshold and the minimum duration. This is exactly what encode computes (SelectScenes), so
-// a candidate is reproducible by construction. TestGetCandidates enforces it.
+// Each candidate gets the scenes SelectScenes gives for its threshold, from the full list:
+// SelectScenes explains why the short segments are merged per candidate and not once upfront,
+// and why each candidate starts from the full list and not from the previous candidate result.
+// So the scenes of a candidate depend on its threshold and the minimum duration only, not on
+// the candidates computed before it: exactly what encode computes with that threshold (once
+// made reusable, see SelectScenes), so a candidate is reproducible by construction.
+// TestGetCandidates enforces the first point (each candidate is what SelectScenes gives), the
+// TestSelectionPaths tests the second (what encode gives).
 //
 // # WHY EVERY UNIQUE SCORE IS COMPUTED BEFORE THINNING OUT, NOT AFTER
 //

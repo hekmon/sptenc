@@ -95,9 +95,10 @@ func detectorPropertiesOf(d SceneDetector) detectorProperties {
 			defaultSearchMax: scdetMaxThresholdDefault,
 			// scores read from ffmpeg's log lines, rounded to 3 decimals there
 			scoreResolution: ffmpeg.SceneScoreResolution,
-			// a scene list only has to tell the boundaries apart, a threshold is pasted back:
-			// every decimal it has (a reusable threshold has one more than the scores)
-			scoreDecimals:     2,
+			// a score as ffmpeg reports it, every decimal of its resolution: a listed score must be
+			// told from its neighbours and turned into a threshold (ReusableThreshold); a
+			// threshold is pasted back: every decimal it has (a reusable one has one more)
+			scoreDecimals:     3,
 			thresholdDecimals: -1,
 		}
 	case SceneDetectorTransNetV2:
@@ -297,13 +298,29 @@ func (d SceneDetector) FormatThreshold(threshold float64) string {
 	return strconv.FormatFloat(threshold, 'f', p.thresholdDecimals, 64)
 }
 
-// FormatScore formats a score of the detector for display in a scene list, where it only has to
-// tell the boundaries apart, not be pasted back (FormatThreshold is for that). An unknown detector
-// gets every decimal the value has.
+// FormatScore formats a score of the detector for display in a scene list, at the resolution the
+// detector reports it (scoreResolution): a listed score can be told from its neighbours and turned
+// into the threshold keeping its scene (ReusableThreshold, printed by FormatThreshold). An unknown
+// detector gets every decimal the value has.
 func (d SceneDetector) FormatScore(score float64) string {
 	p := detectorPropertiesOf(d)
 	if !p.known {
 		return strconv.FormatFloat(score, 'f', -1, 64)
 	}
 	return strconv.FormatFloat(score, 'f', p.scoreDecimals, 64)
+}
+
+// ReusableThresholdRule tells in a few words how ReusableThreshold turns a score into a threshold,
+// and why, for the line under a scene list.
+func (d SceneDetector) ReusableThresholdRule() string {
+	p := detectorPropertiesOf(d)
+	switch {
+	case !p.known || p.scoreResolution <= 0:
+		return "the score itself"
+	case p.thresholdOnReportedScore:
+		return fmt.Sprintf("the score itself: %s compares the threshold with the score as printed", d)
+	default:
+		return fmt.Sprintf("half a %s step under the score: %s compares the threshold with the unrounded score",
+			strconv.FormatFloat(p.scoreResolution, 'f', -1, 64), d)
+	}
 }

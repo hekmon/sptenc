@@ -242,7 +242,8 @@ var splitCommand = &cli.Command{
 		)
 		printSceneStats(bypass, scenes, duration, stats.VideoTrack())
 
-		// Apply min-segment-length filter if requested.
+		// Apply min-segment-length filter if requested: the second step of core.SelectScenes, the
+		// detection applied the threshold (see there why SelectScenes itself must not be called here)
 		if minSegLen := cmd.Duration(minSegmentLengthFlagName); minSegLen > 0 {
 			var filtered []ffmpeg.Scene
 			if filtered, err = pipeline.FilterShortScenes(scenes, videoStream.RFrameRate, duration, minSegLen); err != nil {
@@ -256,7 +257,7 @@ var splitCommand = &cli.Command{
 		}
 
 		if cmd.Bool(listScenesFlagName) {
-			printScenesList(bypass, detector, scenes, duration)
+			printScenesList(bypass, detector, threshold, scenes, duration)
 			return
 		}
 
@@ -352,8 +353,10 @@ func printSceneStats(bypass io.Writer, scenes []ffmpeg.Scene, totalDuration time
 }
 
 // printScenesList prints each scene with its start frame, time marker, duration,
-// and the score of the boundary that starts it (if any).
-func printScenesList(bypass io.Writer, detector pipeline.SceneDetector, scenes []ffmpeg.Scene, totalDuration time.Duration) {
+// and the score of the boundary that starts it (if any), then the threshold keeping
+// the first listed boundary and the stronger ones (see pipeline.SceneDetector.ReusableThreshold),
+// threshold being the one the scenes were detected with.
+func printScenesList(bypass io.Writer, detector pipeline.SceneDetector, threshold float64, scenes []ffmpeg.Scene, totalDuration time.Duration) {
 	if len(scenes) == 0 {
 		fmt.Fprintln(bypass, "\nNo scene boundaries detected.")
 		fmt.Fprintf(bypass, "1 scene, duration %s\n", totalDuration.Round(time.Millisecond))
@@ -407,6 +410,10 @@ func printScenesList(bypass io.Writer, detector pipeline.SceneDetector, scenes [
 	out.WriteString("\nScenes:\n")
 	out.WriteString(buff.String())
 	fmt.Fprintf(&out, "%d scene(s), %d boundary(ies)\n", 1+len(scenes), len(scenes))
+	// A threshold is on the scale of its detector: the flags to paste name both
+	fmt.Fprintf(&out, "Reuse a scene with encode or split, with the same --%s: %s keeps scene 2 and the stronger ones (%s)\n",
+		minSegmentLengthFlagName, reuseThresholdFlags(detector, detector.ReusableThreshold(scenes[0].Score, threshold)),
+		detector.ReusableThresholdRule())
 	fmt.Fprint(bypass, out.String())
 }
 
