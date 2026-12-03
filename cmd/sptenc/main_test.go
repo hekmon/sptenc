@@ -2,9 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/urfave/cli/v3"
 )
 
 // sptencMainEnv makes the test binary run sptenc itself (main), on the arguments given after its
@@ -13,12 +17,49 @@ import (
 // of the tests.
 const sptencMainEnv = "SPTENC_TEST_RUN_MAIN"
 
+// sptencBeforeEnv makes the test binary run sptenc on the arguments given after its name, as
+// sptencMainEnv does, the action of the command its value names replaced by one printing
+// beforeOnlyPassed: the start-up of that command (its flags, sptenc's and its own Before) run for
+// real in a process of its own, without the work of the command.
+const sptencBeforeEnv = "SPTENC_TEST_RUN_BEFORE"
+
+// beforeOnlyPassed is what the action printed under sptencBeforeEnv prints.
+const beforeOnlyPassed = "start-up passed, action not run"
+
 func TestMain(m *testing.M) {
 	if os.Getenv(sptencMainEnv) != "" {
 		main()
 		os.Exit(0)
 	}
+	if name := os.Getenv(sptencBeforeEnv); name != "" {
+		os.Exit(runBeforeOnly(name))
+	}
 	os.Exit(m.Run())
+}
+
+// runBeforeOnly runs sptenc on the arguments of the process, the action of the command named
+// replaced by one printing beforeOnlyPassed, and returns the exit status.
+func runBeforeOnly(name string) int {
+	root := rootCommand()
+	found := false
+	for _, command := range root.Commands {
+		if command.Name == name {
+			command.Action = func(ctx context.Context, cmd *cli.Command) error {
+				fmt.Println(beforeOnlyPassed)
+				return nil
+			}
+			found = true
+		}
+	}
+	if !found {
+		fmt.Fprintf(os.Stderr, "no command %q\n", name)
+		return 2
+	}
+	if err := root.Run(context.Background(), os.Args); err != nil {
+		fmt.Fprintf(os.Stderr, "FATAL ERROR: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 // TestVersion: --version prints the version of sptenc, then TransNetV2's notice (its licence, its

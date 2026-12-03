@@ -223,19 +223,47 @@ func TestDetectScenesTransNetV2Failures(t *testing.T) {
 	})
 }
 
+// sptencGoroutines returns the stacks of the goroutines running code of sptenc or started by it,
+// by their header ("goroutine 42"), the caller's excepted.
+func sptencGoroutines() map[string]string {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	stacks := make(map[string]string)
+	for i, stack := range strings.Split(string(buf), "\n\n") {
+		if i == 0 {
+			continue // the caller, listed first
+		}
+		if strings.Contains(stack, "github.com/hekmon/sptenc/") {
+			header, _, _ := strings.Cut(stack, " [")
+			stacks[header] = stack
+		}
+	}
+	return stacks
+}
+
 // TestDetectScenesTransNetV2Cancel cancels for real the detection of a clip while a window is
 // being scored (the scorer blocked until released): the detection waits for that window, then
 // ends with the context's error, the scorer is not called again, ffmpeg is reaped (ps does not
-// know its PID anymore, not even as a zombie) and no goroutine is left. Skipped without pgrep and
-// ps.
+// know its PID anymore, not even as a zombie) and no goroutine is left: neither more goroutines
+// than before the clip was made (taken after it, the count held a goroutine of its ffmpeg run
+// still ending, which hid one left by the detection), nor any goroutine running code of sptenc or
+// started by it that was not there before. Skipped without pgrep and ps.
 func TestDetectScenesTransNetV2Cancel(t *testing.T) {
 	for _, bin := range []string{"pgrep", "ps"} {
 		if _, err := exec.LookPath(bin); err != nil {
 			t.Skipf("%s not found: %s", bin, err)
 		}
 	}
-	path := markersClip(t, 400, map[int]byte{23: 255, 161: 200, 301: 220})
 	goroutines := runtime.NumGoroutine()
+	sptencBefore := sptencGoroutines()
+	path := markersClip(t, 400, map[int]byte{23: 255, 161: 200, 301: 220})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var calls atomic.Int64
@@ -289,11 +317,22 @@ func TestDetectScenesTransNetV2Cancel(t *testing.T) {
 			t.Errorf("the ffmpeg process %s is still there (state %s)", pid, strings.TrimSpace(string(output)))
 		}
 	}
-	for deadline := time.Now().Add(time.Second); runtime.NumGoroutine() > goroutines && time.Now().Before(deadline); {
+	left := func() (stacks []string) {
+		for header, stack := range sptencGoroutines() {
+			if _, before := sptencBefore[header]; !before {
+				stacks = append(stacks, stack)
+			}
+		}
+		return
+	}
+	for deadline := time.Now().Add(time.Second); (runtime.NumGoroutine() > goroutines || len(left()) > 0) && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if n := runtime.NumGoroutine(); n > goroutines {
 		t.Errorf("%d goroutines left after the detection, %d before", n, goroutines)
+	}
+	if stacks := left(); len(stacks) > 0 {
+		t.Errorf("%d goroutines of sptenc left after the detection:\n%s", len(stacks), strings.Join(stacks, "\n\n"))
 	}
 }
 

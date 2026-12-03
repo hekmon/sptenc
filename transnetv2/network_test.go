@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"go/ast"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io"
 	"math"
 	"os"
@@ -245,14 +247,25 @@ func TestProbabilitiesSHA256WithoutFusion(t *testing.T) {
 }
 
 // TestNoArchitectureMath: the code of the package calls neither math.Exp, which has assembly
-// implementations on amd64 and arm64, nor math.FMA (see WHY EVERY PRODUCT IS ROUNDED BEFORE IT IS
-// ADDED in the package documentation).
+// implementations on amd64 and arm64, nor math.FMA, and leaves no product of floating-point values
+// to the compiler's fusion of multiply-adds: a product that is an operand of an addition or a
+// subtraction (through parentheses and a unary sign, or as what += and -= add) is converted to its
+// own type first (see WHY EVERY PRODUCT IS ROUNDED BEFORE IT IS ADDED in the package
+// documentation). The source is read, not the bits: a product left unconverted changes the
+// probabilities only where the compiler fuses it and the fused result rounds otherwise, which the
+// fixture of TestProbabilitiesSHA256 does not always reach (removing the conversions of the sums
+// of exp left its SHA-256 as committed, on darwin/arm64), and a product of two float32 values
+// computed in float64 is exact, the same bits fused or not, as in the norms of the network. Not
+// covered: a product stored in a variable or in memory, then added by another expression, which
+// the specification lets the compiler fuse too (the one product of the package stored without a
+// conversion, the alpha of a batch norm, is only ever multiplied).
 func TestNoArchitectureMath(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
+	var parsed []*ast.File
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -261,10 +274,76 @@ func TestNoArchitectureMath(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		parsed = append(parsed, file)
 		ast.Inspect(file, func(n ast.Node) bool {
 			if sel, ok := n.(*ast.SelectorExpr); ok {
 				if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "math" && (sel.Sel.Name == "Exp" || sel.Sel.Name == "FMA") {
 					t.Errorf("%s: math.%s", fset.Position(sel.Pos()), sel.Sel.Name)
+				}
+			}
+			return true
+		})
+	}
+	// The types of the expressions, to tell a product of floating-point values from one of
+	// integers or of constants (computed exactly by the compiler)
+	info := &types.Info{Types: make(map[ast.Expr]types.TypeAndValue)}
+	conf := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
+	if _, err = conf.Check("transnetv2", fset, parsed, info); err != nil {
+		t.Fatal(err)
+	}
+	floatProduct := func(e ast.Expr) (*ast.BinaryExpr, bool) {
+		product, ok := e.(*ast.BinaryExpr)
+		if !ok || product.Op != token.MUL {
+			return nil, false
+		}
+		tv := info.Types[product]
+		basic, ok := tv.Type.Underlying().(*types.Basic)
+		return product, ok && tv.Value == nil && basic.Info()&types.IsFloat != 0
+	}
+	// checkOperand reports an operand of an addition or a subtraction that is a product, or a
+	// product converted to another type than its own.
+	checkOperand := func(operand ast.Expr) {
+		for {
+			switch e := operand.(type) {
+			case *ast.ParenExpr:
+				operand = e.X
+				continue
+			case *ast.UnaryExpr:
+				if e.Op == token.SUB || e.Op == token.ADD {
+					operand = e.X
+					continue
+				}
+			}
+			break
+		}
+		if product, ok := floatProduct(operand); ok {
+			t.Errorf("%s: a product added or subtracted without being converted first", fset.Position(product.Pos()))
+			return
+		}
+		call, ok := operand.(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 || !info.Types[call.Fun].IsType() {
+			return
+		}
+		arg := call.Args[0]
+		for paren, ok := arg.(*ast.ParenExpr); ok; paren, ok = arg.(*ast.ParenExpr) {
+			arg = paren.X
+		}
+		if product, ok := floatProduct(arg); ok && !types.Identical(info.Types[call.Fun].Type, info.Types[product].Type) {
+			t.Errorf("%s: a %s product converted to %s before it is added or subtracted, not to its own type",
+				fset.Position(product.Pos()), info.Types[product].Type, info.Types[call.Fun].Type)
+		}
+	}
+	for _, file := range parsed {
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch e := n.(type) {
+			case *ast.BinaryExpr:
+				if e.Op == token.ADD || e.Op == token.SUB {
+					checkOperand(e.X)
+					checkOperand(e.Y)
+				}
+			case *ast.AssignStmt:
+				if e.Tok == token.ADD_ASSIGN || e.Tok == token.SUB_ASSIGN {
+					checkOperand(e.Rhs[0])
 				}
 			}
 			return true
