@@ -203,7 +203,7 @@ func TestSceneThresholdTexts(t *testing.T) {
 		{defaultSearchRanges(), "scdet 8–40, transnetv2 0.3–0.9"},
 		{detectorUsage(), "Scene detector, whose scale the thresholds are on. " +
 			"scdet: ffmpeg's scdet filter, thresholds 0-100, default 10, search 8-40; " +
-			"transnetv2: the TransNetV2 neural network, run by its helper sptenc-detector-transnetv2 (see --transnetv2-path), " +
+			"transnetv2: the TransNetV2 neural network, run inside sptenc, " +
 			"thresholds 0.3-1, default 0.5, search 0.3-0.9, provisional defaults"},
 	} {
 		if tc.got != tc.want {

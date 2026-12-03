@@ -14,7 +14,6 @@ import (
 	"github.com/hekmon/sptenc/ffmpeg"
 	"github.com/hekmon/sptenc/metadata"
 	"github.com/hekmon/sptenc/pipeline"
-	"github.com/hekmon/sptenc/transnetv2"
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/hekmon/cunits/v3"
@@ -211,15 +210,6 @@ var encodeCommand = &cli.Command{
 			if cmd.String(originalFileFlagName) != "" {
 				return ctx, errors.New("--original-file can not be used when input path is a single file")
 			}
-			// The helper of the detector, if it has one: a file is the only input whose scenes are
-			// detected (see checkSceneDetector)
-			detector, err := sceneDetector(cmd)
-			if err != nil {
-				return ctx, err
-			}
-			if _, err = checkSceneDetector(ctx, detector); err != nil {
-				return ctx, err
-			}
 		} else {
 			// Directory input: need original file for remuxing audio/subs
 			if cmd.String(originalFileFlagName) == "" {
@@ -384,11 +374,6 @@ var encodeCommand = &cli.Command{
 			start := time.Now()
 			scenesConfig := decoderCfg.ToScenesDetectionConfig()
 			scenesConfig.RGBToYUV = sourceRGBToYUV
-			// the helper that detects them, for the tags (checked in Before already)
-			var helper *transnetv2.VersionInfo
-			if helper, err = checkSceneDetector(ctx, detector); err != nil {
-				return
-			}
 			if scenes, err = liveDetectScenes(ctx, detector, inputPath, threshold, totalDuration,
 				videoStream.RFrameRate, cmd.Bool(debugFlagName), scenesConfig); err != nil {
 				return fmt.Errorf("failed to detect scenes: %w", err)
@@ -409,7 +394,7 @@ var encodeCommand = &cli.Command{
 				}
 				scenes = filtered
 			}
-			sceneCuts = newSceneCuts(detector, threshold, cmd.Duration(minSegmentLengthFlagName), helper)
+			sceneCuts = newSceneCuts(detector, threshold, cmd.Duration(minSegmentLengthFlagName))
 			// The master, written cut into its segments: see createMasterSegments
 			if sourceTotalFrames, err = createMasterSegments(ctx, inputPath, workingDir, scenes,
 				cmd.Bool(debugFlagName), decoderCfg, sourceRGBToYUV); err != nil {

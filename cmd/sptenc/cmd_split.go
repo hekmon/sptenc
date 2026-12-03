@@ -107,14 +107,6 @@ var splitCommand = &cli.Command{
 		if err := checkFFProbe(ctx); err != nil {
 			return ctx, err
 		}
-		// The helper of the detector, if it has one (see checkSceneDetector)
-		detector, err := sceneDetector(cmd)
-		if err != nil {
-			return ctx, err
-		}
-		if _, err = checkSceneDetector(ctx, detector); err != nil {
-			return ctx, err
-		}
 		// Check arguments
 		if cmd.Bool(listScenesFlagName) {
 			if cmd.Args().Len() != 1 {

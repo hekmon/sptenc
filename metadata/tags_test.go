@@ -131,8 +131,9 @@ func TestGenerateTags(t *testing.T) {
 
 // TestGenerateTagsSceneCuts checks the scene tags: written with the cuts of a detection (encode on
 // a file, batchsearch), none for a pre-split directory, the other tags the same either way. The
-// helper's version and model are written for a detector with a helper alone (transnetv2), never
-// for scdet, even when the fields are set.
+// SHA-256 of TransNetV2's weights is written when it detected the scenes, never for scdet, and no
+// output records a detector version (sptenc_scene_detector_version, written by the time TransNetV2
+// ran in a helper of its own).
 func TestGenerateTagsSceneCuts(t *testing.T) {
 	vmafChecker, err := core.NewVMAFChecker(core.VMAFOffValue, core.VMAFOffValue, core.VMAFOffValue, core.VMAFOffValue,
 		core.VMAFOffValue, core.VMAFOffValue, 93, core.VMAFOffValue)
@@ -144,7 +145,7 @@ func TestGenerateTagsSceneCuts(t *testing.T) {
 	summary := ffmpeg.VMAFSummary{Score: ffmpeg.VMAFScoreFidelity, Stats: ffmpeg.VMAFStats{HarmonicMean: 93.5}}
 	sceneKeys := []string{"sptenc_scene_detector", "sptenc_scene_threshold", "sptenc_scene_min_segment_length",
 		"sptenc_scene_detector_version", "sptenc_scene_detector_model_sha256"}
-	const sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const weightsSHA256 = "bb8c838811a5e52e23be70e2794646a758d2bf4dcbd110dec8211ae7b8cbefdf" // transnetv2.safetensors
 	preSplit := tagsOf(t, GenerateTags(vmafChecker, cambi, ffmpeg.HEVCEncoderLibx265, results, summary, ffmpeg.VMAFModelFHD, 2, nil))
 	for _, key := range sceneKeys {
 		if _, found := preSplit[key]; found {
@@ -175,27 +176,16 @@ func TestGenerateTagsSceneCuts(t *testing.T) {
 				"sptenc_scene_min_segment_length": "0s"},
 		},
 		{
-			name: "scdet has no helper: its fields are ignored",
-			cuts: SceneCuts{Detector: pipeline.SceneDetectorScdet, Threshold: 10, MinSegmentLength: 5 * time.Second,
-				DetectorVersion: "0.1.0", DetectorModelSHA256: sha256},
-			expected: map[string]string{"sptenc_scene_detector": "scdet", "sptenc_scene_threshold": "10",
-				"sptenc_scene_min_segment_length": "5s"},
-		},
-		{
-			name: "transnetv2, its helper recorded",
-			cuts: SceneCuts{Detector: pipeline.SceneDetectorTransNetV2, Threshold: 0.5, MinSegmentLength: 5 * time.Second,
-				DetectorVersion: "0.1.0", DetectorModelSHA256: sha256},
+			name: "transnetv2, its weights recorded",
+			cuts: SceneCuts{Detector: pipeline.SceneDetectorTransNetV2, Threshold: 0.5, MinSegmentLength: 5 * time.Second},
 			expected: map[string]string{"sptenc_scene_detector": "transnetv2", "sptenc_scene_threshold": "0.5",
-				"sptenc_scene_min_segment_length": "5s", "sptenc_scene_detector_version": "0.1.0",
-				"sptenc_scene_detector_model_sha256": sha256},
+				"sptenc_scene_min_segment_length": "5s", "sptenc_scene_detector_model_sha256": weightsSHA256},
 		},
 		{
 			name: "transnetv2 batchsearch winner, a score of 4 decimals",
-			cuts: SceneCuts{Detector: pipeline.SceneDetectorTransNetV2, Threshold: 0.6123, MinSegmentLength: 5 * time.Second,
-				DetectorVersion: "0.2.0", DetectorModelSHA256: sha256},
+			cuts: SceneCuts{Detector: pipeline.SceneDetectorTransNetV2, Threshold: 0.6123, MinSegmentLength: 5 * time.Second},
 			expected: map[string]string{"sptenc_scene_detector": "transnetv2", "sptenc_scene_threshold": "0.6123",
-				"sptenc_scene_min_segment_length": "5s", "sptenc_scene_detector_version": "0.2.0",
-				"sptenc_scene_detector_model_sha256": sha256},
+				"sptenc_scene_min_segment_length": "5s", "sptenc_scene_detector_model_sha256": weightsSHA256},
 		},
 	} {
 		tags := tagsOf(t, GenerateTags(vmafChecker, cambi, ffmpeg.HEVCEncoderLibx265, results, summary, ffmpeg.VMAFModelFHD, 2, &tc.cuts))

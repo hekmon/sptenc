@@ -322,12 +322,11 @@ func liveDetectScenesScdet(ctx context.Context, path string, threshold float64, 
 //
 // # WHAT THE BAR SHOWS
 //
-// The work is done when the helper has returned a probability for every frame, so the bar follows
-// the probabilities received, against the frames the source is expected to hold (its duration at
+// The work is done when the network has given a probability for every frame, so the bar follows
+// the probabilities computed, against the frames the source is expected to hold (its duration at
 // its frame rate: the exact count is only known once decoded). The frames fed are shown next to
-// them: the helper answers late by design (the model works on windows of frames, and its output
-// may be buffered: a fake helper answering 100 frames late, through a buffered output, was seen
-// 1,500 frames behind), so the two differ during the run and meet at its end.
+// them: the network works on windows of frames, and the probabilities trail the frames fed by up
+// to 75 frames (see transnetv2.Detect), so the two differ during the run and meet at its end.
 func liveDetectScenesTransNetV2(ctx context.Context, path string, threshold float64, totalDuration time.Duration,
 	frameRate string, debug bool, scenesConfig ffmpeg.ScenesDetectionConfig) (scenes []ffmpeg.Scene, err error) {
 	// the frames expected, the total of the bar

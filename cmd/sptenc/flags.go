@@ -326,7 +326,7 @@ func detectorUsage() string {
 		case pipeline.SceneDetectorScdet:
 			what = "ffmpeg's scdet filter"
 		case pipeline.SceneDetectorTransNetV2:
-			what = "the TransNetV2 neural network, run by its helper sptenc-detector-transnetv2 (see --" + transnetv2PathFlagName + ")"
+			what = "the TransNetV2 neural network, run inside sptenc"
 			note = ", provisional defaults"
 		}
 		perDetector[i] = fmt.Sprintf("%s: %s, thresholds %s-%s, default %s, search %s-%s%s", d, what,

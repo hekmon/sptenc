@@ -1,0 +1,76 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"strings"
+	"testing"
+)
+
+// sptencMainEnv makes the test binary run sptenc itself (main), on the arguments given after its
+// name: a command run in a process of its own, as a user runs it. The commands are values of the
+// package whose flags remember having been set, so a command can only be run once in the process
+// of the tests.
+const sptencMainEnv = "SPTENC_TEST_RUN_MAIN"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(sptencMainEnv) != "" {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// TestVersion: --version prints the version of sptenc, then TransNetV2's notice (its licence, its
+// copyright and the SHA-256 of the weights embedded), then where the licence texts are.
+func TestVersion(t *testing.T) {
+	var out bytes.Buffer
+	cmd := rootCommand()
+	cmd.Writer, cmd.ErrWriter = &out, &out
+	if err := cmd.Run(t.Context(), []string{"sptenc", "--version"}); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 lines, got %d:\n%s", len(lines), out.String())
+	}
+	if !strings.Contains(lines[0], " version ") {
+		t.Errorf("first line: not sptenc's version: %s", lines[0])
+	}
+	for _, want := range []string{"TransNetV2", "MIT", "Tomáš Souček", "2020",
+		"bb8c838811a5e52e23be70e2794646a758d2bf4dcbd110dec8211ae7b8cbefdf"} {
+		if !strings.Contains(lines[1], want) {
+			t.Errorf("second line: %q missing: %s", want, lines[1])
+		}
+	}
+	if !strings.Contains(lines[2], "--license") {
+		t.Errorf("third line: --license missing: %s", lines[2])
+	}
+}
+
+// TestLicense: --license prints sptenc's LICENSE file, then TransNetV2's licence file committed next
+// to its weights, each byte for byte.
+func TestLicense(t *testing.T) {
+	var out bytes.Buffer
+	cmd := rootCommand()
+	cmd.Writer, cmd.ErrWriter = &out, &out
+	if err := cmd.Run(t.Context(), []string{"sptenc", "--license"}); err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for _, path := range []string{"../../LICENSE", "../../transnetv2/transnetv2.LICENSE"} {
+		text, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		texts = append(texts, string(text))
+	}
+	first := strings.Index(out.String(), texts[0])
+	second := strings.LastIndex(out.String(), texts[1])
+	if first < 0 || second < 0 || second < first+len(texts[0]) {
+		t.Errorf("expected sptenc's LICENSE then TransNetV2's, byte for byte, got:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "NAME:") {
+		t.Errorf("the help printed with the licences:\n%s", out.String())
+	}
+}

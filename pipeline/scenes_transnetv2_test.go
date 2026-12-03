@@ -1,102 +1,41 @@
 package pipeline
 
 import (
-	"bufio"
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hekmon/sptenc/core"
 	"github.com/hekmon/sptenc/ffmpeg"
 	"github.com/hekmon/sptenc/transnetv2"
 )
 
-// The test binary is its own fake TransNetV2 helper: run with fakeHelperModeEnv set, TestMain runs
-// fakeHelper instead of the tests, in the mode it names (the pattern of transnetv2/detect_test.go).
-const (
-	fakeHelperModeEnv = "SPTENC_PIPELINE_TRANSNETV2_FAKE"
-	fakeHelperWindow  = 100 // the fake answers 100 frames late, as the model may
-	fakeHelperSHA256  = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-)
-
-func TestMain(m *testing.M) {
-	if mode := os.Getenv(fakeHelperModeEnv); mode != "" {
-		os.Exit(fakeHelper(mode, os.Args[1:]))
-	}
-	os.Exit(m.Run())
-}
-
-// fakeHelperProbability is the probability the fake gives a frame: its brightness, the mean of its
-// bytes over 255. It is derived from the frame received, so that a test can tell which frame of
-// the source each probability belongs to.
-func fakeHelperProbability(frame []byte) float32 {
-	sum := 0
-	for _, b := range frame {
-		sum += int(b)
-	}
-	return float32(float64(sum) / float64(len(frame)) / 255)
-}
-
-// fakeHelper behaves as the helper in the given mode and returns its exit status: "brightness"
-// answers fakeHelperProbability for every frame, "fail" dies after reading 5 frames.
-func fakeHelper(mode string, args []string) int {
-	if len(args) != 1 {
-		fmt.Fprintf(os.Stderr, "fake: unexpected arguments %q\n", args)
-		return 126
-	}
-	switch args[0] {
-	case "version":
-		fmt.Printf(`{"protocol":1,"detector":"transnetv2","version":"0.1.0","model":"transnetv2.onnx","model_sha256":"%s"}`+"\n", fakeHelperSHA256)
-		return 0
-	case "detect":
-		in := bufio.NewReader(os.Stdin)
-		out := bufio.NewWriter(os.Stdout)
-		defer out.Flush()
-		frame := make([]byte, transnetv2.FrameSize)
-		var pending []string
-		for read := 1; ; read++ {
-			if _, err := io.ReadFull(in, frame); err != nil {
-				break
-			}
-			if mode == "fail" && read == 5 {
-				out.Flush()
-				fmt.Fprintln(os.Stderr, "fake: out of memory")
-				return 3
-			}
-			pending = append(pending, strconv.FormatFloat(float64(fakeHelperProbability(frame)), 'g', -1, 32))
-			if len(pending) > fakeHelperWindow {
-				fmt.Fprintln(out, pending[0])
-				pending = pending[1:]
-			}
+// brightnessScorer stands for the network: the probability it gives each frame of a window is
+// the frame's brightness, the mean of its bytes over 255. It is derived from the frame received,
+// so that a test can tell which frame of the source each probability belongs to.
+func brightnessScorer(window []byte) []float32 {
+	out := make([]float32, transnetv2.Window)
+	for j := range out {
+		frame := window[j*transnetv2.FrameSize : (j+1)*transnetv2.FrameSize]
+		sum := 0
+		for _, b := range frame {
+			sum += int(b)
 		}
-		for _, line := range pending {
-			fmt.Fprintln(out, line)
-		}
-		return 0
-	default:
-		fmt.Fprintf(os.Stderr, "fake: unknown command %q\n", args[0])
-		return 126
+		out[j] = float32(float64(sum) / float64(len(frame)) / 255)
 	}
-}
-
-// useFakeHelper makes the test binary the helper, in the given mode.
-func useFakeHelper(t *testing.T, mode string) {
-	t.Helper()
-	previous := transnetv2.Helper
-	t.Cleanup(func() { transnetv2.Helper = previous })
-	transnetv2.Helper = os.Args[0]
-	t.Setenv(fakeHelperModeEnv, mode)
-	// under -race, a Go program exiting with status 0 sleeps a second first
-	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	return out
 }
 
 // markersClip writes an FFV1 clip of n grey frames at 24 fps, 64x36: dark ones (a pattern of
@@ -145,13 +84,13 @@ func scenesFramesOf(scenes []ffmpeg.Scene) []int {
 	return frames
 }
 
-// TestDetectScenesTransNetV2 runs the real ffmpeg feed into the fake helper on a clip whose cuts
-// are known: the fake derives each probability from the frame it receives, so the cuts coming
-// out on the frame after each marker proves that frame N of the source is frame N of the cut list,
-// through a helper answering 100 frames late. The threshold keeps the scenes whose score reaches
-// it, and each reported score, handed back as a threshold, gives the same scenes again.
+// TestDetectScenesTransNetV2 runs the real ffmpeg feed into the windows of the detection on a clip
+// whose cuts are known, the network replaced by brightnessScorer: it derives each probability
+// from the frame it receives, so the cuts coming out on the frame after each marker prove that
+// frame N of the source is frame N of the cut list, through windows of 100 frames every 50. The
+// threshold keeps the scenes whose score reaches it, and each reported score, handed back as a
+// threshold, gives the same scenes again.
 func TestDetectScenesTransNetV2(t *testing.T) {
-	useFakeHelper(t, "brightness")
 	const n = 180
 	path := markersClip(t, n, map[int]byte{23: 255, 61: 150, 100: 200, 151: 120})
 	var fed, scored atomic.Int64
@@ -161,6 +100,7 @@ func TestDetectScenesTransNetV2(t *testing.T) {
 			Path:                path,
 			Threshold:           threshold,
 			FrameRate:           "24",
+			Scorer:              brightnessScorer,
 			RuntimeError:        func(err error) { t.Errorf("unexpected runtime error: %s", err) },
 			FramesFedReport:     func(frames int) { fed.Store(int64(frames)) },
 			ProbabilitiesReport: func(probabilities int) { scored.Store(int64(probabilities)) },
@@ -219,29 +159,25 @@ func TestDetectScenesTransNetV2(t *testing.T) {
 	}
 }
 
-// TestDetectScenesTransNetV2Failures: a helper failure surfaces with its cause, a refused
-// mid-stream change fails the detection as it does with scdet, and the inputs are checked.
+// TestDetectScenesTransNetV2Failures: a feed failure and a refused mid-stream change fail the
+// detection with their cause, as it does with scdet, and the inputs are checked.
 func TestDetectScenesTransNetV2Failures(t *testing.T) {
-	t.Run("helper failure", func(t *testing.T) {
-		useFakeHelper(t, "fail")
-		path := markersClip(t, 60, map[int]byte{23: 255})
-		_, err := DetectScenesTransNetV2(t.Context(), TransNetV2ScenesConfig{Path: path, Threshold: 0.5, FrameRate: "24"})
-		if err == nil || !strings.Contains(err.Error(), "fake: out of memory") || !strings.Contains(err.Error(), "exit status 3") {
-			t.Errorf("expected the helper's exit status and stderr, got %v", err)
+	t.Run("feed failure", func(t *testing.T) {
+		if _, err := exec.LookPath(ffmpeg.FFMPEGBinary); err != nil {
+			t.Skipf("%s not found: %s", ffmpeg.FFMPEGBinary, err)
 		}
-	})
-	t.Run("helper missing", func(t *testing.T) {
-		previous := transnetv2.Helper
-		defer func() { transnetv2.Helper = previous }()
-		transnetv2.Helper = filepath.Join(t.TempDir(), "sptenc-detector-transnetv2")
-		path := markersClip(t, 30, nil)
-		if _, err := DetectScenesTransNetV2(t.Context(), TransNetV2ScenesConfig{Path: path, Threshold: 0.5, FrameRate: "24"}); err == nil ||
-			!strings.Contains(err.Error(), "error starting "+transnetv2.Helper) {
-			t.Errorf("expected an error starting the helper, got %v", err)
+		path := filepath.Join(t.TempDir(), "notavideo.mkv")
+		if err := os.WriteFile(path, []byte("not a video"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := DetectScenesTransNetV2(t.Context(), TransNetV2ScenesConfig{Path: path, Threshold: 0.5, FrameRate: "24",
+			Scorer: brightnessScorer})
+		if err == nil || !strings.Contains(err.Error(), "frames feed failed after 0 frames") ||
+			!strings.Contains(err.Error(), "error during "+ffmpeg.FFMPEGBinary+" execution") {
+			t.Errorf("expected ffmpeg's failure, got %v", err)
 		}
 	})
 	t.Run("picture size change", func(t *testing.T) {
-		useFakeHelper(t, "brightness")
 		if _, err := exec.LookPath(ffmpeg.FFMPEGBinary); err != nil {
 			t.Skipf("%s not found: %s", ffmpeg.FFMPEGBinary, err)
 		}
@@ -261,7 +197,8 @@ func TestDetectScenesTransNetV2Failures(t *testing.T) {
 			"-i", "concat:"+strings.Join(parts, "|"), "-map", "0:v:0", "-c", "copy", path).CombinedOutput(); err != nil {
 			t.Fatalf("failed to make %s: %s\n%s", path, err, output)
 		}
-		scenes, err := DetectScenesTransNetV2(t.Context(), TransNetV2ScenesConfig{Path: path, Threshold: 0.5, FrameRate: "24"})
+		scenes, err := DetectScenesTransNetV2(t.Context(), TransNetV2ScenesConfig{Path: path, Threshold: 0.5, FrameRate: "24",
+			Scorer: brightnessScorer})
 		if err == nil {
 			t.Errorf("expected an error, got the scenes %+v", scenes)
 		} else if !strings.Contains(err.Error(), "changes its picture size or pixel format mid-stream (320x240 to 160x120)") {
@@ -284,6 +221,80 @@ func TestDetectScenesTransNetV2Failures(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestDetectScenesTransNetV2Cancel cancels for real the detection of a clip while a window is
+// being scored (the scorer blocked until released): the detection waits for that window, then
+// ends with the context's error, the scorer is not called again, ffmpeg is reaped (ps does not
+// know its PID anymore, not even as a zombie) and no goroutine is left. Skipped without pgrep and
+// ps.
+func TestDetectScenesTransNetV2Cancel(t *testing.T) {
+	for _, bin := range []string{"pgrep", "ps"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	path := markersClip(t, 400, map[int]byte{23: 255, 161: 200, 301: 220})
+	goroutines := runtime.NumGoroutine()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var calls atomic.Int64
+	entered, release := make(chan struct{}), make(chan struct{})
+	scorer := func(window []byte) []float32 {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		return brightnessScorer(window)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := DetectScenesTransNetV2(ctx, TransNetV2ScenesConfig{Path: path, Threshold: 0.5, FrameRate: "24", Scorer: scorer,
+			RuntimeError: func(err error) { t.Errorf("unexpected runtime error: %s", err) }})
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("the detection ended before its first window: %v", err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("no window scored within 20 s")
+	}
+	output, err := exec.Command("pgrep", "-f", path).Output()
+	if err != nil {
+		t.Fatalf("no ffmpeg process found while the first window was scored: %s", err)
+	}
+	pids := strings.Fields(string(output))
+	cancel()
+	// the window in progress is awaited: nothing returns while it is scored
+	select {
+	case err := <-done:
+		t.Fatalf("the detection returned while its window was still scored: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case err = <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the detection did not return within 20 s of the release")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("expected the cancellation, got %v", err)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("the scorer was called %d times, once expected", n)
+	}
+	for _, pid := range pids {
+		if output, err := exec.Command("ps", "-o", "stat=", "-p", pid).Output(); err == nil {
+			t.Errorf("the ffmpeg process %s is still there (state %s)", pid, strings.TrimSpace(string(output)))
+		}
+	}
+	for deadline := time.Now().Add(time.Second); runtime.NumGoroutine() > goroutines && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := runtime.NumGoroutine(); n > goroutines {
+		t.Errorf("%d goroutines left after the detection, %d before", n, goroutines)
+	}
 }
 
 // TestTransNetV2ReusableThreshold_RoundingBoundaries: the property the reusable threshold exists

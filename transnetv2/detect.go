@@ -1,296 +1,212 @@
 package transnetv2
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
-	"strconv"
-	"strings"
-	"sync"
-	"time"
-
-	"github.com/hekmon/processpriority"
 )
 
-var (
-	// ProgressPeriod is the shortest time between two calls of DetectConfig.ProgressReport (the
-	// final one aside), the value of ffmpeg.StatsPeriod.
-	ProgressPeriod = 100 * time.Millisecond
-	// helperExitGrace is how long Detect waits for a helper that stopped reading its frames to
-	// exit by itself, before it kills it: see WHY THE HELPER'S FAILURE OUTRANKS THE FEED'S.
-	helperExitGrace = 5 * time.Second
+// The windows of TransNetV2's own inference rule (soCzech/TransNetV2, inference/transnetv2.py,
+// predict_frames): windows of Window frames every windowStep, each keeping the probabilities of its
+// frames windowPad to windowPad+windowStep-1. See Detect.
+const (
+	windowStep = 50
+	windowPad  = 25
 )
-
-// stderrTailLines is the number of the helper's last stderr lines an error quotes.
-const stderrTailLines = 20
 
 // Feed writes the frames of a source to frames, in order, each FrameSize bytes of RGB24 at
 // FrameWidth x FrameHeight, and returns the number of frames written (a thin wrapper of
 // ffmpeg.FeedFrames). It must stop when ctx is done, and give up when a write fails.
 type Feed func(ctx context.Context, frames io.Writer) (int, error)
 
+// Scorer computes the probabilities of one window: window holds Window frames of FrameSize bytes,
+// in order, and it returns Window probabilities, the one of each frame of the window in its
+// context. The network with the embedded weights is the scorer of sptenc; tests give their own.
+type Scorer func(window []byte) []float32
+
 // DetectConfig holds the configuration for Detect.
 type DetectConfig struct {
-	// Input: the frames given to the helper
+	// Input: the frames of the source
 	Feed Feed
-	// Reporting
-	Debug        func(msg string) // the command line, and every stderr line of the helper
-	RuntimeError func(err error)  // non fatal errors
-	// ProgressReport is given the number of probabilities received so far, at most once per
-	// ProgressPeriod, and the total once the helper is done. It is called from another goroutine
-	// than Detect's, never after Detect returned.
+	// Scorer computes the probabilities of each window: nil for the network with the embedded
+	// weights, the only scorer outside tests.
+	Scorer Scorer
+	// ProgressReport is given the number of probabilities computed so far, after each window, on
+	// the goroutine writing the frames (the feed's) or, for the last windows, Detect's own, never
+	// after Detect returned.
 	ProgressReport func(probabilities int)
 }
 
-// errHelperStuck stops a helper that stopped reading its frames without exiting.
-var errHelperStuck = errors.New("the helper stopped reading its frames but did not exit")
-
-// Detect runs the helper's detect command on the frames of config.Feed and returns one probability
-// per frame, in order (see the protocol in the package documentation).
+// Detect runs TransNetV2 on the frames of config.Feed and returns one probability per frame, in
+// order: each frame's probability of being the last frame of a shot, which Cuts turns into cuts.
 //
-// The feed is given the helper's standard input and the context the helper runs under, while the
-// probabilities are read as the helper writes them; the input is closed when the feed returns,
-// and the helper is waited for. It fails:
-//   - when ctx is done: the helper is killed (which makes a write of the feed blocked on a helper
-//     not reading fail), and the error is the cancellation (errors.Is ctx's cause);
-//   - when a line of the helper is not a number, or not between 0 and 1: the helper is killed and
-//     the error quotes the line;
-//   - when the helper stops reading its frames (it exited, failed or closed its input) before the
-//     feed is done: the error is the helper's, its exit status and its last stderr lines, not the
-//     feed's broken pipe (see WHY THE HELPER'S FAILURE OUTRANKS THE FEED'S);
-//   - when the feed fails otherwise: the helper is killed and the error wraps the feed's;
-//   - when the helper fails after reading every frame: its exit status and its last stderr lines;
-//   - when the feed did not write the number of frames it reports, or the helper did not write
-//     one probability per frame: the error gives both numbers.
+// The network runs on windows of Window frames as TransNetV2's own inference does (predict_frames
+// in inference/transnetv2.py of soCzech/TransNetV2), the rule behind every measurement of
+// BENCHMARKS.md: for a source of n frames, ceil(n/50) windows run; window k (from 0) reads frames
+// 50k-25 to 50k+74, an index below 0 replaced by frame 0 and one above n-1 by frame n-1; the
+// network's outputs at positions 25 to 74 are the probabilities of frames 50k to 50k+49, those of
+// frames at or past n dropped. Each window runs alone, so the bits of a probability do not depend
+// on how the windows are grouped.
 //
-// Whatever the order in which the feed and the helper end, the helper is reaped and every
-// goroutine Detect started has ended when it returns.
+// The windows run as the frames come, inside the writes of the feed (see WHY THE WINDOWS RUN AS
+// THE FRAMES COME), the last ones once the feed is done. It fails:
+//   - when ctx is done: the window in progress, if any, is awaited, no other one runs, and the
+//     error is the cancellation (errors.Is ctx's cause);
+//   - when the feed fails: the error wraps the feed's;
+//   - when the feed did not write the number of frames it reports, in whole frames;
+//   - when the scorer does not return one probability per frame of its window.
 //
-// # WHY THE HELPER'S FAILURE OUTRANKS THE FEED'S
+// # WHY THE WINDOWS RUN AS THE FRAMES COME
 //
-// The feed's writes fail only when the helper stopped reading: it exited, crashed or closed its
-// input. Its error is then a broken pipe, which says nothing of why, while the helper's exit
-// status and its stderr do. So a failed write (recorded by the writer handed to the feed, whatever
-// the feed makes of its error) makes the helper the culprit, and Detect waits for it to exit by
-// itself, so that its own exit status is the one reported, not the one of a kill: a helper which
-// closed its input is about to exit. Only when it has not after helperExitGrace is it killed, and
-// the error says so.
+// Window k can run once frame 50k+74 has come, and the frames before 50(k+1)-25 are then read by
+// no later window: only the frames of the next window are kept, 100 at most, and at most 75 frames
+// wait for their probability. Reading every frame first would hold the whole source, 672 MB for a
+// 2-hour film at 24 fps (172,800 frames of 3,888 bytes). Running a window inside the write that
+// brings its last frame holds the feed while it runs: ffmpeg waits instead of decoding frames
+// nothing reads yet.
 func Detect(ctx context.Context, config DetectConfig) (probabilities []float32, err error) {
-	// Validate inputs
 	if config.Feed == nil {
-		err = errors.New("the frames feed cannot be nil")
-		return
+		return nil, errors.New("the frames feed cannot be nil")
 	}
-	// Prepare command
-	args := []string{"detect"}
-	cmdLine := getPrintableCMDLine(Helper, args)
-	if config.Debug != nil {
-		config.Debug(fmt.Sprintf("Detect shots with: %s", cmdLine))
-	}
-	// The helper is killed when ctx is done, and when the call stops it for a cause of its own
-	cmdCtx, stop := context.WithCancelCause(ctx)
-	defer stop(nil)
-	cmd := exec.CommandContext(cmdCtx, Helper, args...)
-	stdinPipe, err := cmd.StdinPipe()
-	if err != nil {
-		err = fmt.Errorf("error setting up stdin pipe: %w", err)
-		return
-	}
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		err = fmt.Errorf("error setting up stdout pipe: %w", err)
-		return
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		err = fmt.Errorf("error setting up stderr pipe: %w", err)
-		return
-	}
-	// Start program
-	if err = cmd.Start(); err != nil {
-		err = fmt.Errorf("error starting %s: %w\n%s", Helper, err, cmdLine)
-		return
-	}
-	// Start monitoring goroutines (after cmd.Start to avoid goroutine leak on error)
-	var (
-		readErr    error
-		stdoutDone = make(chan struct{})
-		stderrDone = make(chan struct{})
-		tail       = &stderrTail{}
-	)
-	go func() {
-		defer close(stdoutDone)
-		if probabilities, readErr = readProbabilities(stdoutPipe, config.ProgressReport); readErr != nil {
-			stop(readErr) // the output is refused: no need to run the rest
+	score := config.Scorer
+	if score == nil {
+		net, netErr := newNetwork(weights)
+		if netErr != nil {
+			return nil, fmt.Errorf("loading the embedded TransNetV2 weights: %w", netErr)
 		}
-	}()
-	go func() {
-		defer close(stderrDone)
-		tail.read(stderrPipe, config.Debug, config.RuntimeError)
-	}()
-	if prioErr := processpriority.Set(cmd.Process.Pid, ProcessPriority); prioErr != nil && config.RuntimeError != nil {
-		config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", Helper, prioErr))
+		score = net.forward
 	}
-	// Feed the frames, then close the input: the helper writes its last probabilities at its end
-	input := &helperInput{w: stdinPipe}
-	frames, feedErr := config.Feed(cmdCtx, input)
-	_ = stdinPipe.Close() // closing the write end of a pipe can not fail on a reader's account
-	written, writeErr := input.state()
-	switch {
-	case writeErr != nil:
-		// the helper stopped reading: let it exit by itself, see WHY THE HELPER'S FAILURE OUTRANKS
-		// THE FEED'S (stdout ends when it exits)
-		timer := time.NewTimer(helperExitGrace)
-		select {
-		case <-stdoutDone:
-		case <-timer.C:
-			stop(errHelperStuck)
-		}
-		timer.Stop()
-	case feedErr != nil:
-		stop(feedErr)
+	w := &windower{
+		ctx:    ctx,
+		score:  score,
+		report: config.ProgressReport,
+		held:   make([]byte, 0, Window*FrameSize),
+		window: make([]byte, Window*FrameSize),
 	}
-	<-stdoutDone
-	<-stderrDone
-	runErr := cmd.Wait()
-	// Interpret
+	frames, feedErr := config.Feed(ctx, w)
+	if feedErr == nil && w.err == nil && ctx.Err() == nil &&
+		len(w.partial) == 0 && w.received == frames {
+		err = w.finish()
+	}
 	switch {
 	case ctx.Err() != nil:
-		err = fmt.Errorf("%s detection interrupted after %d frames fed: %w", Helper, frames, context.Cause(ctx))
-	case readErr != nil:
-		err = fmt.Errorf("error reading %s output: %w\n%s\n%s", Helper, readErr, tail, cmdLine)
-	case writeErr != nil:
-		var status error
-		switch {
-		case context.Cause(cmdCtx) == errHelperStuck:
-			status = fmt.Errorf("it did not exit within %s and was killed", helperExitGrace)
-		case runErr != nil:
-			status = fmt.Errorf("it failed: %w", runErr)
-		default:
-			status = errors.New("it exited with status 0")
-		}
-		err = fmt.Errorf("%s stopped reading its frames after %d bytes (%d frames): %w\n%s\n%s",
-			Helper, written, written/FrameSize, status, tail, cmdLine)
+		return nil, fmt.Errorf("TransNetV2 detection interrupted after %d frames fed: %w", frames, context.Cause(ctx))
+	case w.err != nil:
+		return nil, w.err
 	case feedErr != nil:
-		err = fmt.Errorf("frames feed failed after %d frames: %w", frames, feedErr)
-	case runErr != nil:
-		err = fmt.Errorf("error during %s execution: %w\n%s\n%s", Helper, runErr, tail, cmdLine)
-	case written != int64(frames)*FrameSize:
-		err = fmt.Errorf("the frames feed reports %d frames but wrote %d bytes (%d frames of %d bytes)",
-			frames, written, frames, FrameSize)
-	case len(probabilities) != frames:
-		err = fmt.Errorf("%s wrote %d probabilities for %d frames\n%s", Helper, len(probabilities), frames, cmdLine)
+		return nil, fmt.Errorf("frames feed failed after %d frames: %w", frames, feedErr)
+	case len(w.partial) != 0 || w.received != frames:
+		return nil, fmt.Errorf("the frames feed reports %d frames but wrote %d bytes (%d frames of %d bytes)",
+			frames, int64(w.received)*FrameSize+int64(len(w.partial)), frames, FrameSize)
+	case err != nil:
+		return nil, err
 	}
-	if err != nil {
-		probabilities = nil
+	return w.probabilities, nil
+}
+
+// windower is the writer handed to the feed: it gathers the frames written, runs each window as
+// soon as its last frame has come, and keeps only the frames later windows read (see Detect).
+type windower struct {
+	ctx    context.Context
+	score  Scorer
+	report func(probabilities int)
+	// partial holds the bytes of a frame not complete yet, when a write ends inside one
+	partial []byte
+	// held holds the frames from first on, the first frame the next window reads (received - first
+	// frames)
+	held     []byte
+	first    int
+	received int
+	// windows is the number of windows run, window the frames of the next one
+	windows       int
+	window        []byte
+	probabilities []float32
+	// err is the first error of a window, after which every write fails
+	err error
+}
+
+// Write takes the next bytes of the frames, any number of them, and runs the windows whose last
+// frame they bring. It fails once ctx is done.
+func (w *windower) Write(p []byte) (n int, err error) {
+	if w.err != nil {
+		return 0, w.err
 	}
-	return
-}
-
-// helperInput is the helper's standard input as given to the feed: it records the bytes written
-// and the first write error, whatever the feed makes of it.
-type helperInput struct {
-	w       io.Writer
-	mu      sync.Mutex
-	written int64
-	err     error
-}
-
-func (in *helperInput) Write(p []byte) (n int, err error) {
-	n, err = in.w.Write(p)
-	in.mu.Lock()
-	in.written += int64(n)
-	if err != nil && in.err == nil {
-		in.err = err
+	if w.ctx.Err() != nil {
+		return 0, context.Cause(w.ctx)
 	}
-	in.mu.Unlock()
-	return
-}
-
-func (in *helperInput) state() (written int64, err error) {
-	in.mu.Lock()
-	defer in.mu.Unlock()
-	return in.written, in.err
-}
-
-// readProbabilities reads the helper's output, one probability per line, until its end. It stops
-// at the first line refused.
-func readProbabilities(r io.Reader, report func(int)) (probabilities []float32, err error) {
-	scanner := bufio.NewScanner(r)
-	var lastReport time.Time
-	lastReported := -1
-	for scanner.Scan() {
-		var p float32
-		if p, err = parseProbability(scanner.Text()); err != nil {
-			err = fmt.Errorf("line %d (frame %d): %w", len(probabilities)+1, len(probabilities), err)
-			return
+	n = len(p)
+	for len(p) > 0 {
+		if len(w.partial) > 0 || len(p) < FrameSize {
+			take := min(FrameSize-len(w.partial), len(p))
+			w.partial = append(w.partial, p[:take]...)
+			p = p[take:]
+			if len(w.partial) < FrameSize {
+				break
+			}
+			err = w.push(w.partial)
+			w.partial = w.partial[:0]
+		} else {
+			err = w.push(p[:FrameSize])
+			p = p[FrameSize:]
 		}
-		probabilities = append(probabilities, p)
-		if report != nil && time.Since(lastReport) >= ProgressPeriod {
-			report(len(probabilities))
-			lastReport, lastReported = time.Now(), len(probabilities)
+		if err != nil {
+			return n - len(p), err
 		}
 	}
-	if err = scanner.Err(); err != nil {
-		return
-	}
-	if report != nil && lastReported != len(probabilities) {
-		report(len(probabilities))
-	}
-	return
+	return n, nil
 }
 
-// parseProbability parses one line of the helper: the decimal text of a 32-bit float between 0
-// and 1, bounds included.
-func parseProbability(line string) (p float32, err error) {
-	text := strings.TrimSpace(line)
-	if strings.ContainsAny(text, "xX") { // strconv reads hexadecimal floats, the protocol states decimal
-		return 0, fmt.Errorf("not a decimal number: %q", line)
+// push takes one more frame, and runs the next window when that frame is its last one: window k
+// reads up to frame 50k+74.
+func (w *windower) push(frame []byte) error {
+	w.held = append(w.held, frame...)
+	w.received++
+	if w.received == windowStep*w.windows+Window-windowPad {
+		return w.run()
 	}
-	value, err := strconv.ParseFloat(text, 32)
-	if err != nil {
-		return 0, fmt.Errorf("not a number: %q", line)
-	}
-	p = float32(value)
-	if !(p >= 0 && p <= 1) { // NaN included
-		return 0, fmt.Errorf("not a probability between 0 and 1: %q", line)
-	}
-	return p, nil
+	return nil
 }
 
-// stderrTail forwards the helper's stderr lines and keeps the last ones for the errors.
-type stderrTail struct {
-	lines []string
-}
-
-func (t *stderrTail) read(r io.Reader, debug func(string), runtimeError func(error)) {
-	scanner := bufio.NewScanner(r)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if debug != nil {
-			debug(line)
+// finish runs the windows left once every frame has come: ceil(n/50) windows in all, the last
+// ones reading copies of the last frame past it.
+func (w *windower) finish() error {
+	for w.windows*windowStep < w.received {
+		if err := w.run(); err != nil {
+			return err
 		}
-		if len(t.lines) == stderrTailLines {
-			t.lines = append(t.lines[:0], t.lines[1:]...)
-		}
-		t.lines = append(t.lines, line)
 	}
-	if err := scanner.Err(); err != nil {
-		if runtimeError != nil {
-			runtimeError(fmt.Errorf("error reading %s stderr: %w", Helper, err))
-		}
-		// the helper must never block on a stderr nobody reads
-		_, _ = io.Copy(io.Discard, r)
-	}
+	return nil
 }
 
-// String returns the last lines kept, read only once read has returned.
-func (t *stderrTail) String() string {
-	if len(t.lines) == 0 {
-		return "(nothing on stderr)"
+// run runs the next window on the frames held, keeps its probabilities of the frames received,
+// and drops the frames no later window reads. It runs nothing once ctx is done.
+func (w *windower) run() error {
+	if w.ctx.Err() != nil {
+		w.err = context.Cause(w.ctx)
+		return w.err
 	}
-	return strings.Join(t.lines, "\n")
+	k := w.windows
+	start := windowStep*k - windowPad
+	for i := range Window {
+		index := min(max(start+i, 0), w.received-1) - w.first
+		copy(w.window[i*FrameSize:(i+1)*FrameSize], w.held[index*FrameSize:(index+1)*FrameSize])
+	}
+	scored := w.score(w.window)
+	if len(scored) != Window {
+		w.err = fmt.Errorf("the scorer returned %d probabilities for a window of %d frames", len(scored), Window)
+		return w.err
+	}
+	kept := min(windowStep, w.received-windowStep*k)
+	w.probabilities = append(w.probabilities, scored[windowPad:windowPad+kept]...)
+	w.windows++
+	if keepFrom := min(windowStep*w.windows-windowPad, w.received); keepFrom > w.first {
+		drop := keepFrom - w.first
+		w.held = w.held[:copy(w.held, w.held[drop*FrameSize:])]
+		w.first = keepFrom
+	}
+	if w.report != nil {
+		w.report(len(w.probabilities))
+	}
+	return nil
 }

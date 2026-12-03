@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/hekmon/sptenc/core"
-	"github.com/hekmon/sptenc/transnetv2"
 )
 
 func TestParseSceneDetector(t *testing.T) {
@@ -143,29 +142,6 @@ func TestSceneDetectorEntriesComplete(t *testing.T) {
 		if step := math.Pow10(-p.scoreDecimals); math.Abs(step-p.scoreResolution) > step/1e6 {
 			t.Errorf("%s: scores printed with %d decimals, reported at a resolution of %v", d, p.scoreDecimals, p.scoreResolution)
 		}
-	}
-}
-
-// The helper and the frames it reads are properties of the detector: TransNetV2's are the
-// protocol's, scdet has none, nor has an unknown detector.
-func TestSceneDetectorHelper(t *testing.T) {
-	for _, tc := range []struct {
-		detector      SceneDetector
-		helper        bool
-		width, height int
-	}{
-		{SceneDetectorScdet, false, 0, 0},
-		{SceneDetectorTransNetV2, true, transnetv2.FrameWidth, transnetv2.FrameHeight},
-		{"", false, 0, 0},
-		{"unknown", false, 0, 0},
-	} {
-		w, h := tc.detector.HelperFrameSize()
-		if got := tc.detector.HasHelper(); got != tc.helper || w != tc.width || h != tc.height {
-			t.Errorf("%q: expected helper %t reading %dx%d, got %t reading %dx%d", tc.detector, tc.helper, tc.width, tc.height, got, w, h)
-		}
-	}
-	if transnetv2.FrameWidth != 48 || transnetv2.FrameHeight != 27 {
-		t.Errorf("the protocol's frames are 48x27, got %dx%d", transnetv2.FrameWidth, transnetv2.FrameHeight)
 	}
 }
 

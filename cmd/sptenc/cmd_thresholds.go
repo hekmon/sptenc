@@ -108,14 +108,6 @@ var thresholdsCommand = &cli.Command{
 		if err = validateSearchSceneThresholds(cmd); err != nil {
 			return ctx, err
 		}
-		// The helper of the detector, if it has one (see checkSceneDetector)
-		detector, err := sceneDetector(cmd)
-		if err != nil {
-			return ctx, err
-		}
-		if _, err = checkSceneDetector(ctx, detector); err != nil {
-			return ctx, err
-		}
 		return ctx, nil
 	},
 	Action: func(ctx context.Context, cmd *cli.Command) (err error) {

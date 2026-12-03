@@ -28,8 +28,8 @@ type SceneDetector string
 const (
 	// SceneDetectorScdet is ffmpeg's scdet filter (see ffmpeg.ScenesDetection), the default.
 	SceneDetectorScdet SceneDetector = "scdet"
-	// SceneDetectorTransNetV2 is TransNetV2, a neural network finding shot boundaries, run by its
-	// helper executable (see the transnetv2 package and DetectScenesTransNetV2).
+	// SceneDetectorTransNetV2 is TransNetV2, a neural network finding shot boundaries, run inside
+	// sptenc (see the transnetv2 package and DetectScenesTransNetV2).
 	SceneDetectorTransNetV2 SceneDetector = "transnetv2"
 )
 
@@ -73,10 +73,6 @@ type detectorProperties struct {
 	// thresholdOnReportedScore tells that the threshold is compared with the score as reported,
 	// rounded, and not with an unrounded one the detector keeps to itself: see ReusableThreshold
 	thresholdOnReportedScore bool
-	// helper tells that the detector runs in a helper executable of its own, which reads frames of
-	// frameWidth x frameHeight decoded and scaled by sptenc (see HelperFrameSize)
-	helper                  bool
-	frameWidth, frameHeight int
 }
 
 // detectorPropertiesOf returns the properties of the detector, the zero value for an unknown one.
@@ -118,10 +114,6 @@ func detectorPropertiesOf(d SceneDetector) detectorProperties {
 			// every decimal a score has, which a threshold pasted back has too
 			scoreDecimals:     transnetv2.ScoreDecimals,
 			thresholdDecimals: -1,
-			// the frames the helper reads (see the protocol in the transnetv2 package)
-			helper:      true,
-			frameWidth:  transnetv2.FrameWidth,
-			frameHeight: transnetv2.FrameHeight,
 		}
 	default:
 		return detectorProperties{}
@@ -270,22 +262,6 @@ func (d SceneDetector) ReusableThreshold(score, minThreshold float64) float64 {
 	precision := 10 / p.scoreResolution // one more decimal than the scores
 	threshold := math.Round((score-p.scoreResolution/2)*precision) / precision
 	return math.Max(threshold, minThreshold)
-}
-
-// HasHelper tells whether the detector runs in a helper executable of its own, which reads frames
-// decoded and scaled by sptenc (see HelperFrameSize): scdet does not, it is a filter of ffmpeg. A
-// detector with a helper is checked at start-up, and the helper's version is recorded in the tags
-// of an encode (see metadata.SceneCuts).
-func (d SceneDetector) HasHelper() bool {
-	p := detectorPropertiesOf(d)
-	return p.known && p.helper
-}
-
-// HelperFrameSize returns the size of the frames the helper of the detector reads, 0 by 0 for a
-// detector without a helper.
-func (d SceneDetector) HelperFrameSize() (width, height int) {
-	p := detectorPropertiesOf(d)
-	return p.frameWidth, p.frameHeight
 }
 
 // FormatThreshold formats a threshold of the detector for display, and for the user to paste

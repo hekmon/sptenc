@@ -1,45 +1,43 @@
-// Package transnetv2 is the Go side of sptenc-detector-transnetv2, the helper executable running
-// TransNetV2, a neural network finding shot boundaries: it locates the helper (Helper), checks its
-// version (GetVersion), runs a detection on frames fed by the caller (Detect) and turns the
-// probabilities it returns into cuts (Cuts). pipeline.DetectScenesTransNetV2 is its caller.
+// Package transnetv2 runs TransNetV2, a neural network finding shot boundaries, inside sptenc: its
+// forward pass in plain Go (network.go), the windows it is run on (Detect), its weights embedded in
+// the binary (weights.go), and the probabilities turned into cuts (Cuts).
+// pipeline.DetectScenesTransNetV2 is its caller, feeding it the frames ffmpeg decodes.
 //
-// # THE PROTOCOL (version 1)
+// The network is the one of seedvr2x's transnetv2_pytorch.py, TransNetV2's official PyTorch port
+// (soCzech/TransNetV2, inference-pytorch), built with its defaults, of which only the single-frame
+// head (cls_layer1) is computed, through a sigmoid: each frame's probability of being the last
+// frame of a shot. Its weights are the PyTorch conversion of TransNetV2's official TensorFlow
+// weights (see weights.go).
 //
-// This is the specification the helper is written against.
+// # WHY IN PLAIN GO
 //
-//   - `sptenc-detector-transnetv2 version` prints one JSON object on one line of stdout and exits 0:
-//     {"protocol":1,"detector":"transnetv2","version":"<helper version>","model":"<model file name>","model_sha256":"<hex>"}
-//   - `sptenc-detector-transnetv2 detect` reads raw frames on stdin until end of input: RGB24, 48
-//     wide by 27 high, 3,888 bytes each, in order. It writes to stdout one line per frame, in order:
-//     that frame's probability of being the last frame of a shot, as decimal text of a 32-bit float
-//     between 0 and 1. Lines may come late (the model works on windows of 100 frames) but every
-//     line is written before it exits 0. stderr carries diagnostics only. Any non-zero exit is a
-//     failure.
+// TransNetV2 is a 3-D convolutional network, and no Go runtime of ONNX graphs runs one (gonnx and
+// onnx-go have no 3-D convolution, onnx-gomlx refuses its average pooling); ONNX Runtime would have
+// needed cgo on every target and a shared library beside the binary, where sptenc is a static
+// binary cross-compiled for five targets from one machine (build.sh, CGO_ENABLED=0). The network
+// in plain Go needs the standard library alone.
+//
+// # WHY EVERY PRODUCT IS ROUNDED BEFORE IT IS ADDED
+//
+// The Go specification lets the compiler fuse x*y + z into one multiply-add rounded once, and it
+// does on arm64, and on amd64 from GOAMD64=v3, not at amd64's default level: the same source would
+// give other bits on another platform, and a score on a 4-decimal rounding boundary another
+// rounding (see Cuts, WHY THE SCORE IS ROUNDED). An explicit conversion rounds to its type and
+// prevents the fusion (the specification's rule), so every product of floating-point values then
+// added to or subtracted from another is converted first (madd, and the float64 sums), and the
+// exponential of the sigmoid is computed by exp, not by math.Exp, which has assembly
+// implementations on amd64 and arm64.
 package transnetv2
 
-import (
-	"al.essio.dev/pkg/shellescape"
-	"github.com/hekmon/processpriority"
-)
-
 const (
-	// ProtocolVersion is the version of the protocol this package speaks, which the helper states
-	// in its version line.
-	ProtocolVersion = 1
-	// DetectorName is the detector the helper states in its version line.
-	DetectorName = "transnetv2"
-	// FrameWidth and FrameHeight are the size of the frames the helper reads, in pixels.
+	// FrameWidth and FrameHeight are the size of the frames the network reads, in pixels: the
+	// frames of TransNetV2's own extraction, scaled to 48x27.
 	FrameWidth  = 48
 	FrameHeight = 27
-	// FrameSize is the size of one frame in bytes: RGB24, 3 bytes per pixel, no padding.
+	// FrameSize is the size of one frame in bytes: RGB24, 3 bytes per pixel, rows top to bottom,
+	// no padding.
 	FrameSize = FrameWidth * FrameHeight * 3
+	// Window is the number of frames of one forward pass of the network, and of the windows Detect
+	// runs it on.
+	Window = 100
 )
-
-var (
-	// ProcessPriority is the priority the helper runs at, as ffmpeg and mkvpropedit do.
-	ProcessPriority = processpriority.BelowNormal
-)
-
-func getPrintableCMDLine(program string, args []string) string {
-	return shellescape.Quote(program) + " " + shellescape.QuoteCommand(args)
-}

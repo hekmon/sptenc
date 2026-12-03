@@ -350,7 +350,7 @@ sptenc gates segments, and a segment holding several shots passes on their poole
 
 - **Contents:** a 2014 live-action science-fiction film, an 8-bit 1080p H.264 Blu-ray remux at 24000/1001 fps, 163,248 frames (113 min), not one of the two contents of [Setup](#setup), of which an action stretch was encoded; and the anime episode of [Setup](#setup), encoded whole.
 - **Machine:** the Apple M4 Max of [VideoToolbox](#videotoolbox), ffmpeg 9.1 with libvmaf 3.2.0. Every run was launched at the lowest priority (nice 19).
-- **TransNetV2** ran through a Python stand-in of its helper, a wrapper around the detector of the seedvr2x project speaking the helper's protocol, on the CPU. sptenc ships no helper yet.
+- **TransNetV2** ran through a Python stand-in: the PyTorch detector of the seedvr2x project, on the CPU, in the separate helper process sptenc ran TransNetV2 in at the time. sptenc now runs TransNetV2 itself, a network in Go held to PyTorch's probabilities by its tests (see [Scene detectors](MANUAL.md#scene-detectors)); these runs were not repeated with it.
 
 ### The whole film, detection only
 
@@ -421,7 +421,7 @@ What they do not settle:
 - One hardware encoder: no `libx265` run on the film, whose keyframes may weigh differently, but for five segments the CAMBI gate walked (see [What the CAMBI gate weighs in the stretch's sizes](#what-the-cambi-gate-weighs-in-the-stretchs-sizes)).
 - No low-motion content at 2 s or without a minimum, where keyframes cost the most.
 - `scdet` at 10, ffmpeg's default and sptenc's for a single detection, not encoded.
-- TransNetV2 through its Python stand-in, not a helper sptenc ships.
+- TransNetV2 through its Python stand-in (PyTorch), not the Go network sptenc runs now.
 - Whether the banding the CAMBI gate answers on this stretch, at every minimum length, is visible at normal viewing.
 
 ### The anime episode, per shot
@@ -471,7 +471,7 @@ What they do not settle:
 - TransNetV2's own cuts define the shots: a reference made of one detector's cuts favours that detector. A sample of them was checked by eye afterwards: weighted by the size of each score band, 92.5% of the episode's cuts scoring 0.5 or more are a real shot boundary, in both passes, and every sampled cut scoring 0.9 or more is a hard cut; one labeller, still frames, 7 rows per band (see [TransNetV2's cuts checked by eye](#transnetv2s-cuts-checked-by-eye)).
 - Two contents in all; `libx265` on the episode only.
 - `scdet` at 8.0055, not 10, not run without a minimum, nor with `libx265`.
-- TransNetV2 through its Python stand-in, not a helper sptenc ships.
+- TransNetV2 through its Python stand-in (PyTorch), not the Go network sptenc runs now.
 - Segments down to 2 frames were encoded and gated, but what the percentile gates mean on so few frames was not studied (the default profile gates the harmonic mean alone).
 
 ### TransNetV2 at 0.3 against 0.5, without a minimum
@@ -506,7 +506,7 @@ What they do not settle:
 - Whether the cuts 0.3 adds are real shots: checked by eye on a sample only (see [TransNetV2's cuts checked by eye](#transnetv2s-cuts-checked-by-eye)), where the band from 0.3 to 0.5 gives 14 real shot boundaries of 19 rows (2 no cut and 3 unsure as exported, 4 no boundary and 1 unsure in the second pass), against 15 of 19 in the band from 0.5 to 0.7. A per-shot judgement of 0.3 against 0.5 still needs shots neither threshold defines.
 - Two contents, one hardware encoder, no minimum only: 0.3 was not run at 2 s or 5 s, nor with `libx265`.
 - Whether the banding the CAMBI gate answers on the stretch is visible at normal viewing (see [What the CAMBI gate weighs in the stretch's sizes](#what-the-cambi-gate-weighs-in-the-stretchs-sizes)).
-- TransNetV2 through its Python stand-in, not a helper sptenc ships.
+- TransNetV2 through its Python stand-in (PyTorch), not the Go network sptenc runs now.
 
 ### TransNetV2's cuts checked by eye
 

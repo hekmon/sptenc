@@ -329,14 +329,6 @@ var batchsearchCommand = &cli.Command{
 		if err = validateSearchSceneThresholds(cmd); err != nil {
 			return ctx, err
 		}
-		// The helper of the detector, if it has one (see checkSceneDetector)
-		detector, err := sceneDetector(cmd)
-		if err != nil {
-			return ctx, err
-		}
-		if _, err = checkSceneDetector(ctx, detector); err != nil {
-			return ctx, err
-		}
 		return ctx, nil
 	},
 	Action: func(ctx context.Context, cmd *cli.Command) (err error) {
@@ -504,11 +496,6 @@ var batchsearchCommand = &cli.Command{
 		start := time.Now()
 		scenesConfig := decoderCfg.ToScenesDetectionConfig()
 		scenesConfig.RGBToYUV = sourceRGBToYUV
-		// the helper that detects them, for the tags (checked in Before already)
-		helper, err := checkSceneDetector(ctx, detector)
-		if err != nil {
-			return err
-		}
 		scenes, err := liveDetectScenes(ctx, detector, inputPath, minThreshold, totalDuration, videoStream.RFrameRate,
 			cmd.Bool(debugFlagName), scenesConfig,
 		)
@@ -788,7 +775,7 @@ var batchsearchCommand = &cli.Command{
 		}
 		videoStream = sourceStats.VideoTrack()
 		// the cuts of the winner: its reusable threshold, the one --min-threshold reproduces them with
-		sceneCuts := newSceneCuts(detector, batch.candidates[bestIndex], cmd.Duration(minSegmentLengthFlagName), helper)
+		sceneCuts := newSceneCuts(detector, batch.candidates[bestIndex], cmd.Duration(minSegmentLengthFlagName))
 		tags := metadata.GenerateTags(vmafAuditor, setup.cambi, usedEncoder,
 			results, finalVMAFStats, setup.model, len(results.EncodedSegmentsPaths), sceneCuts)
 		start = time.Now()

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"runtime"
@@ -10,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hekmon/sptenc"
 	"github.com/hekmon/sptenc/ffmpeg"
 	"github.com/hekmon/sptenc/mkvtoolnix"
 	"github.com/hekmon/sptenc/transnetv2"
@@ -25,7 +27,7 @@ const (
 	ffmpegPathFlagName      = "ffmpeg-path"
 	ffprobePathFlagName     = "ffprobe-path"
 	mkvpropeditPathFlagName = "mkvpropedit-path"
-	transnetv2PathFlagName  = "transnetv2-path"
+	licenseFlagName         = "license"
 )
 
 const (
@@ -37,6 +39,8 @@ func init() {
 	// Align libs on update freq
 	liveterm.RefreshInterval = updateUIFreq
 	ffmpeg.StatsPeriod = updateUIFreq
+	// --version: TransNetV2's notice below sptenc's version
+	cli.VersionPrinter = printVersion
 }
 
 func main() {
@@ -49,7 +53,15 @@ func main() {
 	defer stop()
 
 	// Start application
-	cmd := &cli.Command{
+	if err := rootCommand().Run(ctx, os.Args); err != nil {
+		fmt.Fprintf(os.Stderr, "FATAL ERROR: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+// rootCommand returns the sptenc command, its subcommands included.
+func rootCommand() *cli.Command {
+	return &cli.Command{
 		Name:  linkedName(),
 		Usage: "Split Encoder: a perceived-quality, VMAF-driven encoder",
 		Description: "Split Encoder is a tool that performs scene-aware video encoding.\n\n" +
@@ -100,11 +112,11 @@ func main() {
 				Value:    mkvtoolnix.MKVPropEdit,
 				OnlyOnce: true,
 			},
-			&cli.StringFlag{
-				Name:     transnetv2PathFlagName,
-				Usage:    "sptenc-detector-transnetv2 binary path, the helper of --detector transnetv2 (optional, see MANUAL.md, Scene detectors)",
-				Value:    transnetv2.Helper,
+			&cli.BoolFlag{
+				Name:     licenseFlagName,
+				Usage:    "print the licences of sptenc and of TransNetV2, whose network and weights it embeds",
 				OnlyOnce: true,
+				Local:    true,
 			},
 		},
 		Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
@@ -126,13 +138,18 @@ func main() {
 					fmt.Printf("DEBUG: using %s as custom mkvpropedit path\n", shellescape.Quote(mkvtoolnix.MKVPropEdit))
 				}
 			}
-			if cmd.String(transnetv2PathFlagName) != transnetv2.Helper {
-				transnetv2.Helper = cmd.String(transnetv2PathFlagName)
-				if cmd.Bool(debugFlagName) {
-					fmt.Printf("DEBUG: using %s as custom sptenc-detector-transnetv2 path\n", shellescape.Quote(transnetv2.Helper))
-				}
-			}
 			return ctx, nil
+		},
+		// Without a command: the licences with --license, the help otherwise, as the root command
+		// without an action of its own prints it (a name that is no command gets its error)
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			if cmd.Bool(licenseFlagName) {
+				return printLicenses(cmd.Root().Writer)
+			}
+			if name := cmd.Args().First(); name != "" {
+				return cli.ShowCommandHelp(ctx, cmd, name)
+			}
+			return cli.ShowRootCommandHelp(cmd)
 		},
 		Commands: []*cli.Command{
 			// main
@@ -150,10 +167,6 @@ func main() {
 			batchsearchCommand,
 		},
 	}
-	if err := cmd.Run(ctx, os.Args); err != nil {
-		fmt.Fprintf(os.Stderr, "FATAL ERROR: %v\n", err)
-		os.Exit(1)
-	}
 }
 
 func linkedName() string {
@@ -162,6 +175,25 @@ func linkedName() string {
 		return "sptenc"
 	}
 	return liveterm.Hyperlink("https://"+infos.Main.Path, "sptenc")
+}
+
+// printVersion prints the version of sptenc, then the notice of TransNetV2, whose network and
+// weights are embedded in the binary (its MIT licence requires the notice in every copy), and
+// where the full texts are.
+func printVersion(cmd *cli.Command) {
+	w := cmd.Root().Writer
+	fmt.Fprintf(w, "%v version %v\n", cmd.Root().Name, cmd.Root().Version)
+	fmt.Fprintf(w, "TransNetV2 scene detection, built in: %s License, %s, weights SHA-256 %s\n",
+		transnetv2.LicenseName, transnetv2.Copyright, transnetv2.WeightsSHA256)
+	fmt.Fprintf(w, "Licence texts: sptenc --%s\n", licenseFlagName)
+}
+
+// printLicenses prints the LICENSE file of sptenc, then TransNetV2's licence file, each as it is
+// committed, a title line before each.
+func printLicenses(w io.Writer) error {
+	_, err := fmt.Fprintf(w, "==> sptenc <==\n%s\n==> TransNetV2 (its network and weights, embedded in sptenc) <==\n%s",
+		sptenc.License, transnetv2.License)
+	return err
 }
 
 func version() string {

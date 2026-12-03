@@ -22,30 +22,33 @@ type TransNetV2ScenesConfig struct {
 	// FrameRate is the frame rate of the first video stream, as ffprobe's r_frame_rate
 	// ("24000/1001"): the Start of each scene is computed from it and its frame index.
 	FrameRate string
-	// HWDecoder decodes the frames fed to the helper (the decoders incompatible with the codec of
-	// the input are ignored by ffmpeg.FeedFrames: software decode).
+	// HWDecoder decodes the frames fed to the network (the decoders incompatible with the codec
+	// of the input are ignored by ffmpeg.FeedFrames: software decode).
 	HWDecoder ffmpeg.HWDecoderConfig
+	// Scorer computes the probabilities of each window of frames: nil for the network with its
+	// embedded weights, the only scorer outside tests (see transnetv2.DetectConfig.Scorer).
+	Scorer transnetv2.Scorer
 	// Reporting
 	Debug        func(msg string)
 	RuntimeError func(err error) // non fatal errors
-	// FramesFedReport is given the number of frames written to the helper so far (see
-	// ffmpeg.FeedFramesConfig.FramesReport), ProbabilitiesReport the number of probabilities it
-	// returned so far (see transnetv2.DetectConfig.ProgressReport). The helper answers late by
-	// design (the model works on windows of frames): the probabilities trail the frames fed, and
-	// only they tell how much of the detection is done. Both are called from other goroutines.
+	// FramesFedReport is given the number of frames fed to the network so far (see
+	// ffmpeg.FeedFramesConfig.FramesReport), ProbabilitiesReport the number of probabilities
+	// computed so far (see transnetv2.DetectConfig.ProgressReport). The network works on windows
+	// of frames: the probabilities trail the frames fed by up to 75 frames, and only they tell how
+	// much of the detection is done. Both are called on the goroutine of the call, while it runs.
 	FramesFedReport     func(frames int)
 	ProbabilitiesReport func(probabilities int)
 }
 
 // DetectScenesTransNetV2 detects the scenes of a file with TransNetV2: every frame of its first
-// video stream is decoded and scaled by ffmpeg (ffmpeg.FeedFrames) into the helper
-// (transnetv2.Detect), whose probabilities are turned into cuts by sptenc (transnetv2.Cuts). It
-// returns what ffmpeg.ScenesDetection returns with scdet, with the same meaning: the scenes whose
-// score reaches config.Threshold, ordered, each with Frame the index (from 0) of the first frame
-// of the new scene, Start the time of that frame from the first frame, and Score.
+// video stream is decoded and scaled by ffmpeg (ffmpeg.FeedFrames) into the network
+// (transnetv2.Detect), whose probabilities are turned into cuts (transnetv2.Cuts). It returns what
+// ffmpeg.ScenesDetection returns with scdet, with the same meaning: the scenes whose score reaches
+// config.Threshold, ordered, each with Frame the index (from 0) of the first frame of the new
+// scene, Start the time of that frame from the first frame, and Score.
 //
 // It fails when the feed does (ffmpeg, a picture change mid-stream refused as scene detection
-// refuses it with scdet, see ffmpeg.FeedFrames) and when the helper does, with the cause of each.
+// refuses it with scdet, see ffmpeg.FeedFrames) and when ctx is done, with the cause of each.
 //
 // # WHY THE FRAME INDEX IS THE ONE OF THE FEED
 //
@@ -53,7 +56,7 @@ type TransNetV2ScenesConfig struct {
 // first video stream once (see ffmpeg.FeedFrames, WHY -fps_mode passthrough): probability N is
 // the one of frame N of the master, so a cut's frame is a frame of the master, which is what cuts
 // (see ffmpeg.Scene). Its Start is computed from that index and the frame rate (VFR sources are
-// refused before any detection), not read from a timestamp: the helper sees no timestamp.
+// refused before any detection), not read from a timestamp: the network sees no timestamp.
 //
 // # WHY THE THRESHOLD IS COMPARED WITH THE ROUNDED SCORE
 //
@@ -74,13 +77,11 @@ func DetectScenesTransNetV2(ctx context.Context, config TransNetV2ScenesConfig) 
 	if _, err = core.FramesDuration(0, config.FrameRate); err != nil {
 		return
 	}
-	// The frames the helper reads: a property of the detector
-	width, height := SceneDetectorTransNetV2.HelperFrameSize()
 	feed := func(ctx context.Context, frames io.Writer) (int, error) {
 		return ffmpeg.FeedFrames(ctx, ffmpeg.FeedFramesConfig{
 			Path:            config.Path,
-			Width:           width,
-			Height:          height,
+			Width:           transnetv2.FrameWidth,
+			Height:          transnetv2.FrameHeight,
 			Output:          frames,
 			NVDec:           config.HWDecoder.NVDec,
 			NVDevice:        config.HWDecoder.NVDevice,
@@ -97,8 +98,7 @@ func DetectScenesTransNetV2(ctx context.Context, config TransNetV2ScenesConfig) 
 	// Detect
 	probabilities, err := transnetv2.Detect(ctx, transnetv2.DetectConfig{
 		Feed:           feed,
-		Debug:          config.Debug,
-		RuntimeError:   config.RuntimeError,
+		Scorer:         config.Scorer,
 		ProgressReport: config.ProbabilitiesReport,
 	})
 	if err != nil {
@@ -116,7 +116,7 @@ func DetectScenesTransNetV2(ctx context.Context, config TransNetV2ScenesConfig) 
 	return
 }
 
-// transnetv2Scenes turns the probabilities of the helper into the scenes whose score reaches the
+// transnetv2Scenes turns the probabilities of the network into the scenes whose score reaches the
 // threshold, see WHY THE THRESHOLD IS COMPARED WITH THE ROUNDED SCORE in DetectScenesTransNetV2.
 func transnetv2Scenes(probabilities []float32, threshold float64, frameRate string) (scenes []ffmpeg.Scene, err error) {
 	cuts, err := transnetv2.Cuts(probabilities)
