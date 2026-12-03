@@ -1,6 +1,6 @@
 # Split Encoder - Benchmarks
 
-The measurements behind the quality, banding, search time, file size and disk space figures of the [README](README.md) and the [manual](MANUAL.md). One machine, a Mac for VideoToolbox, two contents, synthetic clips: they tell what happened there, not what will happen on yours.
+The measurements behind the quality, banding, search time, file size and disk space figures of the [README](README.md) and the [manual](MANUAL.md). One machine, a Mac for VideoToolbox, two contents (a third for the scene detectors), synthetic clips: they tell what happened there, not what will happen on yours.
 
 1. [Setup](#setup)
 2. [Gates on the two contents](#gates-on-the-two-contents)
@@ -11,11 +11,12 @@ The measurements behind the quality, banding, search time, file size and disk sp
 7. [Banding](#banding)
 8. [Synthetic clips](#synthetic-clips)
 9. [Minimum picture sizes](#minimum-picture-sizes)
+10. [Scene detectors per shot](#scene-detectors-per-shot)
 
 ## Setup
 
 - **Machines:** AMD Ryzen 9 9950X3D (16 cores, 32 threads), NVIDIA RTX 5090, Linux under WSL2 on Windows, ffmpeg n9.0.2 with libvmaf f85a8536 (a September 2026 build), for every run but two: `hevc_vaapi`'s, on an Intel Core i7-14700T and its integrated GPU (Linux, iHD driver 26.3.2, ffmpeg n9.0.2; see [Encoders](#encoders)), and VideoToolbox's, on an Apple M4 Max (see [VideoToolbox](#videotoolbox)).
-- **Contents:** two 8-bit 1080p Blu-ray remuxes at 23.976 fps. A 26 min anime episode with dark gradients (37,393 frames, cut in 163 segments at threshold 8.0055) and a 101 min live-action film (145,397 frames, 225 segments at threshold 10), both with the default 5 s minimum segment length. Every run of a content on the first machine encoded the very same segments; the runs on the other machines cut the episode from its source, with builds cutting a few segments differently, and are compared on the segments cut the same way. Source files of 4.04 and 23.77 GiB, lossless FFV1 masters of 14.29 and 59.30 GiB (33.0 and 35.2 GiB per hour).
+- **Contents:** two 8-bit 1080p Blu-ray remuxes at 23.976 fps. A 26 min anime episode with dark gradients (37,393 frames, cut in 163 segments at threshold 8.0055) and a 101 min live-action film (145,397 frames, 225 segments at threshold 10), both with the default 5 s minimum segment length. Every run of a content on the first machine encoded the very same segments; the runs on the other machines cut the episode from its source, with builds cutting a few segments differently, and are compared on the segments cut the same way. Source files of 4.04 and 23.77 GiB, lossless FFV1 masters of 14.29 and 59.30 GiB (33.0 and 35.2 GiB per hour). A third content, another live-action film, serves the comparison of the scene detectors only (see [Scene detectors per shot](#scene-detectors-per-shot)).
 - **Runs:** `hevc_nvenc` with `-C 6` (in [Encoders](#encoders), `libx265` with `-C 3`, `hevc_vaapi` and `hevc_videotoolbox` with `-C 2`), a cold cache for each run (an empty cache directory), a harmonic mean gate. sptenc v0.1.0 for the v0 runs, development builds of v0.2.0 for the others. NVENC ran with its adaptive quantization on, which sptenc has since turned off, except in the runs labeled AQ off (see [NVENC adaptive quantization](#nvenc-adaptive-quantization)).
 - **Scores of the outputs:** each output scored against its source (or its lossless master, the same pictures), the whole file at once, then split back into its segments.
 - **Durations** are wall clock times, read from the timestamps of the logs. The Linux kernel of the first machine had its clock tick adjusted, running from 3% slow to 10% fast depending on the day, and every duration measured on it ran with it, the ones sptenc prints included: only the timestamps follow the host's clock.
@@ -249,6 +250,8 @@ In the `hevc_vaapi` run of the episode ([Encoders](#encoders)), 2 segments at a 
 
 CAMBI rates banding from 0 (none) up, and "a CAMBI score around 5 is where banding starts to become slightly annoying" ([CAMBI documentation](https://github.com/Netflix/vmaf/blob/master/resource/doc/cambi.md)). The v1 models cap it at 17 in their score; the banding sptenc measures is not capped. Unless said otherwise, it is computed with the settings of the v1 models (`cambi_high_res_speedup=1080`, `cambi_vis_lum_threshold=0.06`).
 
+The sections below measure the two contents of [Setup](#setup), on which the CAMBI gate lowered no segment at the default. On the dark action stretch of another live-action film, encoded with `hevc_videotoolbox`, it lowered 10 to 75 segments per run, and `libx265` fails it too on 4 of 5 of those segments measured: see [What the CAMBI gate weighs in the stretch's sizes](#what-the-cambi-gate-weighs-in-the-stretchs-sizes).
+
 ### Sources against themselves
 
 Every segment of both contents scored against itself with the v1 original score: median 98.8 on the film, 96.9 on the episode. 16% and 12% of the frames are in segments at 99.9 or above, 35% and 55% in segments below 97, down to 90.9. CAMBI rates the source's own banding as if the encoder had made it. Fidelity scored 100 on the 8 segments measured, 4 banded and 4 clean.
@@ -340,3 +343,314 @@ Below a minimum size, libvmaf can not measure a picture, and it does not always 
 | The banding measure, whatever the model | 216×160, 160×216 | 215×160, 215×215 (a report without frames, ffmpeg exits successfully) |
 
 The banding measure needs 216 pixels on one side at least, as libvmaf's CAMBI requires (`libvmaf/src/feature/cambi.c`). The v1 models feed on CAMBI, hence their 216 pixels too: a v0 model, without CAMBI, scores 215×160.
+
+## Scene detectors per shot
+
+sptenc gates segments, and a segment holding several shots passes on their pooled score: a shot under the gate can pass beside easier ones, unseen. The purpose is the smallest file for a quality held per shot, so these runs judge each output on its shots, the shots left under the gate first, the size being what holding them costs. They compare the two detectors, `scdet` and TransNetV2, and three minimum segment lengths, the default 5 s, 2 s and none (`-L 0s`), on two contents, and without a minimum TransNetV2's threshold, its floor of 0.3 against 0.5; one subsection checks a sample of TransNetV2's cuts, the shots of these figures, by eye, and one reads the stretch's sizes against the CAMBI gate. Nothing in sptenc changed after them: `scdet`, 5 s, and TransNetV2's 0.5 and 0.3 to 0.9 are still the defaults.
+
+- **Contents:** a 2014 live-action science-fiction film, an 8-bit 1080p H.264 Blu-ray remux at 24000/1001 fps, 163,248 frames (113 min), not one of the two contents of [Setup](#setup), of which an action stretch was encoded; and the anime episode of [Setup](#setup), encoded whole.
+- **Machine:** the Apple M4 Max of [VideoToolbox](#videotoolbox), ffmpeg 9.1 with libvmaf 3.2.0. Every run was launched at the lowest priority (nice 19).
+- **TransNetV2** ran through a Python stand-in of its helper, a wrapper around the detector of the seedvr2x project speaking the helper's protocol, on the CPU. sptenc ships no helper yet.
+
+### The whole film, detection only
+
+`split --list-scenes`, the raw markers (no minimum length), then the segments the 5 s merge leaves:
+
+| Detector, threshold | Raw markers | Segments, 5 s merge | Median segment | Segments over 60 s |
+|---|---|---|---|---|
+| `scdet` 8.0055 | 908 | 417 | 9.30 s | 9 |
+| `scdet` 10 | 537 | 266 | 11.09 s | 22 |
+| TransNetV2 0.3 | 1,884 | | | |
+| TransNetV2 0.5 | 1,684 | 715 | 8.17 s | 2 |
+| TransNetV2, 0.9 or more | 620 | | | |
+
+Within 2 frames, `scdet` at 8.0055 has a marker on 50.8% of TransNetV2's cuts scoring 0.9 or more (315 of 620) and on 43.5% of those at 0.5 (732 of 1,684); at 10, on 31.1% (193) and 26.1% (439). 111 of the 908 markers of `scdet` at 8.0055 have no TransNetV2 cut at 0.3 or more within 2 frames (61 of the 537 at 10). Its long segments hold the cuts it missed: one of 181 s holds 33 TransNetV2 cuts scoring 0.9 or more, one of 152 s holds 29. A detection took 208 to 237 s with `scdet` and 975 to 1,102 s with TransNetV2.
+
+### An action stretch of the film encoded five ways
+
+An excerpt of 35,248 frames (24 min 30 s), copied out of the film from 43:38, an action stretch where `scdet` does badly: it holds the two long segments above. `encode -e hevc_videotoolbox -C 2` at the default profile (fidelity harmonic mean 93, the CAMBI gate at a mean of 1), `vmaf_v1.0.16_3d0h`, a cold cache for each run (a cache directory of its own), the runs one after the other. `scdet` at 8.0055, the lowest candidate of its threshold search, and TransNetV2 at 0.5, each with `-L 5s` and `-L 2s`, and a fifth run of TransNetV2 at 0.5 with no minimum (`-L 0s`), each of its scenes a segment, the shortest of 3 frames. They ran with `--debug`, the only way to keep the per-frame VMAF reports; it also keeps the encodes of the QPs not selected, which changes nothing in the selection. Every segment of every run met the gate, with no best effort.
+
+| | `scdet`, 5 s | `scdet`, 2 s | TransNetV2, 5 s | TransNetV2, 2 s | TransNetV2, none |
+|---|---|---|---|---|---|
+| Segments (raw scenes) | 90 (195) | 131 (195) | 170 (395) | 292 (395) | 395 (395) |
+| Attempts | 512 | 723 | 1,158 | 1,969 | 2,752 |
+| Video stream | 525,089,939 bytes | 530,011,582 bytes | 627,184,406 bytes | 625,521,868 bytes | 648,102,946 bytes |
+| Against `scdet`, 5 s | | +0.9% | +19.4% | +19.1% | +23.4% |
+| Keyframes, their share of the stream | 180, 1.3% | 212, 1.5% | 209, 1.5% | 314, 2.3% | 419, 2.9% |
+| Segments lowered by the CAMBI gate (encodes more) | 10 (111) | 14 (142) | 32 (366) | 49 (593) | 70 (869) |
+| Fidelity of the output: harmonic mean, p1 | 94.521, 87.71 | 94.543, 87.96 | 94.411, 88.26 | 94.365, 88.51 | 94.422, 88.86 |
+| Banding added: mean, worst frame | 0.51, 6.29 | 0.51, 6.12 | 0.47, 5.38 | 0.44, 4.69 | 0.43, 4.69 |
+| Search | 1h33m47s | 1h14m29s | 1h35m32s | 1h24m2s | 1h43m28s |
+
+The search times do not follow the attempts (the 5 s `scdet` run searched 19 minutes longer than the 2 s one, with 211 attempts less): the machine ran them at the lowest priority, and they are given as measured, not compared.
+
+Without a minimum, the CAMBI gate walked short segments a long way down: a segment of 19 frames from QP 48 to 23 (a walk of 25 QPs), one of 34 frames from 41 to 23. The banding it answers is measured the same on those frames in longer segments, and segments of every length are walked (see [What the CAMBI gate weighs in the stretch's sizes](#what-the-cambi-gate-weighs-in-the-stretchs-sizes)).
+
+**Per shot.** The per-frame fidelity of the final VMAF pass of each output (the whole file against its master; its harmonic mean is the one printed) is pooled over each shot with libvmaf's harmonic mean, a shot being the frames between two consecutive cuts of a reference list, and compared with the gate the segments were held to, 93. Shots under 1 s (24 frames) are left out. A shot belongs to the segment holding most of its frames, and is alone there when no other shot of the same reference, of 12 frames or more, overlaps that segment. Three references, the same for the five runs:
+- A, TransNetV2's cuts at 0.5: 395 shots, 359 of 1 s or more.
+- B, its cuts scoring 0.9 or more: 175 shots, 174 of 1 s or more.
+- C, the raw markers of `scdet` at 8.0055: 195 shots, 153 of 1 s or more.
+
+| Shots of 1 s or more | `scdet`, 5 s | `scdet`, 2 s | TransNetV2, 5 s | TransNetV2, 2 s | TransNetV2, none |
+|---|---|---|---|---|---|
+| A: under 93, of 359 | 80 | 71 | 70 | 36 | 0 |
+| A: under 90 | 6 | 5 | 2 | 1 | 0 |
+| A: the excerpt's time in shots under 93 | 17.4% | 15.4% | 11.8% | 4.4% | 0% |
+| A: shots alone in their segment | 20 | 53 | 67 | 215 | 359 |
+| B: under 93, of 174 | 30 | 25 | 24 | 9 | 0 |
+| B: the excerpt's time in shots under 93 | 9.9% | 8.4% | 5.3% | 1.3% | 0% |
+| C: under 93, of 153 | 24 | 16 | 23 | 14 | 6 |
+| C: the excerpt's time in shots under 93 | 4.5% | 2.5% | 5.9% | 2.5% | 1.1% |
+
+Without a minimum, the segments of the fifth run are the shots of reference A, and each of its cuts scoring 0.9 or more is a boundary: a shot of references A and B can only fall under 93 there by the difference between a segment's own pass and the final pass over the whole file (none did), so its zeros on them say nothing about the detector. Reference C, which it does not share, still has 6 shots under 93, all sharing their segment with another shot of that reference.
+
+In the four other runs, the shots under 93 share their segment with other shots. Of the shots alone in theirs, three fell under 93 in all (`scdet` at 2 s on references A and B, TransNetV2 at 2 s on C), by 0.06 at most. The shots under 93 fall 1.1 to 1.4 below it on average with references A and B, 0.5 to 1.1 with C, and 4.1 at most. On reference A, the boundaries of the `scdet` runs fall on a cut of the reference 83 times of 89 at 5 s and 114 of 130 at 2 s: they are mostly real cuts, too few of them.
+
+What these figures show, on this excerpt:
+- A detector missing cuts puts shots together in segments, where they fall under the gate unseen: with reference A, the time in shots under 93 goes from 17.4% (`scdet`, 5 s) to 11.8% (TransNetV2, 5 s).
+- A shorter minimum barely helps `scdet`, which does not have the cuts (17.4% to 15.4%), and helps TransNetV2 a lot (11.8% to 4.4%, and 5.3% to 1.3% with reference B).
+- Within a detector, 2 s and 5 s are within 1% of each other in size: +0.9% for `scdet` at 2 s, −0.3% for TransNetV2. The keyframes the shorter minimum adds stay a small share of the stream on this action content, a keyframe weighing 39 kB (`scdet`) to 45 kB (TransNetV2) on average.
+- TransNetV2's output is 19.4% larger than `scdet`'s at 5 s, 18.0% at 2 s, for a lower harmonic mean over the whole file (94.411 against 94.521 at 5 s). The CAMBI gate makes that difference, not the fidelity gate held on more shots: at the QPs of the VMAF search, before the walks, TransNetV2's run is 3.9% smaller than `scdet`'s at 5 s (see [What the CAMBI gate weighs in the stretch's sizes](#what-the-cambi-gate-weighs-in-the-stretchs-sizes)).
+- The CAMBI gate lowers more segments the finer the cuts: 10 with `scdet` at 5 s, 49 with TransNetV2 at 2 s. It answers dark, grainy shots that larger segments pool with brighter frames under its mean of 1.
+- With `scdet`'s own markers as the reference (C), the 5 s merge leaves as many shots under 93 with either detector (24 and 23): it dilutes shots the detector did find.
+- No minimum at all costs size here: 3.6% more than TransNetV2 at 2 s (23.4% more than `scdet` at 5 s), with 105 keyframes more (419 against 314, 2.9% of the stream) and 70 segments lowered by the CAMBI gate against 49. Before the walks, it is 0.4% larger than at 2 s.
+
+What they do not settle:
+- One action stretch of one film, chosen because `scdet` does badly there (the anime episode below is the second content).
+- TransNetV2's own cuts define the shots of references A and B. A sample of them was checked by eye afterwards, on the whole film: weighted by the size of each score band, 93.5% to 98.7% of its cuts scoring 0.5 or more are a real shot boundary, depending on the pass and on the rows labelled unsure, and every sampled cut scoring 0.9 or more is a hard cut; one labeller, still frames, 12 rows per band (see [TransNetV2's cuts checked by eye](#transnetv2s-cuts-checked-by-eye)).
+- One hardware encoder: no `libx265` run on the film, whose keyframes may weigh differently, but for five segments the CAMBI gate walked (see [What the CAMBI gate weighs in the stretch's sizes](#what-the-cambi-gate-weighs-in-the-stretchs-sizes)).
+- No low-motion content at 2 s or without a minimum, where keyframes cost the most.
+- `scdet` at 10, ffmpeg's default and sptenc's for a single detection, not encoded.
+- TransNetV2 through its Python stand-in, not a helper sptenc ships.
+- Whether the banding the CAMBI gate answers on this stretch, at every minimum length, is visible at normal viewing.
+
+### The anime episode, per shot
+
+The episode of [Setup](#setup), whole (37,393 frames), the first time its outputs were scored per shot, encoded on 2026-12-02 and 03 with the settings of the film runs above: the default profile, `vmaf_v1.0.16_3d0h`, `-C 2`, `--debug`, a cold cache of its own for each run, the runs one after the other. TransNetV2 at 0.5 with `-L 5s`, `-L 2s` and `-L 0s`, once with `hevc_videotoolbox` and once with `libx265`; `scdet` at 8.0055 with `-L 5s` and `-L 2s`, with `hevc_videotoolbox` only. Without a minimum the shortest segment was 2 frames. Every segment met the gate in its own pass, with no best effort.
+
+| | VT, `scdet`, 5 s | VT, `scdet`, 2 s | VT, TN, 5 s | VT, TN, 2 s | VT, TN, none | x265, TN, 5 s | x265, TN, 2 s | x265, TN, none |
+|---|---|---|---|---|---|---|---|---|
+| Segments (raw scenes) | 163 (1,018) | 299 (1,018) | 178 (419) | 319 (419) | 419 (419) | 178 (419) | 319 (419) | 419 (419) |
+| Attempts | 777 | 1,397 | 822 | 1,510 | 1,988 | 677 | 1,221 | 1,655 |
+| Video stream, bytes | 230,672,287 | 223,913,933 | 231,053,716 | 224,499,732 | 222,030,853 | 178,271,304 | 175,293,498 | 174,289,056 |
+| Against the same encoder at 5 s | | −2.9% (`scdet`) | +0.2% (against `scdet`) | −2.8% | −3.9% | | −1.7% | −2.2% |
+| Keyframes, their share of the stream | 219, 2.6% | 335, 4.0% | 222, 2.8% | 342, 4.1% | 442, 5.2% | 463, 6.7% | 489, 7.2% | 524, 7.6% |
+| Segments lowered by the CAMBI gate (encodes more) | 0 | 0 | 0 | 1 (10) | 1 (18) | 0 | 1 (0) | 1 (6) |
+| Fidelity of the output: harmonic mean, p1 | 93.661, 87.05 | 93.656, 87.60 | 93.648, 86.93 | 93.645, 87.45 | 93.629, 87.61 | 93.428, 87.22 | 93.426, 87.40 | 93.432, 87.51 |
+| Banding added: mean, worst frame | 0.006, 3.03 | 0.006, 3.03 | 0.006, 3.65 | 0.005, 4.27 | 0.004, 4.27 | 0.003, 1.88 | 0.004, 3.05 | 0.002, 2.33 |
+| Search | 47m34s | 49m21s | 1h9m37s | 1h1m15s | 56m45s | 2h12m33s | 2h8m46s | 2h10m8s |
+
+VT is `hevc_videotoolbox`, x265 `libx265`, TN TransNetV2 at 0.5. The TransNetV2 runs at 5 s compare with `scdet` at 5 s with VideoToolbox; the others with the same detector and encoder at 5 s.
+
+**Per shot**, as on the film. Two references:
+- A, TransNetV2's cuts at 0.5: 419 shots, 383 of 1 s or more.
+- B, its cuts scoring 0.9 or more: 265 shots, 263 of 1 s or more.
+
+The raw markers of `scdet` at 8.0055 do not serve as shots here: 1,018 of them, of which 702 leave a shot under 1 s and 623 one under 12 frames, where the film had 195. Their figures are in the raw files of the runs, not tabulated.
+
+| Shots of 1 s or more | VT, `scdet`, 5 s | VT, `scdet`, 2 s | VT, TN, 5 s | VT, TN, 2 s | VT, TN, none | x265, TN, 5 s | x265, TN, 2 s | x265, TN, none |
+|---|---|---|---|---|---|---|---|---|
+| A: under 93, of 383 | 111 | 65 | 105 | 35 | 1 | 121 | 44 | 0 |
+| A: under 90 | 12 | 3 | 11 | 1 | 0 | 13 | 1 | 0 |
+| A: the episode's time in shots under 93 | 24.4% | 14.5% | 20.0% | 5.1% | 0.9% | 21.8% | 5.5% | 0% |
+| A: shots alone in their segment | 37 | 175 | 70 | 250 | 383 | 70 | 250 | 383 |
+| B: under 93, of 263 | 73 | 28 | 67 | 16 | 0 | 80 | 20 | 0 |
+| B: the episode's time in shots under 93 | 17.1% | 7.2% | 14.7% | 2.7% | 0% | 19.7% | 3.5% | 0% |
+
+The one shot under 93 of the VideoToolbox run without a minimum is a segment of 323 frames at QP 35, alone in its segment in the three VideoToolbox runs with TransNetV2: its own pass scored it 93.0049, the final pass over the whole file 92.9987. It is the whole 0.9% of that run. Without a minimum, as on the film, a shot of references A and B can only fall under 93 by such a difference between the two passes. On reference A, the boundaries of the `scdet` runs fall on a cut of the reference 124 times of 162 at 5 s and 228 of 298 at 2 s.
+
+What these figures show, on this episode:
+- At 5 s, the time in shots under 93 is as high on this animation as on the film's action stretch, and higher: 20.0% with TransNetV2 and VideoToolbox, 21.8% with TransNetV2 and `libx265`, 24.4% with `scdet` (11.8% and 17.4% on the film).
+- A shorter minimum removes most of it, with either encoder: from 20.0% to 5.1% at 2 s and 0.9% without a minimum with VideoToolbox, from 21.8% to 5.5% and 0% with `libx265`.
+- The stream gets smaller as the minimum gets shorter: −2.8% at 2 s and −3.9% without a minimum with VideoToolbox, −1.7% and −2.2% with `libx265`, against 5 s. On the film, 2 s was 0.3% smaller than 5 s and no minimum 3.6% larger than 2 s.
+- `scdet` at 2 s stays well above TransNetV2 at 2 s, for the same size within 0.3%: 14.5% of the episode in shots under 93 against 5.1%, for 223,913,933 bytes against 224,499,732.
+- `libx265` places keyframes of its own inside segments (463 for 178 segments at 5 s), so 241 more segments without a minimum added 61 keyframes, where VideoToolbox's went from 222 to 442.
+- The search time with `libx265` did not grow with the segment count (2h12m33s, 2h8m46s, 2h10m8s), the attempts did (677 to 1,655): the frames encoded hardly changed, 144,840 to 146,236 (+1.0%). With VideoToolbox the search got shorter, from 1h9m37s to 56m45s.
+
+What they do not settle:
+- TransNetV2's own cuts define the shots: a reference made of one detector's cuts favours that detector. A sample of them was checked by eye afterwards: weighted by the size of each score band, 92.5% of the episode's cuts scoring 0.5 or more are a real shot boundary, in both passes, and every sampled cut scoring 0.9 or more is a hard cut; one labeller, still frames, 7 rows per band (see [TransNetV2's cuts checked by eye](#transnetv2s-cuts-checked-by-eye)).
+- Two contents in all; `libx265` on the episode only.
+- `scdet` at 8.0055, not 10, not run without a minimum, nor with `libx265`.
+- TransNetV2 through its Python stand-in, not a helper sptenc ships.
+- Segments down to 2 frames were encoded and gated, but what the percentile gates mean on so few frames was not studied (the default profile gates the harmonic mean alone).
+
+### TransNetV2 at 0.3 against 0.5, without a minimum
+
+Two more runs on 2026-12-03, with the settings of the VideoToolbox runs without a minimum above (`hevc_videotoolbox -C 2`, `--debug`, the default profile, `vmaf_v1.0.16_3d0h`, a cold cache of its own, nice 19): TransNetV2 at 0.3, its floor, with `-L 0s`, on the film's action stretch and on the episode. Each of its scenes is a segment, the shortest of 2 frames on both contents (3 and 2 frames at 0.5). Every segment met the gate in its own pass, with no best effort. The 0.5 columns are the runs without a minimum of the two sections above.
+
+| | Stretch, TN 0.5 | Stretch, TN 0.3 | Episode, TN 0.5 | Episode, TN 0.3 |
+|---|---|---|---|---|
+| Segments | 395 | 442 | 419 | 492 |
+| Attempts | 2,752 | 3,063 | 1,988 | 2,350 |
+| Frames encoded | 252,088 | 246,414 | 177,409 | 179,383 |
+| Video stream, bytes | 648,102,946 | 623,117,731 | 222,030,853 | 223,467,722 |
+| Against 0.5 on the same content | | −3.9% | | +0.6% |
+| Mean QP weighted by frames | 44.17 | 44.38 | 43.81 | 43.83 |
+| Keyframes, their share of the stream | 419, 2.9% | 462, 3.2% | 442, 5.2% | 515, 5.9% |
+| Segments lowered by the CAMBI gate (encodes more) | 70 (869) | 75 (950) | 1 (18) | 1 (18) |
+| Fidelity of the output: harmonic mean, p1 | 94.422, 88.86 | 94.370, 89.25 | 93.629, 87.61 | 93.630, 87.79 |
+| Banding added: mean, worst frame | 0.43, 4.69 | 0.41, 3.61 | 0.004, 4.27 | 0.004, 4.59 |
+| Search | 1h43m28s | 1h49m59s | 56m45s | 1h2m57s |
+| Search against 0.5 on the same content | | +6.3% | | +10.9% |
+
+What these figures show:
+- Without a minimum, 0.3 moved the size by −3.9% on the stretch and +0.6% on the episode, against 0.5. On the stretch, the output at 0.3 came within 0.6% of the 0.5 runs with a minimum (0.4% smaller than at 2 s, 0.6% smaller than at 5 s). The CAMBI walks make the difference: before them, the two runs without a minimum are within 0.2% of each other (331.9 and 332.6 MiB of segment files), and the walks added 262.9 MiB at 0.3 against 286.0 MiB at 0.5, on 5,985 frames against 6,539 (see [What the CAMBI gate weighs in the stretch's sizes](#what-the-cambi-gate-weighs-in-the-stretchs-sizes)).
+- The search took 6.3% (stretch) and 10.9% (episode) longer, for 11.3% and 18.2% more attempts.
+- The CAMBI gate walked short segments a long way down again on the stretch: a segment of 7 frames from QP 48 to 25, one of 19 frames from 48 to 23. The 7 frames are a strobe, whose mean is carried by its one near-black frame between flashes: the one walked segment of the stretch whose banding sits on a frame or two. The others carry it over their frames, mostly dark ones, and segments of every length are walked (see [What the CAMBI gate weighs in the stretch's sizes](#what-the-cambi-gate-weighs-in-the-stretchs-sizes)).
+
+**Per shot**, as above. Each run has a boundary on every cut of references A and B, the cuts of TransNetV2 at 0.5 and at 0.9 or more: 394 of its 441 boundaries fall on a cut of reference A on the stretch, 418 of 491 on the episode, as many as A has cuts. The extra cuts at 0.3 only split shots of those references in several segments. So the shots under 93 are the same at both thresholds: none on the stretch, and on the episode the one shot of 323 frames at QP 35 described above, alone in its segment in both runs, 92.9987 in the final pass (13.5 s, 0.86% of the episode). References A and B can not judge 0.3 against 0.5, being made of the cuts both runs share.
+
+Reference C, the raw markers of `scdet` at 8.0055, is the only one the two runs do not share. With its shots of 1 s or more, 3 of 153 fell under 93 at 0.3 against 6 at 0.5 on the stretch (0.30% of the stretch against 1.10%), 22 of 316 against 29 on the episode (3.26% against 5.22%), where `scdet`'s markers are too dense to stand for shots (above). Of the boundaries 0.3 adds, 16 of 47 fall on the very frame of a `scdet` marker on the stretch, 40 of 73 on the episode: an indication, not a check of those cuts.
+
+What they do not settle:
+- Whether the cuts 0.3 adds are real shots: checked by eye on a sample only (see [TransNetV2's cuts checked by eye](#transnetv2s-cuts-checked-by-eye)), where the band from 0.3 to 0.5 gives 14 real shot boundaries of 19 rows (2 no cut and 3 unsure as exported, 4 no boundary and 1 unsure in the second pass), against 15 of 19 in the band from 0.5 to 0.7. A per-shot judgement of 0.3 against 0.5 still needs shots neither threshold defines.
+- Two contents, one hardware encoder, no minimum only: 0.3 was not run at 2 s or 5 s, nor with `libx265`.
+- Whether the banding the CAMBI gate answers on the stretch is visible at normal viewing (see [What the CAMBI gate weighs in the stretch's sizes](#what-the-cambi-gate-weighs-in-the-stretchs-sizes)).
+- TransNetV2 through its Python stand-in, not a helper sptenc ships.
+
+### TransNetV2's cuts checked by eye
+
+The shots of every per-shot figure above are TransNetV2's own cuts. On 2026-12-03 a sample of them was labelled by eye, with samples of `scdet`'s markers and of frames far from any boundary, the labeller not knowing where each row came from. Nothing was encoded.
+
+- **Positions:** 110, drawn at random (seed 20261202) from the detections of the two contents of this section: the whole film (163,248 frames, not only the encoded stretch) and the episode (37,393 frames), TransNetV2 at 0.3 (the Python stand-in) and `scdet` at 8.0055, the lists of [The whole film, detection only](#the-whole-film-detection-only) and of the episode's runs. Drawn per content and per stratum:
+  - TransNetV2's cuts in four score bands, 0.3 to 0.5, 0.5 to 0.7, 0.7 to 0.9 and 0.9 to 1: 12 rows per band on the film (the last band in two halves of 6 rows, its cuts with a `scdet` marker within 2 frames and those without), 7 on the episode.
+  - `scdet` only: the markers of `scdet` with no TransNetV2 cut scoring 0.3 or more within 2 frames, 12 rows on the film, 6 on the episode.
+  - Controls: frames 24 frames or more away from any boundary of either list, 10 on the film, 6 on the episode.
+- **Rows:** 8 consecutive frames, N−4 to N+3, as tiles of 320×180 pixels side by side, the boundary at N falling on the line between tiles 4 and 5 (N the first frame of the new scene, where sptenc cuts). A row could be opened at full width; no playback. Every frame shown was checked to be the right one: the CRC of each of the 880 frames equals the CRC of the same frame in a full decode from the start.
+- **Labels:** one of four per row, a hard cut at the line, a gradual transition (fade, dissolve, wipe), no cut, and unsure or a cut elsewhere in the row. One labeller, the owner, the rows shuffled within each content under opaque ids. The question, as stated to the labeller during the check: whether the picture breaks at the line (a shot boundary), not whether the scene changes. One row where the camera does not change but the picture is entirely replaced within one frame was labelled a hard cut on that basis.
+- **Excluded:** one control, at frame 5 of the film (its row shows frames 1 to 8, all black: nothing to judge), labelled unsure: 109 rows scored.
+
+| Stratum | Film: population, rows scored | Episode: population, rows scored |
+|---|---|---|
+| TransNetV2, 0.9 to 1 | 620, 12 (315 with a `scdet` marker, 6 rows; 305 without, 6 rows) | 264, 7 |
+| TransNetV2, 0.7 to 0.9 | 810, 12 | 89, 7 |
+| TransNetV2, 0.5 to 0.7 | 254, 12 | 65, 7 |
+| TransNetV2, 0.3 to 0.5 | 200, 12 | 73, 7 |
+| `scdet` only | 111, 12 | 558, 6 |
+| Controls | 9 | 6 |
+
+**As exported, blind.** Both contents pooled:
+
+| Stratum | Rows | Hard cut | Gradual | No cut | Unsure |
+|---|---|---|---|---|---|
+| TransNetV2, 0.9 to 1 | 19 | 19 | 0 | 0 | 0 |
+| TransNetV2, 0.7 to 0.9 | 19 | 17 | 1 | 1 | 0 |
+| TransNetV2, 0.5 to 0.7 | 19 | 14 | 1 | 3 | 1 |
+| TransNetV2, 0.3 to 0.5 | 19 | 14 | 0 | 2 | 3 |
+| `scdet` only | 18 | 2 | 5 | 7 | 4 |
+| Controls | 15 | 0 | 0 | 13 | 2 |
+
+**Second pass, not blind.** After the results of the first were reported to the labeller, in a report naming several rows with their detector and score, the labeller listed 19 rows as no shot boundary at the line, but a visible cause for a detector to fire (the labeller's examples: a flash, a strobe, one frame darker or brighter, a picture coming out of a white-out). 12 of the 19 had not been labelled no cut in the export: 6 gradual, 5 unsure and 1 hard cut, which the labeller corrected. One of them, a `scdet` only row the labeller noted as a zoom change done within one frame that could count as a cut, is counted as no boundary. Reading all 19 as no boundary, both contents pooled:
+
+| Stratum | Rows | Real boundary (hard or gradual) | No boundary, visible cause | No boundary, none noted | Unsure |
+|---|---|---|---|---|---|
+| TransNetV2, 0.9 to 1 | 19 | 19 | 0 | 0 | 0 |
+| TransNetV2, 0.7 to 0.9 | 19 | 17 | 2 | 0 | 0 |
+| TransNetV2, 0.5 to 0.7 | 19 | 15 | 1 | 2 | 1 |
+| TransNetV2, 0.3 to 0.5 | 19 | 14 | 2 | 2 | 1 |
+| `scdet` only | 18 | 1 | 14 | 2 | 1 |
+| Controls | 15 | 0 | 0 | 13 | 2 |
+
+Per content, the real boundaries (hard or gradual) of the rows scored, the rows labelled unsure in parentheses:
+
+| Stratum | Film, as exported | Film, second pass | Episode, as exported | Episode, second pass |
+|---|---|---|---|---|
+| TransNetV2, 0.9 to 1 | 12 of 12 | 12 of 12 | 7 of 7 | 7 of 7 |
+| TransNetV2, 0.7 to 0.9 | 12 of 12 | 11 of 12 | 6 of 7 | 6 of 7 |
+| TransNetV2, 0.5 to 0.7 | 10 of 12 (1) | 10 of 12 (1) | 5 of 7 | 5 of 7 |
+| TransNetV2, 0.3 to 0.5 | 9 of 12 (1) | 9 of 12 | 5 of 7 (2) | 5 of 7 (1) |
+| `scdet` only | 6 of 12 (3) | 1 of 12 (1) | 1 of 6 (1) | 0 of 6 |
+| Controls | 0 of 9 (2) | 0 of 9 (2) | 0 of 6 | 0 of 6 |
+
+Weighted by the population of each band (the film's last band by its two halves), the share of TransNetV2's cuts that are a real boundary, the rows labelled unsure counted as no boundary, then as one:
+
+| TransNetV2's cuts | Film, as exported | Film, second pass | Episode, as exported | Episode, second pass |
+|---|---|---|---|---|
+| Scoring 0.5 or more (1,684 on the film, 418 on the episode) | 97.5% to 98.7% | 93.5% to 94.7% | 92.5% | 92.5% |
+| Scoring 0.3 or more (1,884 and 491) | 95.1% to 97.1% | 91.5% to 92.6% | 89.4% to 93.6% | 89.4% to 91.5% |
+| From 0.3 to 0.5 (200 and 73) | 75.0% to 83.3% | 75.0% | 71.4% to 100% | 71.4% to 85.7% |
+
+What these figures show, on this sample:
+- Every sampled cut scoring 0.9 or more is a hard cut, 19 of 19, on both contents and, on the film, with a `scdet` marker or without.
+- The band from 0.3 to 0.5 gives 14 real boundaries of 19 rows in both passes, against 15 of 19 in the band from 0.5 to 0.7 and 17 of 19 from 0.7 to 0.9 (18 as exported).
+- Of the 18 `scdet` only rows, 7 were labelled a real boundary as exported (2 hard, 5 gradual), 1 in the second pass, the picture replaced within one frame described above; 14 were listed as no boundary with a visible cause.
+- No control was labelled a cut, 2 of 15 unsure.
+
+What they do not settle:
+- One labeller, 8 still frames per row at a small size, no motion.
+- 6 to 12 rows per band and content: on the film one row of the band from 0.7 to 0.9 stands for 67.5 cuts (810 for 12 rows), and moves the share at 0.5 or more by about four points between the two passes.
+- The second pass is not blind.
+- A stratified sample: the pooled tables are not rates over the detections, only the weighted ones are.
+- Misses are barely sampled: only where `scdet` marked something TransNetV2 scored under 0.3 (18 rows, one real boundary in the second pass) and in the 15 controls. A cut both detectors miss is not sampled. On recall, the source remains the seedvr2x study cited in AGENTS.md.
+- The two contents of this section, and TransNetV2 through its Python stand-in.
+
+The frames shown, the sampling key, the frame checks and both lists of labels are kept with the raw files of the runs, outside the repository.
+
+### What the CAMBI gate weighs in the stretch's sizes
+
+The six VideoToolbox runs of the film's action stretch above, read again on 2026-12-03, nothing encoded again but five segments (below). Run with `--debug`, each kept the listing of its temporary directory, which holds the size of every encode, the QPs not selected included: the size of each run at the QPs its VMAF search found, before any CAMBI walk, is exact, not estimated. Sizes here are the sums of the segment files, within 0.1% of the video streams of the tables above. TN is TransNetV2.
+
+| | `scdet`, 5 s | `scdet`, 2 s | TN 0.5, 5 s | TN 0.5, 2 s | TN 0.5, none | TN 0.3, none |
+|---|---|---|---|---|---|---|
+| Segments lowered by the CAMBI gate | 10 of 90 | 14 of 131 | 32 of 170 | 49 of 292 | 70 of 395 | 75 of 442 |
+| The stretch's frames in them | 25.4% | 26.4% | 19.0% | 17.9% | 18.6% | 17.0% |
+| Size at the QPs of the VMAF search | 349.8 MiB | 348.9 MiB | 336.3 MiB | 331.2 MiB | 332.6 MiB | 331.9 MiB |
+| Against `scdet`, 5 s | | −0.2% | −3.9% | −5.3% | −4.9% | −5.1% |
+| Size of the output | 501.1 MiB | 505.8 MiB | 598.5 MiB | 597.0 MiB | 618.6 MiB | 594.8 MiB |
+| Against `scdet`, 5 s | | +0.9% | +19.4% | +19.1% | +23.5% | +18.7% |
+| Added by the walks, share of the output | 151.3 MiB, 30.2% | 156.9 MiB, 31.0% | 262.2 MiB, 43.8% | 265.8 MiB, 44.5% | 286.0 MiB, 46.2% | 262.9 MiB, 44.2% |
+| The lowered segments, kept against before the walk | 3.45 times | 3.44 times | 6.75 times | 8.07 times | 8.54 times | 9.21 times |
+
+**The size gap between the detectors is the CAMBI gate's.** Before the walks, the six runs are within 6% of each other, TransNetV2 below `scdet`: 3.9% smaller at 5 s, 5.1% at 2 s. The walks then add 151.3 MiB to `scdet` at 5 s and 262.2 MiB to TransNetV2 at 5 s, and make TransNetV2's output 19.4% larger. The fidelity gate held on more shots costs nothing in size here.
+
+**The gate answers dark shots, which larger segments pool with brighter ones.** The frames walked without a minimum (TN 0.5) are dark: median source luma 32.0 (8-bit, black at 16) against 48.1 for the others, 84.5% of them under 40 against 28.7%. Over all the frames of that run, at the QPs of the VMAF search, VideoToolbox adds 2.55 of banding on average to frames of luma 20 to 25 (87% of them above 1), 1.69 from 25 to 30, 0.88 from 30 to 40, 0.36 from 40 to 60, 0.09 above. 29 segments walked without a minimum lie in segments the 5 s run did not walk; the 5 s run's encodes add 1.02 to 2.54 on average on those very frames, and the 27 segments holding them pool them under the gate with their other frames (median mean 0.69, highest 0.92). `scdet`, which separates fewer shots, has fewer segments lowered, holding more of the stretch's frames (25.4% against 19.0% at 5 s), and its walks multiply them by less (3.45 times against 6.75).
+
+**The walks are not an artefact of short segments:**
+- A frame is measured the same whatever the segment holding it: at the QPs of the VMAF search, where the two runs' QPs are within 2, the banding added on the same frames without a minimum and at 5 s has a ratio of 0.98 to 1.00 for segments of 12 frames or more (0.86 on the 36 frames of segments under 12), and a per-frame correlation of 0.96 on the 1,478 frames walked without a minimum inside 5 s segments not walked.
+- The share of segments walked does not rise as they shorten: 12.9%, 21.0%, 14.9% and 22.0% of the segments of 12 to 23, 24 to 47, 48 to 119 and 120 frames or more (none of the 5 under 12), without a minimum at 0.5.
+- The banding is spread over the frames: on the 70 segments walked without a minimum at 0.5, at the QP of the VMAF search, 97% of the frames add more than 1 (median), the two worst frames carry 4% of the sum (median) and never more than half, and the worst frame is the first of its segment in 3 of them, the last in 4. Fades and flashes are no more frequent in them than in the others.
+- The source is clean: 35 of those 70 segments have a source CAMBI under 0.2 on average, and their frames under 0.05 add 1.37 on average. The encode turns grain into flat patches, which a full-reference measure counts as banding added.
+- One exception, at 0.3: a segment of 7 frames, a strobe, whose mean is carried by its one near-black frame between flashes (4.95, the six others 0.92 on average). Its walk from QP 48 to 25 brought that frame to 2.99.
+
+**The walk.** Without a minimum at 0.5, 508 of the 974 QPs walked gave the encode of the QP above (VideoToolbox's uneven steps, see [A constant QP in uneven steps](#a-constant-qp-in-uneven-steps)). Between distinct encodes, 267 of 466 steps lower the banding added by more than 0.05, 196 move it less and 3 raise it: flat, then a drop on the last steps, the last one making 36% of the total drop (median), at 1.39 times the size of the encode above it (median). The first segment (109 frames) adds 2.00 at QP 41, 1.81 at 31, 1.21 at 25 and 0.40 at 23, where the walk stops. The fidelity of the walked segments goes from 93.42 at the QP of the VMAF search to 98.32 at the QP kept (medians).
+
+**The per-shot figures are helped by the walks.** The time in shots under 93 of [An action stretch of the film encoded five ways](#an-action-stretch-of-the-film-encoded-five-ways) (reference A), and the same with the per-frame fidelity of each walked segment taken at the QP of its VMAF search, assuming that search finds the same QPs with the gate off (the gate runs after it, and the caches learn its QP):
+
+| Reference A, shots of 1 s or more | `scdet`, 5 s | `scdet`, 2 s | TN 0.5, 5 s | TN 0.5, 2 s | TN, none (0.5 and 0.3) |
+|---|---|---|---|---|---|
+| With the walks: the stretch's time in shots under 93 (shots) | 17.4% (80) | 15.4% (71) | 11.8% (70) | 4.4% (36) | 0% |
+| Without them | 26.0% (106) | 24.1% (98) | 14.9% (85) | 5.7% (45) | 0% |
+
+**Five walked segments with `libx265`.** Segments 1, 16, 201, 225 and 394 of the run without a minimum at 0.5 (109, 57, 60, 58 and 19 frames, 303 in all), chosen because VideoToolbox walked them a long way, cut from the stretch to FFV1 (their frame counts, and their first and last frames by MD5, checked against the stretch), encoded as a pre-split directory at the default profile, `-C 2`, a cold cache, once with `libx265` and once with `hevc_videotoolbox` as a control. The control gave the full run's QP of the VMAF search, walk, QP kept, fidelity, banding and sizes on all five (one size 1 KiB apart). Each encoder at the QP of its own VMAF search, fidelity 93.05 to 93.99; the source's CAMBI is 0.24 to 0.34 on average on these segments:
+
+| Segment, frames | Encoder | QP of the VMAF search | Fidelity | Banding added: mean, worst frame | Encode's CAMBI | QP kept | KiB before the walk | KiB kept |
+|---|---|---|---|---|---|---|---|---|
+| 1, 109 | `hevc_videotoolbox` | 41 | 93.42 | 2.00, 2.52 | 2.30 | 23 | 346 | 7,670 |
+| | `libx265` | 25 | 93.09 | 0.57, 2.27 | 0.88 | 25 | 242 | 242 |
+| 16, 57 | `hevc_videotoolbox` | 44 | 93.05 | 2.20, 2.48 | 2.53 | 23 | 100 | 4,890 |
+| | `libx265` | 25 | 93.35 | 1.34, 2.19 | 1.66 | 18 | 81 | 1,070 |
+| 201, 60 | `hevc_videotoolbox` | 41 | 93.43 | 2.69, 3.12 | 2.97 | 23 | 110 | 3,927 |
+| | `libx265` | 25 | 93.25 | 1.74, 2.41 | 2.02 | 16 | 75 | 1,402 |
+| 225, 58 | `hevc_videotoolbox` | 39 | 93.37 | 2.25, 2.51 | 2.49 | 22 | 283 | 5,962 |
+| | `libx265` | 22 | 93.33 | 1.79, 2.20 | 2.03 | 14 | 340 | 3,591 |
+| 394, 19 | `hevc_videotoolbox` | 48 | 93.99 | 2.47, 2.88 | 2.81 | 23 | 83 | 2,251 |
+| | `libx265` | 28 | 93.55 | 1.24, 2.22 | 1.58 | 20 | 70 | 569 |
+| All five | `hevc_videotoolbox` | | | | | | 922 | 24,700 |
+| | `libx265` | | | | | | 808 | 6,874 |
+
+- At fidelity 93, `libx265` fails the mean of 1 on 4 of the 5 segments, by 0.24 to 0.79, `hevc_videotoolbox` on all 5, by 1.00 to 1.69. VideoToolbox adds 1.3 to 3.5 times the banding of `libx265` at the same fidelity.
+- `libx265` walks 7 to 9 QPs, ending at fidelity 96.31 to 97.85, VideoToolbox 17 to 25. The five segments end at 8.5 times their size before the walks with `libx265`, 26.8 times with VideoToolbox.
+- The walks of `libx265` have the same shape: segment 225 adds 1.79 at QP 22, 1.87 at 19, 1.41 at 16 and 0.35 at 14.
+
+So the walks come from the content, dark, defocused and grainy areas whose grain the encode flattens, and VideoToolbox makes them worse. Crops of four of the walked frames, compared by eye on one display, show such areas: with their levels stretched 4 times, the grain smoothed into flat patches; at normal levels, on one frame, faint flat patching, the loss of grain being the plain change. The encode's own CAMBI on the walked segments, at the QP of the VMAF search, is 1.70 (median, the 70 segments without a minimum at 0.5), where CAMBI's documentation puts "slightly annoying" around 5.
+
+What these figures do not settle:
+- Whether that banding is visible at normal viewing, and worth its bytes: one look at crops, on one display, no viewing test.
+- How often `libx265` walks on the whole stretch: five segments, chosen because VideoToolbox walked them.
+- `hevc_nvenc` on these segments: this film was not encoded with it. At the default, `hevc_nvenc` had no segment lowered on the live-action film of [Setup](#setup) (its highest mean 0.80, see [The default on the two contents](#the-default-on-the-two-contents)), nor had any of four encoders, VideoToolbox included, on the anime episode at 5 s (see [Encoders](#encoders)): how much of the difference is the encoder and how much this film's darkness is not separated.
+- One stretch of one film.
+- "Without the walks" assumes the VMAF search finds the same QPs with the gate off: not run.
+
+### Earlier, on the anime episode
+
+Before the per-shot runs above, the episode of [Setup](#setup) was compared by size alone. The TransNetV2 run at 0.5 with VideoToolbox and the 5 s merge gave the very video stream of its per-shot rerun (231,053,716 bytes); the `scdet` run at 8.0055 gave 88,974 bytes more than its rerun (230,761,261 against 230,672,287, the same 163 segments). Those earlier runs were made on the M4 Max, at the default profile with a cold cache for each run, the 5 s merge. With `hevc_videotoolbox -C 2`: `scdet` at 8.0055 gave 163 segments and a video stream of 230,761,261 bytes (fidelity harmonic mean 93.66), TransNetV2 at 0.5 178 segments and 231,053,716 bytes (+0.13%, 93.65), TransNetV2 at 0.8964 149 segments and 230,370,324 bytes (−0.17%, 93.61). With `libx265 -C 1`: `scdet` at 8.0055 gave 163 segments and 177,497,573 bytes (93.41), and TransNetV2 at 0.5, merged by a rule sptenc does not implement (of the two boundaries of a short segment, the one scoring lower is dropped) and encoded as a pre-split directory, 165 segments and 176,940,028 bytes (−0.31%, 93.45). On that content, neither the detector nor TransNetV2's threshold moved the size by more than 0.31%.
