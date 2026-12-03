@@ -26,3 +26,8 @@ go.work.sum
 
 # Tidet resources are synced by Tidet Cloud, never by Git.
 .tidet/
+
+# Personal AI agents flow
+AGENTS_REVIEW.md
+AGENT_CONDUCTOR.md
+.conductor/
