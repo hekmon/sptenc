@@ -52,6 +52,12 @@ func TestThresholdFlag(t *testing.T) {
 		{"above 1", []string{"--threshold", "1.01"}, 0, false},
 		{"scdet's former default", []string{"-T", "10"}, 0, false},
 		{"zero", []string{"-T", "0"}, 0, false},
+		// Not a probability, and every comparison with it is false: a range check written as two
+		// "out of range" comparisons lets it through, and the detection then keeps every cut
+		{"NaN", []string{"-T", "NaN"}, 0, false},
+		{"nan", []string{"--threshold", "nan"}, 0, false},
+		{"infinity", []string{"-T", "+Inf"}, 0, false},
+		{"minus infinity", []string{"-T", "-Inf"}, 0, false},
 	} {
 		threshold, err := parseThreshold(t, tc.args)
 		if (err == nil) != tc.valid {
@@ -126,6 +132,8 @@ func TestRemovedSceneFlags(t *testing.T) {
 		{"split", "-T", "0.2", missing, t.TempDir()},
 		{"split", "--threshold", "1.5", "--list-scenes", missing},
 		{"encode", "--threshold", "0.29", missing, filepath.Join(t.TempDir(), "out.mkv")},
+		{"split", "-T", "NaN", "--list-scenes", missing},
+		{"encode", "--threshold", "NaN", missing, filepath.Join(t.TempDir(), "out.mkv")},
 	} {
 		output, err := runSptenc(t, nil, args...)
 		if err == nil || !strings.Contains(output, "must be between 0.3 and 1") || strings.Contains(output, "failed to access") {

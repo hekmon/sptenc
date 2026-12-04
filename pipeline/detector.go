@@ -39,9 +39,11 @@ const (
 	SceneThresholdDefault = transnetv2.ProbabilityFloor
 )
 
-// ValidateSceneThreshold returns an error when the threshold is out of its range.
+// ValidateSceneThreshold returns an error when the threshold is out of its range. The check asks
+// for a value inside the range rather than looking for one outside it: NaN, which "NaN" parses to,
+// fails every comparison, and would pass a check for a value under the floor or above 1.
 func ValidateSceneThreshold(threshold float64) error {
-	if threshold < SceneThresholdMin || threshold > SceneThresholdMax {
+	if !(threshold >= SceneThresholdMin && threshold <= SceneThresholdMax) {
 		return fmt.Errorf("must be between %s and %s", FormatSceneThreshold(SceneThresholdMin), FormatSceneThreshold(SceneThresholdMax))
 	}
 	return nil

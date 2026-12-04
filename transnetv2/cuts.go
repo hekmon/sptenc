@@ -38,8 +38,10 @@ type Cut struct {
 //
 // The floor is the lowest threshold sptenc offers: 0.3, seedvr2x's default (its THRESHOLD), under
 // which its measurement, as its comments report it, found each cut gained to cost 6 to 14 false
-// cuts on animation, 14 to 21 on live action, and a false cut costs more in an encoder than a
-// missed one.
+// cuts on animation, 14 to 21 on live action. It is also sptenc's default threshold, chosen recall
+// first (see pipeline.SceneThresholdDefault): a missed cut puts two shots under one quality gate,
+// a false cut costs a keyframe and a search, the gate still held on each side. What a false cut
+// costs an encode against a missed one, in size or quality, is not measured.
 //
 // The runs are cut at the floor, so a lower floor merges neighbouring cuts at every threshold
 // above it: on [0, 0.9, 0.2, 0.8, 0], a floor of 0.1 makes one run, hence one cut (frame 2), which
@@ -60,9 +62,9 @@ type Cut struct {
 //
 // A float32 widened to a double prints with digits of its binary representation, not of the
 // model (0.300000011920929 for float32's 0.3): the score is meant to be printed, recorded and read
-// back as a threshold, as scdet's scores are with their 3 decimals. 4 decimals keep apart scores a
-// ten-thousandth apart. The rounding is the one of the decimal printed (strconv, round half to
-// even on an exact tie, as Python's round), so the score is exactly what is shown.
+// back as a threshold. 4 decimals keep apart scores a ten-thousandth apart. The rounding is the
+// one of the decimal printed (strconv, round half to even on an exact tie, as Python's round), so
+// the score is exactly what is shown.
 //
 // The rounding is sptenc's own: seedvr2x keeps the exact float32. Compared with a threshold, a
 // rounded score can differ from the exact comparison: float32's 0.7, 0.699999988, scores 0.7 and

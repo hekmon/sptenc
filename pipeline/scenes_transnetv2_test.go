@@ -226,6 +226,7 @@ func TestDetectScenesTransNetV2Failures(t *testing.T) {
 			{"no path", TransNetV2ScenesConfig{Threshold: 0.5, FrameRate: "24"}, "input path cannot be empty"},
 			{"under the floor", TransNetV2ScenesConfig{Path: "x.mkv", Threshold: 0.2, FrameRate: "24"}, "must be between 0.3 and 1"},
 			{"above 1", TransNetV2ScenesConfig{Path: "x.mkv", Threshold: 1.5, FrameRate: "24"}, "must be between 0.3 and 1"},
+			{"NaN", TransNetV2ScenesConfig{Path: "x.mkv", Threshold: math.NaN(), FrameRate: "24"}, "must be between 0.3 and 1"},
 			{"no frame rate", TransNetV2ScenesConfig{Path: "x.mkv", Threshold: 0.5}, "invalid frame rate"},
 		} {
 			if _, err := DetectScenesTransNetV2(t.Context(), tc.config); err == nil || !strings.Contains(err.Error(), tc.want) {

@@ -158,11 +158,13 @@ func encodeClip(t *testing.T, clip string, extra ...string) (output, workingDir 
 // clip whose cuts are known, among them a segment of 1 frame at each end and one of 2 frames:
 // both cut at every cut whose score is at or above the threshold, and nowhere else. split cuts at
 // all five at the default threshold, at all five again at the score of the weakest, and at the
-// four others just above it; encode cuts its master where split cuts at the default threshold.
+// four others just above it; encode cuts its master where split does, at the default threshold and
+// just above the weakest score, and tags the threshold it was given.
 func TestEveryCutKept(t *testing.T) {
 	const n = 48
 	clip := cutsClip(t, n, map[int]byte{0: 255, 5: 200, 7: 140, 20: 110, 46: 230})
-	// the cuts and their scores, by the detection itself: G6 holds where they fall
+	// the cuts and their scores, by the detection itself: where it places a cut is tested with the
+	// detection (pipeline's tests), the commands must cut where it does
 	all, err := pipeline.DetectScenesTransNetV2(t.Context(), pipeline.TransNetV2ScenesConfig{Path: clip,
 		Threshold: pipeline.SceneThresholdDefault, FrameRate: "24", Scorer: brightnessScorer})
 	if err != nil {
@@ -204,6 +206,16 @@ func TestEveryCutKept(t *testing.T) {
 	_, workingDir := encodeClip(t, clip)
 	if got := segmentsFrames(t, workingDir); !slices.Equal(got, everyCut) {
 		t.Errorf("encode at the default threshold: expected segments of %v frames, got %v", everyCut, got)
+	}
+	// Above the default, a threshold encode would ignore, or tag as the default, changes the cuts
+	// and the tag: at the default both would come out right all the same
+	output, workingDir := encodeClip(t, clip, "-T", aboveWeakest)
+	if want, got := cutsOf(n, []int{1, 6, 8, 47}), segmentsFrames(t, workingDir); !slices.Equal(got, want) {
+		t.Errorf("encode at %s, above the weakest score: expected segments of %v frames, got %v", aboveWeakest, want, got)
+	}
+	tags := strings.ToLower(strings.Join(probeLines(t, output, "-select_streams", "v:0", "-show_entries", "stream_tags", "-of", "default=nw=1"), "\n"))
+	if !strings.Contains(tags, "tag:sptenc_scene_threshold="+aboveWeakest+"\n") {
+		t.Errorf("encode at %s: expected that threshold tagged, got:\n%s", aboveWeakest, tags)
 	}
 }
 

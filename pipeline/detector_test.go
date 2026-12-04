@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -19,6 +20,13 @@ func TestSceneThreshold(t *testing.T) {
 		}
 		if err != nil && !strings.Contains(err.Error(), "must be between 0.3 and 1") {
 			t.Errorf("threshold %v: expected the range in the error, got %s", threshold, err)
+		}
+	}
+	// Not probabilities: NaN fails every comparison, so a check made of two "out of range"
+	// comparisons would let it through, and the detection would then keep every cut
+	for _, threshold := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if err := ValidateSceneThreshold(threshold); err == nil || !strings.Contains(err.Error(), "must be between 0.3 and 1") {
+			t.Errorf("threshold %v: expected the range in the error, got %v", threshold, err)
 		}
 	}
 	for _, tc := range []struct {
