@@ -20,12 +20,33 @@ const (
 // ddcnn is a DilatedDCNNV2: four (2+1)D convolutions on the same input (a 1x3x3 spatial one into
 // 2f channels, then a 3x1x1 temporal one into f channels, dilated 1, 2, 4 and 8 in time), their
 // outputs concatenated (4f channels), then a batch norm. The four spatial convolutions are one
-// matrix of 4*2f rows: row bi*2f+co is output channel co of branch bi.
+// matrix of 4*2f rows: row bi*2f+co is output channel co of branch bi, packed three times (see
+// spatialTaps).
 type ddcnn struct {
 	cin, f      int
-	spatial     packed    // 8f rows, cin*9 columns (ci, ky, kx)
+	spatial     [3]packed // 8f rows, cin*3*(rows of taps) columns (ci, ky, kx), by spatialTaps
 	temporal    [4]packed // f rows, 2f*3 columns (ci, kt), branch bi dilated 1<<bi
 	alpha, beta []float32 // the batch norm as x*alpha + beta, 4f channels
+}
+
+// The rows of the 1x3x3 kernel (ky) a block of pixels of the spatial convolutions reads: all three
+// for a block inside the frame, ky 1 and 2 for a block of its first row of pixels, ky 0 and 1 for
+// one of its last row (frames of 2 rows or more), indexed by spatialRow. A tap reading the zero
+// padding above or below the frame adds a product by 0 to an accumulator that starts at +0: the
+// product is a zero, and a zero added to a float32 x gives x, +0 when x is +0 (x is never -0: a
+// sum starting at +0 is -0 only from adding -0 to -0), so leaving it out keeps every bit of the
+// result, as long as the weights are finite. The other taps keep their order.
+var spatialTaps = [3][2]int{{0, 3}, {1, 3}, {0, 2}} // [from, to) of ky
+
+// spatialRow returns the index in spatialTaps, and in ddcnn.spatial, of row y of a frame of h rows.
+func spatialRow(y, h int) int {
+	switch y {
+	case 0:
+		return 1
+	case h - 1:
+		return 2
+	}
+	return 0
 }
 
 // stack is a StackedDDCNNV2: two DDCNNs on frames of h by w pixels, the first followed by a ReLU,
@@ -41,33 +62,32 @@ type stack struct {
 // Tensors are stored channel first, then frame, then pixel: element (c, t, p) of a tensor of T
 // frames of P pixels at (c*T+t)*P + p, so that one channel of one frame is a contiguous row.
 type network struct {
-	stacks            [3]stack
-	proj, simFc       packed // frame similarity: projection (128 x 448), fc (128 x 101)
-	projB, simFcB     []float32
-	histFc            packed // colour histograms: fc (128 x 101)
-	histFcB           []float32
-	fc1               packed // 1024 x 4864
-	fc1B              []float32
-	cls               []float32 // cls_layer1, 1024
-	clsB              float32
-	x0                []float32    // the input window, 3 channels
-	s, a1             []float32    // the spatial convolutions' output, the first DDCNN's output
-	outs              [3][]float32 // the output of each stack
-	feat              [][]float32  // fc1's input, 4864 rows of Window
-	projOut, simOut   [][]float32
-	histOut, fc1Out   [][]float32
-	lookRows          [][]float32
-	sims              []float32
-	hist              []float32
-	workers           int // the goroutines of the forward pass in progress
-	scratch           []*scratch
-	maxCol, maxTmp, k int
+	stacks          [3]stack
+	proj, simFc     packed // frame similarity: projection (128 x 448), fc (128 x 101)
+	projB, simFcB   []float32
+	histFc          packed // colour histograms: fc (128 x 101)
+	histFcB         []float32
+	fc1             packed // 1024 x 4864
+	fc1B            []float32
+	cls             []float32 // cls_layer1, 1024
+	clsB            float32
+	x0              []float32    // the input window, 3 channels
+	s, a1           []float32    // the spatial convolutions' output, the first DDCNN's output
+	outs            [3][]float32 // the output of each stack
+	feat            [][]float32  // fc1's input, 4864 rows of Window
+	projOut, simOut [][]float32
+	histOut, fc1Out [][]float32
+	lookRows        [][]float32
+	sims            []float32
+	hist            []float32
+	workers         int // the goroutines of the forward pass in progress
+	scratch         []*scratch
+	maxTmp, k       int
 }
 
-// scratch is what one goroutine needs: an im2col matrix, a packed panel of B, row slices for b
-// and c, and the output of a second DDCNN for one frame.
+// scratch is what one goroutine needs: a packed panel of B, row slices for b and c, and the output
+// of a second DDCNN for one frame.
 type scratch struct {
-	col    []float32
 	pb     []float32
 	b, c   [][]float32
 	tmp    []float32
@@ -94,7 +114,9 @@ func newNetwork(raw []byte) (*network, error) {
 			d := &st.d[di]
 			d.cin, d.f = cin, f
 			prefix := fmt.Sprintf("SDDCNN.%d.DDCNN.%d.", si, di)
-			d.spatial = newPacked(8*f, cin*9)
+			for r, taps := range spatialTaps {
+				d.spatial[r] = newPacked(8*f, cin*(taps[1]-taps[0])*3)
+			}
 			for bi, name := range []string{"Conv3D_1", "Conv3D_2", "Conv3D_4", "Conv3D_8"} {
 				ws, err := ts.float32s(prefix+name+".layers.0.weight", 2*f, cin, 1, 3, 3)
 				if err != nil {
@@ -102,7 +124,13 @@ func newNetwork(raw []byte) (*network, error) {
 				}
 				for co := range 2 * f {
 					for kk := range cin * 9 {
-						d.spatial.set(bi*2*f+co, kk, ws[co*cin*9+kk])
+						ci, ky, kx := kk/9, kk%9/3, kk%3
+						for r, taps := range spatialTaps {
+							if ky >= taps[0] && ky < taps[1] {
+								rows := taps[1] - taps[0]
+								d.spatial[r].set(bi*2*f+co, (ci*rows+ky-taps[0])*3+kx, ws[co*cin*9+kk])
+							}
+						}
 					}
 				}
 				wt, err := ts.float32s(prefix+name+".layers.1.weight", f, 2*f, 3, 1, 1)
@@ -130,7 +158,6 @@ func newNetwork(raw []byte) (*network, error) {
 				d.alpha[c] = 1 / std * bn[0][c]
 				d.beta[c] = bn[1][c] - float32(bn[2][c]*d.alpha[c])
 			}
-			m.maxCol = max(m.maxCol, cin*9*h*w)
 			cin = 4 * f
 		}
 		m.maxTmp = max(m.maxTmp, 4*f*h*w)
@@ -211,7 +238,6 @@ func (m *network) forward(frames []byte) []float32 {
 	m.workers = runtime.GOMAXPROCS(0)
 	for len(m.scratch) < m.workers {
 		m.scratch = append(m.scratch, &scratch{
-			col:    make([]float32, m.maxCol),
 			pb:     make([]float32, 4*m.k),
 			b:      make([][]float32, m.k),
 			c:      make([][]float32, 8*64),
@@ -221,14 +247,14 @@ func (m *network) forward(frames []byte) []float32 {
 	}
 	const P = FrameHeight * FrameWidth
 	// inputs.permute([0, 4, 1, 2, 3]).float().div_(255.)
-	for t := range Window {
+	parallel(m.workers, Window, func(_, t int) {
 		fr := frames[t*FrameSize : (t+1)*FrameSize]
 		for p := range P {
 			for c := range 3 {
 				m.x0[(c*Window+t)*P+p] = float32(fr[p*3+c]) / 255
 			}
 		}
-	}
+	})
 	in := m.x0
 	for si := range m.stacks {
 		m.stack(&m.stacks[si], in, m.outs[si])
@@ -319,46 +345,79 @@ func (m *network) stack(st *stack, in, out []float32) {
 	})
 }
 
+// spatialTaskMadds is about the number of multiply-adds of one task of spatial. A whole frame as
+// one task is up to 85 million multiply-adds (the last stack's second DDCNN), and the goroutines
+// done first wait at the end of each convolution for the last tasks to end. On an M4 Max (14
+// cores), 20 windows of the fixture took 516 and 533 ms a window with a frame per task, 505 and
+// 516 ms with this size, run alternately; 2^18 and 2^22 were within the same spread.
+const spatialTaskMadds = 1 << 20
+
 // spatial runs the four 1x3x3 convolutions of d on in (d.cin channels of h by w, zero padded by
-// one pixel) into m.s (8f channels), one frame per task: im2col then one matrix product.
+// one pixel, w a multiple of 4) into m.s (8f channels). A task computes every output channel of
+// a run of blocks of 4 pixels of one frame, a block lying in one row of pixels: for each block,
+// the 4 columns of the im2col matrix are packed straight from in (packPatch), without the rows of
+// taps reading the padding above or below the frame (spatialTaps), then multiplied by the weights
+// packed for that row of pixels (kernel).
 func (m *network) spatial(d *ddcnn, in []float32, h, w int) {
 	P := h * w
 	K := d.cin * 9
 	M := 8 * d.f
-	parallel(m.workers, Window, func(worker, t int) {
+	blocks := P / 4
+	span := max(1, spatialTaskMadds/(M*K*4))
+	runs := (blocks + span - 1) / span
+	parallel(m.workers, Window*runs, func(worker, task int) {
 		sc := m.scratch[worker]
-		for ci := range d.cin {
-			src := in[(ci*Window+t)*P : (ci*Window+t+1)*P]
-			for ky := range 3 {
-				for kx := range 3 {
-					kk := ci*9 + ky*3 + kx
-					dst := sc.col[kk*P : (kk+1)*P]
-					sc.b[kk] = dst
-					for y := range h {
-						sy := y + ky - 1
-						drow := dst[y*w : (y+1)*w]
-						if sy < 0 || sy >= h {
-							clear(drow)
-							continue
-						}
-						srow := src[sy*w : (sy+1)*w]
-						for x := range w {
-							sx := x + kx - 1
-							if sx < 0 || sx >= w {
-								drow[x] = 0
-							} else {
-								drow[x] = srow[sx]
-							}
-						}
+		t, run := task/runs, task%runs
+		c := sc.c[:M]
+		for co := range M {
+			c[co] = m.s[(co*Window+t)*P : (co*Window+t+1)*P]
+		}
+		for block := run * span; block < min((run+1)*span, blocks); block++ {
+			p := block * 4
+			y := p / w
+			r := spatialRow(y, h)
+			a := d.spatial[r]
+			pb := sc.pb[:a.k*4]
+			packPatch(pb, in, d.cin, t, h, w, y, p%w, spatialTaps[r])
+			kernel(a, pb, c, p, 0, M/4)
+		}
+	})
+}
+
+// packPatch writes into pb the columns of pixels (y, x0) to (y, x0+3) of frame t of the im2col
+// matrix of in (cin channels of h by w, zero padded by one pixel), the rows of taps ky from
+// taps[0] to taps[1]-1 alone: row kk = (ci*rows + ky-taps[0])*3 + kx at pb[kk*4:kk*4+4], rows
+// being taps[1]-taps[0], pixel (y+ky-1, x+kx-1) of channel ci, 0 outside the frame.
+func packPatch(pb, in []float32, cin, t, h, w, y, x0 int, taps [2]int) {
+	P := h * w
+	rows := taps[1] - taps[0]
+	for ci := range cin {
+		src := in[(ci*Window+t)*P : (ci*Window+t+1)*P]
+		for ky := taps[0]; ky < taps[1]; ky++ {
+			sy := y + ky - 1
+			kk := (ci*rows + ky - taps[0]) * 3
+			q := pb[kk*4 : (kk+3)*4]
+			if sy < 0 || sy >= h {
+				clear(q)
+				continue
+			}
+			row := src[sy*w : (sy+1)*w]
+			var v [6]float32 // pixels x0-1 to x0+4 of the row, 0 outside the frame
+			if x0 > 0 && x0+5 <= w {
+				copy(v[:], row[x0-1:x0+5])
+			} else {
+				for i := range v {
+					if sx := x0 - 1 + i; sx >= 0 && sx < w {
+						v[i] = row[sx]
 					}
 				}
 			}
+			q = q[:12]
+			q[0], q[1], q[2], q[3] = v[0], v[1], v[2], v[3]   // kx 0
+			q[4], q[5], q[6], q[7] = v[1], v[2], v[3], v[4]   // kx 1
+			q[8], q[9], q[10], q[11] = v[2], v[3], v[4], v[5] // kx 2
 		}
-		for co := range M {
-			sc.c[co] = m.s[(co*Window+t)*P : (co*Window+t+1)*P]
-		}
-		gemm(d.spatial, sc.b[:K], sc.c[:M], P, 0, M/4, sc.pb)
-	})
+	}
 }
 
 // zeros is the row of a frame outside the window, for the temporal padding.
@@ -416,7 +475,7 @@ func (m *network) fcReLU(p packed, bias []float32, out [][]float32) {
 // 512 bins (3 bits per channel), L2-normalized, the similarity of each pair of frames, the lookup,
 // fc and ReLU.
 func (m *network) colorHistograms(frames []byte) {
-	for t := range Window {
+	parallel(m.workers, Window, func(_, t int) {
 		var counts [512]int32
 		fr := frames[t*FrameSize : (t+1)*FrameSize]
 		for p := 0; p+3 <= len(fr); p += 3 {
@@ -434,8 +493,8 @@ func (m *network) colorHistograms(frames []byte) {
 		for i, c := range counts {
 			h[i] = float32(c) / norm
 		}
-	}
-	for t1 := range Window {
+	})
+	parallel(m.workers, Window, func(_, t1 int) {
 		h1 := m.hist[t1*512 : (t1+1)*512]
 		for t2 := range Window {
 			h2 := m.hist[t2*512 : (t2+1)*512]
@@ -445,7 +504,7 @@ func (m *network) colorHistograms(frames []byte) {
 			}
 			m.sims[t1*Window+t2] = s
 		}
-	}
+	})
 	m.similarityLookup()
 	m.fcReLU(m.histFc, m.histFcB, m.histOut)
 }
@@ -455,22 +514,23 @@ func (m *network) colorHistograms(frames []byte) {
 // each pair of frames, the lookup, fc and ReLU.
 func (m *network) frameSimilarity() {
 	means := m.feat[2*simDim : 2*simDim+448] // borrowed: filled again by the flatten afterwards
-	ch := 0
-	for si := range m.stacks {
+	parallel(m.workers, len(means), func(_, ch int) {
+		si, c := 0, ch // the stack of mean ch, and its channel there
+		for c >= 4*m.stacks[si].d[0].f {
+			c -= 4 * m.stacks[si].d[0].f
+			si++
+		}
 		st := &m.stacks[si]
 		P := (st.h / 2) * (st.w / 2)
-		for c := range 4 * st.d[0].f {
-			row := means[ch]
-			for t := range Window {
-				var s float64
-				for _, v := range m.outs[si][(c*Window+t)*P : (c*Window+t+1)*P] {
-					s += float64(v)
-				}
-				row[t] = float32(s) / float32(P)
+		row := means[ch]
+		for t := range Window {
+			var s float64
+			for _, v := range m.outs[si][(c*Window+t)*P : (c*Window+t+1)*P] {
+				s += float64(v)
 			}
-			ch++
+			row[t] = float32(s) / float32(P)
 		}
-	}
+	})
 	gemm(m.proj, means, m.projOut, Window, 0, simDim/4, m.scratch[0].pb)
 	var norms [Window]float64
 	for i, row := range m.projOut {
@@ -484,7 +544,7 @@ func (m *network) frameSimilarity() {
 			row[t] /= max(float32(math.Sqrt(norms[t])), normEps)
 		}
 	}
-	for t1 := range Window {
+	parallel(m.workers, Window, func(_, t1 int) {
 		for t2 := range Window {
 			var s float32
 			for _, row := range m.projOut {
@@ -492,7 +552,7 @@ func (m *network) frameSimilarity() {
 			}
 			m.sims[t1*Window+t2] = s
 		}
-	}
+	})
 	m.similarityLookup()
 	m.fcReLU(m.simFc, m.simFcB, m.simOut)
 }

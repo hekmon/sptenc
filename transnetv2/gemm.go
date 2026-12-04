@@ -50,41 +50,51 @@ func gemm(a packed, b, c [][]float32, n, p0, p1 int, pb []float32) {
 			q := pb[kk*4 : kk*4+4 : kk*4+4]
 			q[0], q[1], q[2], q[3] = r[0], r[1], r[2], r[3]
 		}
-		for p := p0; p < p1; p++ {
-			ap := a.data[p*k*4 : (p+1)*k*4]
-			bp := pb
-			var c00, c01, c02, c03, c10, c11, c12, c13 float32
-			var c20, c21, c22, c23, c30, c31, c32, c33 float32
-			for len(ap) >= 4 && len(bp) >= 4 {
-				a0, a1, a2, a3 := ap[0], ap[1], ap[2], ap[3]
-				b0, b1, b2, b3 := bp[0], bp[1], bp[2], bp[3]
-				c00 = madd(a0, b0, c00)
-				c01 = madd(a0, b1, c01)
-				c02 = madd(a0, b2, c02)
-				c03 = madd(a0, b3, c03)
-				c10 = madd(a1, b0, c10)
-				c11 = madd(a1, b1, c11)
-				c12 = madd(a1, b2, c12)
-				c13 = madd(a1, b3, c13)
-				c20 = madd(a2, b0, c20)
-				c21 = madd(a2, b1, c21)
-				c22 = madd(a2, b2, c22)
-				c23 = madd(a2, b3, c23)
-				c30 = madd(a3, b0, c30)
-				c31 = madd(a3, b1, c31)
-				c32 = madd(a3, b2, c32)
-				c33 = madd(a3, b3, c33)
-				ap, bp = ap[4:], bp[4:]
-			}
-			r := c[p*4][j : j+4 : j+4]
-			r[0], r[1], r[2], r[3] = c00, c01, c02, c03
-			r = c[p*4+1][j : j+4 : j+4]
-			r[0], r[1], r[2], r[3] = c10, c11, c12, c13
-			r = c[p*4+2][j : j+4 : j+4]
-			r[0], r[1], r[2], r[3] = c20, c21, c22, c23
-			r = c[p*4+3][j : j+4 : j+4]
-			r[0], r[1], r[2], r[3] = c30, c31, c32, c33
+		kernel(a, pb, c, j, p0, p1)
+	}
+}
+
+// kernel sets c[i][j+q] = sum over kk of a(i, kk) * pb[kk*4+q], for q < 4 and the rows of the
+// panels [p0, p1) of a: pb holds columns j to j+3 of the right-hand matrix, packed row after row
+// (a.k rows of 4 floats). Each element is the sum of its terms in the order kk = 0, 1, ..., each
+// added by madd into a float32 accumulator (see gemm).
+func kernel(a packed, pb []float32, c [][]float32, j, p0, p1 int) {
+	k := a.k
+	pb = pb[:k*4]
+	for p := p0; p < p1; p++ {
+		ap := a.data[p*k*4 : (p+1)*k*4]
+		bp := pb
+		var c00, c01, c02, c03, c10, c11, c12, c13 float32
+		var c20, c21, c22, c23, c30, c31, c32, c33 float32
+		for len(ap) >= 4 && len(bp) >= 4 {
+			a0, a1, a2, a3 := ap[0], ap[1], ap[2], ap[3]
+			b0, b1, b2, b3 := bp[0], bp[1], bp[2], bp[3]
+			c00 = madd(a0, b0, c00)
+			c01 = madd(a0, b1, c01)
+			c02 = madd(a0, b2, c02)
+			c03 = madd(a0, b3, c03)
+			c10 = madd(a1, b0, c10)
+			c11 = madd(a1, b1, c11)
+			c12 = madd(a1, b2, c12)
+			c13 = madd(a1, b3, c13)
+			c20 = madd(a2, b0, c20)
+			c21 = madd(a2, b1, c21)
+			c22 = madd(a2, b2, c22)
+			c23 = madd(a2, b3, c23)
+			c30 = madd(a3, b0, c30)
+			c31 = madd(a3, b1, c31)
+			c32 = madd(a3, b2, c32)
+			c33 = madd(a3, b3, c33)
+			ap, bp = ap[4:], bp[4:]
 		}
+		r := c[p*4][j : j+4 : j+4]
+		r[0], r[1], r[2], r[3] = c00, c01, c02, c03
+		r = c[p*4+1][j : j+4 : j+4]
+		r[0], r[1], r[2], r[3] = c10, c11, c12, c13
+		r = c[p*4+2][j : j+4 : j+4]
+		r[0], r[1], r[2], r[3] = c20, c21, c22, c23
+		r = c[p*4+3][j : j+4 : j+4]
+		r[0], r[1], r[2], r[3] = c30, c31, c32, c33
 	}
 }
 

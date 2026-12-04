@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // The fixture: synthetic frames made by testdata/make_fixture.py, with the probabilities
@@ -349,4 +350,155 @@ func TestNoArchitectureMath(t *testing.T) {
 			return true
 		})
 	}
+}
+
+// TestProbabilitiesSHA256AtEveryThreadCount: the probabilities of the full fixture are the
+// committed bits with GOMAXPROCS at 1, at 8 and at the number of CPUs, its default: the
+// work of a forward pass is shared among as many goroutines, and none may change a bit.
+func TestProbabilitiesSHA256AtEveryThreadCount(t *testing.T) {
+	frames := loadFixture(t)
+	for _, n := range []int{1, 8, runtime.NumCPU()} {
+		var probabilities []float32
+		if n == 8 {
+			probabilities = fullFixtureProbabilities(t)
+		} else {
+			probabilities = withGOMAXPROCS(n, func() []float32 { return detectFrames(t, frames) })
+		}
+		if got := probabilitiesSHA256(probabilities); got != fixtureProbabilitiesSHA256 {
+			t.Errorf("GOMAXPROCS=%d: SHA-256 of the probabilities of the full fixture %s, committed %s", n, got, fixtureProbabilitiesSHA256)
+		}
+	}
+}
+
+// networkGoroutines returns the stacks of the goroutines running code of this package, by their
+// header ("goroutine 42"), the caller's excepted.
+func networkGoroutines() map[string]string {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	stacks := make(map[string]string)
+	for i, stack := range strings.Split(string(buf), "\n\n") {
+		if i == 0 {
+			continue // the caller, listed first
+		}
+		if strings.Contains(stack, "github.com/hekmon/sptenc/transnetv2.") {
+			header, _, _ := strings.Cut(stack, " [")
+			stacks[header] = stack
+		}
+	}
+	return stacks
+}
+
+// liveHeap returns the bytes of the heap still reachable, after a garbage collection.
+func liveHeap() uint64 {
+	runtime.GC()
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	return stats.HeapAlloc
+}
+
+// TestNetworkLeavesNothing runs the network itself, not a test scorer, on 100 windows made of the
+// fixture's frames (window k reads frames 50k to 50k+99, wrapping around the fixture), with
+// GOMAXPROCS at the number of CPUs so that its forward passes share their work among goroutines:
+// once they are done, no goroutine running code of the package is left, nor more goroutines than
+// before, and the live heap after the 100 windows exceeds the one after 10 by less than 1 MiB.
+func TestNetworkLeavesNothing(t *testing.T) {
+	frames := loadFixture(t)
+	n := len(frames) / FrameSize
+	goroutines := runtime.NumGoroutine()
+	before := networkGoroutines()
+	var heapAt10, heapAt100 uint64
+	withGOMAXPROCS(runtime.NumCPU(), func() struct{} {
+		net, err := newNetwork(weights)
+		if err != nil {
+			t.Fatal(err)
+		}
+		window := make([]byte, Window*FrameSize)
+		for k := range 100 {
+			for i := range Window {
+				src := (k*windowStep + i) % n
+				copy(window[i*FrameSize:(i+1)*FrameSize], frames[src*FrameSize:(src+1)*FrameSize])
+			}
+			if p := net.forward(window); len(p) != Window {
+				t.Fatalf("window %d: %d probabilities", k, len(p))
+			}
+			switch k + 1 {
+			case 10:
+				heapAt10 = liveHeap()
+			case 100:
+				heapAt100 = liveHeap()
+			}
+		}
+		runtime.KeepAlive(net)
+		return struct{}{}
+	})
+	left := func() (stacks []string) {
+		for header, stack := range networkGoroutines() {
+			if _, ok := before[header]; !ok {
+				stacks = append(stacks, stack)
+			}
+		}
+		return
+	}
+	// a goroutine whose work is done may still be ending when the forward pass returns
+	for deadline := time.Now().Add(time.Second); (runtime.NumGoroutine() > goroutines || len(left()) > 0) && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := runtime.NumGoroutine(); got > goroutines {
+		t.Errorf("%d goroutines left after the network ran, %d before", got, goroutines)
+	}
+	if stacks := left(); len(stacks) > 0 {
+		t.Errorf("%d goroutines of the network left after it ran:\n%s", len(stacks), strings.Join(stacks, "\n\n"))
+	}
+	growth := int64(heapAt100) - int64(heapAt10)
+	if growth >= 1<<20 {
+		t.Errorf("the live heap grew by %d bytes from window 10 to window 100, 1 MiB or more", growth)
+	}
+	t.Logf("live heap %d bytes after 10 windows, %d after 100", heapAt10, heapAt100)
+}
+
+// benchmarkFrames is the number of frames BenchmarkDetect detects, and counts.
+const benchmarkFrames = 3000
+
+// BenchmarkDetect runs Detect with the network (the embedded weights, loaded by each Detect) on
+// 3,000 frames, the frames of the fixture repeated in order until there are 3,000, written one
+// frame per write as ffmpeg.FeedFrames does, and reports the frames whose probabilities are
+// produced per second.
+func BenchmarkDetect(b *testing.B) {
+	fixture, err := os.ReadFile(fixturePath)
+	if err != nil {
+		b.Fatal(err)
+	}
+	n := len(fixture) / FrameSize
+	if n == 0 || len(fixture)%FrameSize != 0 {
+		b.Fatalf("%s: %d bytes, not frames of %d bytes", fixturePath, len(fixture), FrameSize)
+	}
+	frames := make([]byte, benchmarkFrames*FrameSize)
+	for i := range benchmarkFrames {
+		copy(frames[i*FrameSize:(i+1)*FrameSize], fixture[(i%n)*FrameSize:(i%n+1)*FrameSize])
+	}
+	feed := func(ctx context.Context, w io.Writer) (int, error) {
+		for i := range benchmarkFrames {
+			if _, err := w.Write(frames[i*FrameSize : (i+1)*FrameSize]); err != nil {
+				return i, err
+			}
+		}
+		return benchmarkFrames, nil
+	}
+	for b.Loop() {
+		probabilities, err := Detect(b.Context(), DetectConfig{Feed: feed})
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(probabilities) != benchmarkFrames {
+			b.Fatalf("%d probabilities for %d frames", len(probabilities), benchmarkFrames)
+		}
+	}
+	b.ReportMetric(float64(benchmarkFrames*b.N)/b.Elapsed().Seconds(), "frames/s")
 }
