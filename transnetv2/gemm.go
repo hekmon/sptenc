@@ -1,6 +1,7 @@
 package transnetv2
 
 import (
+	"runtime"
 	"sync"
 	"sync/atomic"
 )
@@ -61,6 +62,22 @@ func gemm(a packed, b, c [][]float32, n, p0, p1 int, pb []float32) {
 // afterwards; it stays nil on the architectures without a kernel and in the builds tagged
 // transnetv2_nokernels, which compile no kernel and run kernelGo alone.
 var kernelAsm func(a, pb []float32, c [][]float32, k, j int)
+
+// kernelName is the name of the assembly kernel kernelAsm holds, uppercase letters and digits only
+// (NEON). The init setting kernelAsm sets it, and nothing else writes it; Kernel reads it only when
+// kernelAsm is not nil.
+var kernelName string
+
+// Kernel tells which code computes the network's matrix products in this process, as kernel
+// dispatches them: the name of the assembly kernel when kernelAsm holds one (NEON on arm64), else
+// the reason the Go code computes them alone. Exactly one of the two is not empty. Both give the
+// same bits; the Go code is slower (BENCHMARKS.md, TransNetV2's speed).
+func Kernel() (name, reason string) {
+	if kernelAsm != nil {
+		return kernelName, ""
+	}
+	return "", "no assembly kernel for " + runtime.GOARCH + " in this build"
+}
 
 // kernel sets c[i][j+q] = sum over kk of a(i, kk) * pb[kk*4+q], for q < 4 and the rows of the
 // panels [p0, p1) of a: pb holds columns j to j+3 of the right-hand matrix, packed row after row

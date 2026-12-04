@@ -21,12 +21,15 @@
 // # THE ASSEMBLY KERNELS
 //
 // Every matrix product of the network goes through kernel (gemm.go): 95% of the CPU time of a
-// detection in Go alone on an Apple M4 Max (CPU profile of BenchmarkDetect, the spatial
-// convolutions 87%, the temporal ones 10%). On arm64 its whole groups of 4 panels are computed
+// detection in Go alone on an Apple M4 Max (CPU profile of BenchmarkDetect, BENCHMARKS.md,
+// TransNetV2's speed: the spatial convolutions 87%, the temporal ones 10%). On arm64 its whole groups of 4 panels are computed
 // by kernelNEON (kernel_arm64.s); the rest, and every product on the architectures without a kernel
 // (amd64 among them for now), by kernelGo, its Go reference. The kernel is chosen once, when the
 // package initialises; built with the tag transnetv2_nokernels, the package compiles no kernel and
 // runs kernelGo everywhere, which is how the tests run the Go code on a machine that has a kernel.
+// Kernel tells which code computes the products in the process, read from that choice: the name of
+// the kernel (NEON), or why the Go code computes them alone (no assembly kernel for the
+// architecture in this build). sptenc prints it in --version and before every detection.
 //
 // The kernel gives the bits of kernelGo: it is vectorised across outputs, never inside a sum, each
 // output keeping one accumulator starting at +0 and its terms in the order of kernelGo, each
@@ -34,7 +37,8 @@
 // TestKernelEqualsGo (the kernel against kernelGo on random, random-bit and special inputs at every
 // size and offset), TestKernelStaysInsideItsSlices and TestKernelReadsInsideItsPages (no access
 // outside the slices given), TestKernelsNotFused (no fused instruction in the disassembly or among
-// the encoded ones), TestKernelChosenOnce, and TestFallback, which runs the tests of the bits, of
+// the encoded ones), TestKernelChosenOnce, TestKernelReported (what Kernel says, in both builds),
+// and TestFallback, which runs the tests of the bits, of
 // the windows, of the weights and of the failures in the build tagged transnetv2_nokernels: the
 // probabilities of the fixture are the committed bits with the kernel and without. The kernel ran
 // on darwin/arm64 only; linux/arm64 and windows/arm64 build the same assembly, not run there. Its

@@ -5,8 +5,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/hekmon/sptenc/transnetv2"
 
 	"github.com/urfave/cli/v3"
 )
@@ -71,7 +74,8 @@ func runBeforeOnly(name string) int {
 }
 
 // TestVersion: --version prints the version of sptenc, then TransNetV2's notice (its licence, its
-// copyright and the SHA-256 of the weights embedded), then where the licence texts are.
+// copyright and the SHA-256 of the weights embedded), then which code computes the network (the NEON
+// kernel on arm64 in the build with the kernels), then where the licence texts are.
 func TestVersion(t *testing.T) {
 	var out bytes.Buffer
 	cmd := rootCommand()
@@ -80,8 +84,8 @@ func TestVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("expected 3 lines, got %d:\n%s", len(lines), out.String())
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 lines, got %d:\n%s", len(lines), out.String())
 	}
 	if !strings.Contains(lines[0], " version ") {
 		t.Errorf("first line: not sptenc's version: %s", lines[0])
@@ -92,8 +96,27 @@ func TestVersion(t *testing.T) {
 			t.Errorf("second line: %q missing: %s", want, lines[1])
 		}
 	}
-	if !strings.Contains(lines[2], "--license") {
-		t.Errorf("third line: --license missing: %s", lines[2])
+	if want := kernelSentence(transnetv2.Kernel()); lines[2] != want {
+		t.Errorf("third line: expected %q, got %q", want, lines[2])
+	}
+	if want := "TransNetV2 runs on its NEON assembly kernel"; runtime.GOARCH == "arm64" && kernelsBuild && lines[2] != want {
+		t.Errorf("third line, on arm64 with the kernels: expected %q, got %q", want, lines[2])
+	}
+	if !strings.Contains(lines[3], "--license") {
+		t.Errorf("fourth line: --license missing: %s", lines[3])
+	}
+}
+
+// TestKernelSentence: the two forms of the sentence telling which code computes TransNetV2.
+func TestKernelSentence(t *testing.T) {
+	for _, c := range []struct{ name, reason, want string }{
+		{"NEON", "", "TransNetV2 runs on its NEON assembly kernel"},
+		{"", "no assembly kernel for riscv64 in this build",
+			"TransNetV2 runs on its Go code, not accelerated: no assembly kernel for riscv64 in this build"},
+	} {
+		if got := kernelSentence(c.name, c.reason); got != c.want {
+			t.Errorf("kernelSentence(%q, %q): expected %q, got %q", c.name, c.reason, c.want, got)
+		}
 	}
 }
 

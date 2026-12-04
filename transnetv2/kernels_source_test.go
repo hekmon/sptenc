@@ -8,12 +8,14 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -192,17 +194,21 @@ func TestKernelsNotFused(t *testing.T) {
 }
 
 // TestKernelChosenOnce: which code computes the matrix products is decided once, when the package
-// initialises: kernelAsm, the one value kernel dispatches on, is declared once, assigned only in
-// an init function of a file of the package (the architecture's kernel file), and never written
-// nor has its address taken anywhere else, the tests included; the assembly kernels, declared
-// without a body, are only named in those init functions outside the tests.
+// initialises: kernelAsm, the one value kernel dispatches on, and kernelName, the name Kernel
+// reports for it, are each declared once, assigned only in an init function of a file of the
+// package (the architecture's kernel file), however many parentheses surround the name assigned,
+// and never written nor have their address taken anywhere else, the tests included; an init
+// assigning one of them assigns the other; the assembly kernels, declared without a body, are only
+// named in those init functions outside the tests.
 func TestKernelChosenOnce(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
-	declarations, inits := 0, 0
+	chosen := []string{"kernelAsm", "kernelName"}
+	declarations := make(map[string]int)
+	assigned := make(map[*ast.FuncDecl]map[string]bool) // by init function, the names it assigns
 	type parsedFile struct {
 		name string
 		file *ast.File
@@ -228,42 +234,49 @@ func TestKernelChosenOnce(t *testing.T) {
 	}
 	for _, pf := range parsed {
 		test := strings.HasSuffix(pf.name, "_test.go")
-		// visit reports every write of kernelAsm and every reference to a kernel, init telling
-		// whether the node is inside a package init function
-		var visit func(n ast.Node, init bool)
-		visit = func(root ast.Node, init bool) {
+		// visit reports every write of kernelAsm and kernelName and every reference to a kernel,
+		// init being the package init function holding the node, nil outside one
+		var visit func(n ast.Node, init *ast.FuncDecl)
+		visit = func(root ast.Node, init *ast.FuncDecl) {
 			ast.Inspect(root, func(n ast.Node) bool {
 				switch e := n.(type) {
 				case *ast.FuncDecl:
 					if e != root {
-						visit(e, e.Recv == nil && e.Name.Name == "init")
+						if e.Recv == nil && e.Name.Name == "init" {
+							visit(e, e)
+						} else {
+							visit(e, nil)
+						}
 						return false
 					}
 				case *ast.ValueSpec:
 					for _, name := range e.Names {
-						if name.Name == "kernelAsm" {
-							declarations++
+						if slices.Contains(chosen, name.Name) {
+							declarations[name.Name]++
 							if len(e.Values) > 0 {
-								t.Errorf("%s: kernelAsm given a value in its declaration", fset.Position(name.Pos()))
+								t.Errorf("%s: %s given a value in its declaration", fset.Position(name.Pos()), name.Name)
 							}
 						}
 					}
 				case *ast.AssignStmt:
 					for _, lhs := range e.Lhs {
-						if id, ok := lhs.(*ast.Ident); ok && id.Name == "kernelAsm" {
-							if init && !test {
-								inits++
+						if id, ok := ast.Unparen(lhs).(*ast.Ident); ok && slices.Contains(chosen, id.Name) {
+							if init != nil && !test {
+								if assigned[init] == nil {
+									assigned[init] = make(map[string]bool)
+								}
+								assigned[init][id.Name] = true
 							} else {
-								t.Errorf("%s: kernelAsm written outside an init function of a file of the package that is not a test", fset.Position(id.Pos()))
+								t.Errorf("%s: %s written outside an init function of a file of the package that is not a test", fset.Position(id.Pos()), id.Name)
 							}
 						}
 					}
 				case *ast.UnaryExpr:
-					if id, ok := e.X.(*ast.Ident); ok && e.Op == token.AND && id.Name == "kernelAsm" {
-						t.Errorf("%s: the address of kernelAsm taken", fset.Position(id.Pos()))
+					if id, ok := e.X.(*ast.Ident); ok && e.Op == token.AND && slices.Contains(chosen, id.Name) {
+						t.Errorf("%s: the address of %s taken", fset.Position(id.Pos()), id.Name)
 					}
 				case *ast.Ident:
-					if kernels[e.Name] && !test && !init {
+					if kernels[e.Name] && !test && init == nil {
 						if !kernelNames[e] {
 							t.Errorf("%s: the kernel %s named outside an init function", fset.Position(e.Pos()), e.Name)
 						}
@@ -272,12 +285,21 @@ func TestKernelChosenOnce(t *testing.T) {
 				return true
 			})
 		}
-		visit(pf.file, false)
+		visit(pf.file, nil)
 	}
-	if declarations != 1 {
-		t.Errorf("kernelAsm declared %d times, not once", declarations)
+	for _, name := range chosen {
+		if declarations[name] != 1 {
+			t.Errorf("%s declared %d times, not once", name, declarations[name])
+		}
 	}
-	if inits == 0 {
-		t.Error("kernelAsm assigned in no init function")
+	if len(assigned) == 0 {
+		t.Error("kernelAsm and kernelName assigned in no init function")
+	}
+	for init, names := range assigned {
+		for _, name := range chosen {
+			if !names[name] {
+				t.Errorf("%s: an init function assigns %v but not %s", fset.Position(init.Pos()), slices.Sorted(maps.Keys(names)), name)
+			}
+		}
 	}
 }

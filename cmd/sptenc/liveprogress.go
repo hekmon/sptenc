@@ -258,7 +258,8 @@ var sceneScorer transnetv2.Scorer
 // frame rate of its video stream (r_frame_rate), which the time of a scene and the progress are
 // computed from. The frames are converted to RGB as each declares, an RGB source not converted at
 // all: the matrix an RGB source is converted to YUV with is the master's and the final VMAF's
-// business, not the detection's.
+// business, not the detection's. Before the detection starts, it prints which code computes the
+// network (kernelSentence), once per call.
 //
 // # WHAT THE BAR SHOWS
 //
@@ -269,6 +270,9 @@ var sceneScorer transnetv2.Scorer
 // to 75 frames (see transnetv2.Detect), so the two differ during the run and meet at its end.
 func liveDetectScenes(ctx context.Context, path string, threshold float64, totalDuration time.Duration,
 	frameRate string, debug bool, decoder ffmpeg.HWDecoderConfig) (scenes []ffmpeg.Scene, err error) {
+	// which code computes the network, before it starts: where there is no assembly kernel, what
+	// makes the detection slow
+	fmt.Fprintf(liveprogress.Bypass(), "\t%s\n", kernelSentence(transnetv2.Kernel()))
 	// the frames expected, the total of the bar
 	var expected uint64 = 1
 	if rate, rateErr := parseFrameRateLocal(frameRate); rateErr == nil && rate > 0 {

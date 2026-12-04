@@ -22,13 +22,14 @@ const fallbackTag = "transnetv2_nokernels"
 // directory relative to this one): the bits of the network (the committed SHA-256 at every thread
 // count, without fusion, parity with torch, the same bits whatever the threads, the products
 // rounded before they are added), the windows, the memory they hold, the failures and the cancel
-// of a detection, here and in the pipeline, the weights, and the network leaving nothing behind.
+// of a detection, here and in the pipeline, the weights, the network leaving nothing behind, and
+// Kernel reporting the Go code.
 var fallbackTests = map[string][]string{
 	".": {
 		"TestProbabilitiesSHA256", "TestProbabilitiesSHA256AtEveryThreadCount", "TestProbabilitiesSHA256WithoutFusion",
 		"TestParityWithTorch", "TestSameBitsWhateverTheThreads", "TestNoArchitectureMath",
 		"TestWindowing", "TestBoundedMemory", "TestDetectFailures", "TestDetectCancel",
-		"TestWeightsEmbedded", "TestWeightsLoading", "TestNetworkLeavesNothing",
+		"TestWeightsEmbedded", "TestWeightsLoading", "TestNetworkLeavesNothing", "TestKernelReported",
 	},
 	"../pipeline": {"TestDetectScenesTransNetV2Failures", "TestDetectScenesTransNetV2Cancel"},
 }

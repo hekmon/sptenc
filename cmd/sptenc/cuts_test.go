@@ -270,6 +270,57 @@ func TestOneFrameEdgeSegments(t *testing.T) {
 	}
 }
 
+// TestDetectionSaysItsKernel runs split --list-scenes for real, with and without --debug, then
+// encode: each prints which code computes the network (kernelSentence of transnetv2.Kernel, after a
+// tab) exactly once, after its line announcing the detection and before the one counting the scenes
+// detected. The network is replaced by brightnessScorer: the line says which code the network runs
+// on in the process, printed before the detection starts, whatever scores the frames.
+func TestDetectionSaysItsKernel(t *testing.T) {
+	clip := cutsClip(t, 24, map[int]byte{11: 255})
+	line := "\t" + kernelSentence(transnetv2.Kernel())
+	check := func(name, log string) {
+		t.Helper()
+		lines := strings.Split(log, "\n")
+		detecting, found, detected := -1, -1, -1
+		count := 0
+		for i, l := range lines {
+			switch {
+			case strings.HasPrefix(l, "Detecting scenes with threshold at ") && detecting < 0:
+				detecting = i
+			case l == line:
+				found = i
+				count++
+			case strings.HasPrefix(l, "\tDetected ") && strings.Contains(l, " scenes in ") && detected < 0:
+				detected = i
+			}
+		}
+		if count != 1 || detecting < 0 || detected < 0 || !(detecting < found && found < detected) {
+			t.Errorf("%s: expected %q once, between the lines announcing and counting the scenes, got it %d times (lines %d, %d, %d):\n%s",
+				name, line, count, detecting, found, detected, log)
+		}
+	}
+	for _, debug := range []bool{false, true} {
+		args := []string{"split", "--" + listScenesFlagName, clip}
+		if debug {
+			args = append([]string{"--" + debugFlagName}, args...)
+		}
+		log, err := runSptenc(t, []string{sptencBrightnessScorerEnv + "=1"}, args...)
+		if err != nil {
+			t.Fatalf("%v: %s\n%s", args, err, log)
+		}
+		check(strings.Join(args[:len(args)-1], " "), log)
+	}
+	encodeTools(t)
+	work := t.TempDir()
+	log, err := runSptenc(t, []string{sptencBrightnessScorerEnv + "=1"}, "encode", "--"+encoderFlagName, string(ffmpeg.HEVCEncoderLibx265),
+		"--"+statsCacheDirFlagName, filepath.Join(work, "cache"), "--"+cacheProfileFlagName, "test",
+		"--"+tmpDirFlagName, work, clip, filepath.Join(work, "output.mkv"))
+	if err != nil {
+		t.Fatalf("encode: %s\n%s", err, log)
+	}
+	check("encode", log)
+}
+
 // TestRemovedCommands: batchsearch and thresholds, and their aliases, are no commands, and no help
 // text, sptenc's or a command's, mentions scdet, the detector choice, the minimum segment length,
 // the threshold search flags, batchsearch or the thresholds command.

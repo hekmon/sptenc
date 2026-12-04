@@ -5,6 +5,7 @@ package transnetv2
 // Advanced SIMD (NEON) is part of every CPU Go's arm64 port runs on: the kernel needs no detection.
 func init() {
 	kernelAsm = kernelNEON
+	kernelName = "NEON"
 }
 
 // kernelNEON is kernelAsm in NEON assembly (kernel_arm64.s): for each group of 4 panels of a (k*16

@@ -175,14 +175,27 @@ func linkedName() string {
 }
 
 // printVersion prints the version of sptenc, then the notice of TransNetV2, whose network and
-// weights are embedded in the binary (its MIT licence requires the notice in every copy), and
-// where the full texts are.
+// weights are embedded in the binary (its MIT licence requires the notice in every copy), then
+// which code computes the network in this binary (kernelSentence), and where the full texts are.
 func printVersion(cmd *cli.Command) {
 	w := cmd.Root().Writer
 	fmt.Fprintf(w, "%v version %v\n", cmd.Root().Name, cmd.Root().Version)
 	fmt.Fprintf(w, "TransNetV2 scene detection, built in: %s License, %s, weights SHA-256 %s\n",
 		transnetv2.LicenseName, transnetv2.Copyright, transnetv2.WeightsSHA256)
+	fmt.Fprintln(w, kernelSentence(transnetv2.Kernel()))
 	fmt.Fprintf(w, "Licence texts: sptenc --%s\n", licenseFlagName)
+}
+
+// kernelSentence tells which code computes TransNetV2, from what transnetv2.Kernel returns: the
+// name of its assembly kernel, or the reason it runs on its Go code alone. The Go code gives the
+// same results, more slowly: running on it is the normal state of a platform without a kernel, so
+// the sentence is a plain line, not a warning. It is printed by --version and before every
+// detection.
+func kernelSentence(name, reason string) string {
+	if name != "" {
+		return "TransNetV2 runs on its " + name + " assembly kernel"
+	}
+	return "TransNetV2 runs on its Go code, not accelerated: " + reason
 }
 
 // printLicenses prints the LICENSE file of sptenc, then TransNetV2's licence file, each as it is
