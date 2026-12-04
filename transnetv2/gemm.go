@@ -54,11 +54,39 @@ func gemm(a packed, b, c [][]float32, n, p0, p1 int, pb []float32) {
 	}
 }
 
+// kernelAsm, when not nil, is the assembly kernel of the architecture, computing what kernelGo
+// computes for whole groups of 4 panels, the same bits: a holds the groups (k*16 floats each), c
+// their rows (16 a group, each of at least j+4 floats, checked by kernel), pb as kernelGo's. It is
+// set once, by the init of the architecture's kernel file (kernel_arm64.go), and never written
+// afterwards; it stays nil on the architectures without a kernel and in the builds tagged
+// transnetv2_nokernels, which compile no kernel and run kernelGo alone.
+var kernelAsm func(a, pb []float32, c [][]float32, k, j int)
+
 // kernel sets c[i][j+q] = sum over kk of a(i, kk) * pb[kk*4+q], for q < 4 and the rows of the
 // panels [p0, p1) of a: pb holds columns j to j+3 of the right-hand matrix, packed row after row
 // (a.k rows of 4 floats). Each element is the sum of its terms in the order kk = 0, 1, ..., each
-// added by madd into a float32 accumulator (see gemm).
+// added by madd into a float32 accumulator (see gemm). The whole groups of 4 panels are computed by
+// kernelAsm where there is one, the rest by kernelGo. kernelAsm checks no bound: the slices it is
+// given are cut here to the lengths it reads, and each row it writes is checked to hold j+4 floats,
+// so that whatever kernelGo would refuse panics here first.
 func kernel(a packed, pb []float32, c [][]float32, j, p0, p1 int) {
+	if kernelAsm != nil {
+		k := a.k
+		g1 := p0 + (p1-p0)/4*4
+		if g1 > p0 {
+			rows := c[p0*4 : g1*4]
+			for _, row := range rows {
+				_ = row[j : j+4]
+			}
+			kernelAsm(a.data[p0*k*4:g1*k*4], pb[:k*4], rows, k, j)
+			p0 = g1
+		}
+	}
+	kernelGo(a, pb, c, j, p0, p1)
+}
+
+// kernelGo is kernel in Go, for the panels [p0, p1) one at a time.
+func kernelGo(a packed, pb []float32, c [][]float32, j, p0, p1 int) {
 	k := a.k
 	pb = pb[:k*4]
 	for p := p0; p < p1; p++ {

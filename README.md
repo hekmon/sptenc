@@ -159,4 +159,4 @@ Still here? The [manual](MANUAL.md) covers everything else: VMAF models and thre
 
 MIT. See [LICENSE](LICENSE).
 
-sptenc embeds TransNetV2's network and weights, under the MIT License, Copyright (c) 2020 Tomáš Souček: see [transnetv2/transnetv2.LICENSE](transnetv2/transnetv2.LICENSE). `sptenc --license` prints both licences.
+sptenc embeds TransNetV2's network and weights, under the MIT License, Copyright (c) 2020 Tomáš Souček: see [transnetv2/transnetv2.LICENSE](transnetv2/transnetv2.LICENSE). `sptenc --license` prints both licences. sptenc runs the network in Go, its matrix products in assembly on arm64 and in Go on the other architectures (amd64 included, until its kernel is written): both give the same bits, held by its tests (`TestKernelEqualsGo`, and `TestFallback` running the tests of the bits on the Go code; see [TransNetV2](MANUAL.md#transnetv2)).

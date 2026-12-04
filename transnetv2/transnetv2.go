@@ -1,6 +1,7 @@
 // Package transnetv2 runs TransNetV2, a neural network finding shot boundaries, inside sptenc: its
-// forward pass in plain Go (network.go), the windows it is run on (Detect), its weights embedded in
-// the binary (weights.go), and the probabilities turned into cuts (Cuts).
+// forward pass in Go (network.go), its matrix products in assembly where the architecture has a
+// kernel (see THE ASSEMBLY KERNELS), the windows it is run on (Detect), its weights embedded in the
+// binary (weights.go), and the probabilities turned into cuts (Cuts).
 // pipeline.DetectScenesTransNetV2 is its caller, feeding it the frames ffmpeg decodes.
 //
 // The network is the one of seedvr2x's transnetv2_pytorch.py, TransNetV2's official PyTorch port
@@ -9,13 +10,35 @@
 // frame of a shot. Its weights are the PyTorch conversion of TransNetV2's official TensorFlow
 // weights (see weights.go).
 //
-// # WHY IN PLAIN GO
+// # WHY IN GO
 //
 // TransNetV2 is a 3-D convolutional network, and no Go runtime of ONNX graphs runs one (gonnx and
 // onnx-go have no 3-D convolution, onnx-gomlx refuses its average pooling); ONNX Runtime would have
 // needed cgo on every target and a shared library beside the binary, where sptenc is a static
 // binary cross-compiled for five targets from one machine (build.sh, CGO_ENABLED=0). The network
-// in plain Go needs the standard library alone.
+// in Go, with kernels in Go's own assembly, needs the standard library alone and no cgo.
+//
+// # THE ASSEMBLY KERNELS
+//
+// Every matrix product of the network goes through kernel (gemm.go): 95% of the CPU time of a
+// detection in Go alone on an Apple M4 Max (CPU profile of BenchmarkDetect, the spatial
+// convolutions 87%, the temporal ones 10%). On arm64 its whole groups of 4 panels are computed
+// by kernelNEON (kernel_arm64.s); the rest, and every product on the architectures without a kernel
+// (amd64 among them for now), by kernelGo, its Go reference. The kernel is chosen once, when the
+// package initialises; built with the tag transnetv2_nokernels, the package compiles no kernel and
+// runs kernelGo everywhere, which is how the tests run the Go code on a machine that has a kernel.
+//
+// The kernel gives the bits of kernelGo: it is vectorised across outputs, never inside a sum, each
+// output keeping one accumulator starting at +0 and its terms in the order of kernelGo, each
+// product rounded to float32 by a multiplication before an addition adds it, never fused. Tests:
+// TestKernelEqualsGo (the kernel against kernelGo on random, random-bit and special inputs at every
+// size and offset), TestKernelStaysInsideItsSlices and TestKernelReadsInsideItsPages (no access
+// outside the slices given), TestKernelsNotFused (no fused instruction in the disassembly or among
+// the encoded ones), TestKernelChosenOnce, and TestFallback, which runs the tests of the bits, of
+// the windows, of the weights and of the failures in the build tagged transnetv2_nokernels: the
+// probabilities of the fixture are the committed bits with the kernel and without. The kernel ran
+// on darwin/arm64 only; linux/arm64 and windows/arm64 build the same assembly, not run there. Its
+// speed is in BENCHMARKS.md (TransNetV2's speed).
 //
 // # WHY EVERY PRODUCT IS ROUNDED BEFORE IT IS ADDED
 //

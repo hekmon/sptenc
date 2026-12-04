@@ -223,14 +223,15 @@ func TestProbabilitiesSHA256(t *testing.T) {
 // multiply-adds disabled everywhere (-d=fmahash=n, its debugging switch: no fused instruction is
 // emitted) and runs TestProbabilitiesSHA256 there: the probabilities must be the same bits as in
 // the build of this test, which fuses wherever the code lets the compiler (on arm64 and on amd64
-// from GOAMD64=v3). Needs the go command in the PATH.
+// from GOAMD64=v3). The build keeps the build tags of this one: run with the kernels, or in the
+// fallback without them. Needs the go command in the PATH.
 func TestProbabilitiesSHA256WithoutFusion(t *testing.T) {
 	goCmd, err := exec.LookPath("go")
 	if err != nil {
 		t.Skipf("the go command is not in the PATH: %s", err)
 	}
 	cmd := exec.CommandContext(t.Context(), goCmd, "test", "-count=1", "-v", "-gcflags=all=-d=fmahash=n",
-		"-run", "^TestProbabilitiesSHA256$", ".")
+		"-tags="+buildTags, "-run", "^TestProbabilitiesSHA256$", ".")
 	output, err := cmd.CombinedOutput()
 	if err == nil && !strings.Contains(string(output), "--- PASS: TestProbabilitiesSHA256 ") {
 		t.Fatalf("without fusion: TestProbabilitiesSHA256 did not run:\n%s", output)

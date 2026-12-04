@@ -12,6 +12,7 @@ The measurements behind the quality, banding, search time, file size and disk sp
 8. [Synthetic clips](#synthetic-clips)
 9. [Minimum picture sizes](#minimum-picture-sizes)
 10. [Scene detectors per shot](#scene-detectors-per-shot)
+11. [TransNetV2's speed](#transnetv2s-speed)
 
 ## Setup
 
@@ -654,3 +655,24 @@ What these figures do not settle:
 ### Earlier, on the anime episode
 
 Before the per-shot runs above, the episode of [Setup](#setup) was compared by size alone. The TransNetV2 run at 0.5 with VideoToolbox and the 5 s merge gave the very video stream of its per-shot rerun (231,053,716 bytes); the `scdet` run at 8.0055 gave 88,974 bytes more than its rerun (230,761,261 against 230,672,287, the same 163 segments). Those earlier runs were made on the M4 Max, at the default profile with a cold cache for each run, the 5 s merge. With `hevc_videotoolbox -C 2`: `scdet` at 8.0055 gave 163 segments and a video stream of 230,761,261 bytes (fidelity harmonic mean 93.66), TransNetV2 at 0.5 178 segments and 231,053,716 bytes (+0.13%, 93.65), TransNetV2 at 0.8964 149 segments and 230,370,324 bytes (−0.17%, 93.61). With `libx265 -C 1`: `scdet` at 8.0055 gave 163 segments and 177,497,573 bytes (93.41), and TransNetV2 at 0.5, merged by a rule sptenc does not implement (of the two boundaries of a short segment, the one scoring lower is dropped) and encoded as a pre-split directory, 165 segments and 176,940,028 bytes (−0.31%, 93.45). On that content, neither the detector nor TransNetV2's threshold moved the size by more than 0.31%.
+
+## TransNetV2's speed
+
+The network's matrix products run in NEON assembly on arm64 and in Go elsewhere (see [TransNetV2](MANUAL.md#transnetv2)). What that changes, measured on 2026-12-04:
+
+- **Machine:** Apple M4 Max (14 CPUs: 10 performance, 4 efficiency cores), macOS 27.2.1, Go 1.27.4 (darwin/arm64), normal priority. Only this machine: the arm64 kernel has run on darwin alone (linux/arm64 and windows/arm64 build it, not run), and amd64 runs the Go code until its kernel is written.
+- **What is timed:** `BenchmarkDetect` (`transnetv2/network_test.go`): the detection of 3,000 frames, the 300 frames of the tests' synthetic fixture repeated in order, written one frame per write as ffmpeg feeds them, through TransNetV2's windows (100 frames every 50, so every frame goes through the network twice), the embedded weights loaded by each detection; frames per second over the 3,000. Not the decoding nor the scaling by ffmpeg.
+- **Method:** the test binary built at the commit before the kernel (Go code alone) and the one with it, one warm-up run of each discarded, then 5 runs of each, alternated, on all cores; at one core (`GOMAXPROCS=1`), 3 runs of each, the Go code alone taking about 5 minutes a run. `ps -Ao pcpu,comm` just before and just after each run: a run with another process above 50% of one CPU at either point was discarded and run again, and a set was given up after 20 minutes of discarded runs.
+- **What was running.** A kept run had no other process above 50% of one CPU at either of its ends, which says nothing of the time between. The processes found above it at the discarded runs: WindowServer (just over 50%), the Go tests of another project, Tailscale, Spotlight (`mds`, `corespotlightd`), an antivirus network filter and WallpaperAgent. The all cores set discarded 7 runs (3 minutes of them), the one core set 1 (5 minutes), the reference set 18 (17 minutes); a first reference set, given up after 20 minutes of runs discarded while Spotlight was indexing, is not in the table. The Go sets and the reference set were measured in the same session, about an hour apart: the Go sets from 17:15 to 17:56, the references from 18:21 to 19:01.
+- **References:** PyTorch 2.15.0 runs seedvr2x's detector (the one that made the fixture's reference probabilities): its windows of TransNetV2's own inference, 4 windows per forward pass (its default), on the CPU in float32, the frames pushed then the detection finished; its default of 10 threads, then `torch.set_num_threads(1)`. ONNX Runtime 1.31.0 runs the export of the same model (`contrib/transnetv2-python/weights/transnetv2.onnx`, CPU execution provider), the same windows 4 per forward pass, its default threads, then `intra_op_num_threads` 1. Python 3.13.18, numpy 2.5.5. Each run times the detection of the same 3,000 frames once the model is loaded (the load not timed, where the Go benchmark loads the weights in every detection), after a warm-up detection in the same process; 5 runs each, alternated, under the same checks.
+- **Bits:** the probabilities of the fixture's 300 frames (the full fixture of the tests), compared with the committed ones, whose SHA-256 the tests pin (`TestProbabilitiesSHA256`).
+
+| Engine | Frames/s, all cores (median of 5) | max − min | Frames/s, one core (median of 5, of 3 for Go) | max − min | Bits of the fixture's probabilities |
+|---|---|---|---|---|---|
+| Go code alone (the commit before the kernel) | 86.50 | 2.66 | 9.597 | 0.821 | the committed ones |
+| Go code with the NEON kernel | 322.5 | 9.9 | 36.11 | 5.04 | the committed ones (the same tests, with and without the kernel) |
+| PyTorch 2.15.0, seedvr2x's detector | 372.75 (10 threads) | 17.19 | 146.82 | 4.24 | 267 of 300 differ, by 2.24e-7 at most |
+| ONNX Runtime 1.31.0 | 204.65 (default threads) | 4.45 | 52.64 | 0.88 | 297 of 300 differ, by 2.38e-7 at most |
+
+With the kernel the detection ran 3.73 times as fast on all cores (322.5 against 86.50 frames/s) and 3.76 times at one core (36.11 against 9.597), the medians farther apart than either set's spread. At one core the kernel's runs swung more than the Go code's (32.43 to 37.47). At one core, PyTorch's single thread ran 146.82 frames/s.
+
