@@ -16,8 +16,7 @@ import (
 type TransNetV2ScenesConfig struct {
 	// Input
 	Path string
-	// Threshold is on the transnetv2 scale (see SceneDetectorTransNetV2): a probability, from
-	// transnetv2.ProbabilityFloor to 1.
+	// Threshold is a probability, from SceneThresholdMin to SceneThresholdMax (see there).
 	Threshold float64
 	// FrameRate is the frame rate of the first video stream, as ffprobe's r_frame_rate
 	// ("24000/1001"): the Start of each scene is computed from it and its frame index.
@@ -42,13 +41,13 @@ type TransNetV2ScenesConfig struct {
 
 // DetectScenesTransNetV2 detects the scenes of a file with TransNetV2: every frame of its first
 // video stream is decoded and scaled by ffmpeg (ffmpeg.FeedFrames) into the network
-// (transnetv2.Detect), whose probabilities are turned into cuts (transnetv2.Cuts). It returns what
-// ffmpeg.ScenesDetection returns with scdet, with the same meaning: the scenes whose score reaches
-// config.Threshold, ordered, each with Frame the index (from 0) of the first frame of the new
-// scene, Start the time of that frame from the first frame, and Score.
+// (transnetv2.Detect), whose probabilities are turned into cuts (transnetv2.Cuts). It returns the
+// scenes whose score reaches config.Threshold, every one of them, ordered, each with Frame the
+// index (from 0) of the first frame of the new scene, Start the time of that frame from the first
+// frame, and Score. encode and split cut at every one: no minimum segment length, no merge.
 //
-// It fails when the feed does (ffmpeg, a picture change mid-stream refused as scene detection
-// refuses it with scdet, see ffmpeg.FeedFrames) and when ctx is done, with the cause of each.
+// It fails when the feed does (ffmpeg, a picture change mid-stream refused, see ffmpeg.FeedFrames)
+// and when ctx is done, with the cause of each.
 //
 // # WHY THE FRAME INDEX IS THE ONE OF THE FEED
 //
@@ -63,15 +62,17 @@ type TransNetV2ScenesConfig struct {
 // A cut's score is rounded by sptenc (transnetv2.Cuts, WHY THE SCORE IS ROUNDED) and the
 // threshold is compared with that very score, the one printed and recorded. So a score handed
 // back as a threshold keeps its scene, and every scene scoring less is printed less: a score is
-// its own reusable threshold (see SceneDetector.ReusableThreshold), where scdet's are not.
+// its own reusable threshold (see FormatSceneScore). ffmpeg's scdet filter, the detector sptenc had
+// before, compared its threshold with a score it did not report, and its printed scores had to be
+// lowered by half a step to be reused.
 func DetectScenesTransNetV2(ctx context.Context, config TransNetV2ScenesConfig) (scenes []ffmpeg.Scene, err error) {
 	// Validate inputs
 	if config.Path == "" {
 		err = errors.New("input path cannot be empty")
 		return
 	}
-	if err = SceneDetectorTransNetV2.ValidateThreshold(config.Threshold); err != nil {
-		err = fmt.Errorf("invalid threshold %s: %w", SceneDetectorTransNetV2.FormatThreshold(config.Threshold), err)
+	if err = ValidateSceneThreshold(config.Threshold); err != nil {
+		err = fmt.Errorf("invalid threshold %s: %w", FormatSceneThreshold(config.Threshold), err)
 		return
 	}
 	if _, err = core.FramesDuration(0, config.FrameRate); err != nil {

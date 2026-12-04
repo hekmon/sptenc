@@ -10,8 +10,9 @@ import "strings"
 //
 // Every encoder sptenc drives takes YUV, and so does libvmaf: an RGB source has to be converted,
 // with a matrix. Left to ffmpeg, the conversion happens wherever a YUV format is required (the
-// pixel format of the master, the libvmaf filter, scdet), each time with the matrix the filter
-// graph negotiates there. Nothing asks for one when the master is written: ffmpeg 9.0.2 converts
+// pixel format of the master, the libvmaf filter, ffmpeg's scdet filter, the scene detector of
+// the time), each time with the matrix the filter graph negotiates there. Nothing asks for one
+// when the master is written: ffmpeg 9.0.2 converts
 // to an unspecified matrix, which swscale computes with BT.601's coefficients, and the master
 // declares no matrix. Measured on a saturated 1280x720 RGB clip declaring BT.709 primaries: the
 // master was the BT.601 conversion bit for bit, under BT.709 primaries and transfer. Read with
@@ -23,7 +24,8 @@ import "strings"
 // mean of fidelity of 76.2 against its own BT.709 conversion declaring no matrix (ffmpeg converted
 // the RGB side with BT.601), 70.6 against the BT.601 conversion declaring BT.709. So the source
 // is converted once, with the matrix chosen here, and every step reading the source as YUV gets
-// that very conversion (see RGBToYUVFilter): the master, the scene detection, the final VMAF.
+// that very conversion (see RGBToYUVFilter): the master and the final VMAF. The scene detection
+// reads RGB, each frame converted as it declares, an RGB source not at all (see FeedFrames).
 //
 // # WHY THE PRIMARIES DECIDE
 //

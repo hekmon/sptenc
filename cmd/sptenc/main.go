@@ -157,14 +157,11 @@ func rootCommand() *cli.Command {
 			checkCommand,
 			// tooling
 			masterCommand,
-			thresholdsCommand,
 			splitCommand,
 			concatCommand,
 			remuxCommand,
 			vmafCommand,
 			cacheCommand,
-			// advanced
-			batchsearchCommand,
 		},
 	}
 }

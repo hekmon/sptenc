@@ -42,11 +42,12 @@ var encodeCommand = &cli.Command{
 		"    and be all RGB or all YUV: RGB ones, an upscaler's for instance, are converted to YUV first,\n" +
 		"    and 4:4:4 ones subsampled to 4:2:0, as the master of a file is (see MANUAL.md, RGB sources).\n\n" +
 		"SCENE DETECTION\n" +
-		"Use 'split --" + listScenesFlagName + "' to preview the actual scene list (frame, time, duration, score)\n" +
-		"for a given threshold, the thresholds command to inspect candidate thresholds and their\n" +
-		"scene-distribution statistics (scenes count, longest segment, std dev, mean, shortest segment)\n" +
-		"so you can pick a single threshold to feed into encode, or batchsearch to search for the\n" +
-		"threshold that yields the smallest passing file automatically.\n\n" +
+		"A single video file is cut at every cut TransNetV2, a neural network built into sptenc, finds\n" +
+		"with a score at or above --" + thresholdFlagName + " (" + pipeline.FormatSceneThreshold(pipeline.SceneThresholdDefault) + " by default, every cut it finds). Every cut is a\n" +
+		"segment boundary: no minimum segment length, a segment can be a single frame. Use\n" +
+		"'split --" + listScenesFlagName + "' to preview the scene list (frame, time, duration, score) of a\n" +
+		"threshold. To cut the source another way, give a directory of segments you cut yourself (see\n" +
+		"INPUT).\n\n" +
 		"VMAF METRICS\n" +
 		fmt.Sprintf("Each VMAF metric flag sets the minimum acceptable VMAF score (%d-%d). If a segment falls\n", core.VMAFMinValue, core.VMAFMaxValue) +
 		fmt.Sprintf("below any enabled threshold, it is re-encoded at a lower QP. Set a value to %d to disable\n", core.VMAFOffValue) +
@@ -101,14 +102,6 @@ var encodeCommand = &cli.Command{
 		"Measurements are in MANUAL.md (Encoders). Measure on your machine.\n" +
 		"Segments started together can not learn from each other: a run with several concurrent\n" +
 		"segments needs a few more attempts at its beginning, a cost only visible on short inputs.\n\n" +
-		"SEGMENT LENGTH\n" +
-		"The --" + minSegmentLengthFlagName + " flag removes scene boundaries that would create segments shorter\n" +
-		"than the given duration. Short segments are merged into their shorter neighbour.\n" +
-		"This happens after scene detection but before splitting, so the QP search and VMAF\n" +
-		"evaluation operate on segments long enough to yield statistically valid percentile\n" +
-		"metrics (p1 needs ≥100 frames, p5 needs ≥20). It is a quality-floor guardrail, not a\n" +
-		"compression tuning knob. Lower below the default only if you explicitly accept the risk\n" +
-		"of sub-minimum segments.\n\n" +
 		"AUDIO\n" +
 		"If all audio tracks are PCM (e.g. from Blu-ray remuxes), they are automatically compressed\n" +
 		"to FLAC during the final remux step. This reduces file size with no quality loss.",
@@ -123,8 +116,7 @@ var encodeCommand = &cli.Command{
 				Validator:        encoderValidator,
 				ValidateDefaults: true,
 			},
-			detectorFlag("Single Video File"),
-			singleThresholdFlag("Scene detection threshold for splitting video", "Single Video File"),
+			thresholdFlag("Scene detection threshold for splitting video", "Single Video File"),
 			rgbMatrixFlag(""),
 			&cli.StringFlag{
 				Name:     originalFileFlagName,
@@ -143,7 +135,6 @@ var encodeCommand = &cli.Command{
 				Category: "Cache isolation",
 			},
 		}
-		flags = append(flags, segmentFilterFlag(""))
 		flags = append(flags, hardwareAccelFlags(hwAccelScopeEncode)...)
 		flags = append(flags, directoryFlags()...)
 		flags = append(flags, VMAFFlags()...)
@@ -160,10 +151,6 @@ var encodeCommand = &cli.Command{
 		},
 	},
 	Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-		// The threshold against the range of the detector (see validateSceneThresholds)
-		if err := validateSceneThresholds(cmd, minThresholdFlagName); err != nil {
-			return ctx, err
-		}
 		// Check required tools
 		if err := checkFFMPEG(ctx); err != nil {
 			return ctx, err
@@ -337,9 +324,6 @@ var encodeCommand = &cli.Command{
 				cunits.ImportInBytes(float64(inputInfos.Size())),
 				cmd.String(encoderFlagName),
 			)
-			if minSegLen := cmd.Duration(minSegmentLengthFlagName); minSegLen > 0 {
-				fmt.Fprintf(bypass, "Min segment length: %s\n", minSegLen)
-			}
 			fmt.Fprintf(bypass, "Each segment will have to validate the following VMAF profile:\n\n%s\n", vmafAuditor)
 			// Decoder of the source (scene detection, frame count, master)
 			decoderCfg := hwDecoder.CompatibleWith(ctx, inputPath)
@@ -364,37 +348,18 @@ var encodeCommand = &cli.Command{
 				return
 			}
 			// Detect scenes on the original file to take advantage of hw decoding
-			var detector pipeline.SceneDetector
-			if detector, err = sceneDetector(cmd); err != nil {
-				return
-			}
-			threshold := singleSceneThreshold(cmd, detector)
-			fmt.Fprintf(bypass, "Detecting scenes with threshold at %s...\n", detector.FormatThreshold(threshold))
+			threshold := cmd.Float64(thresholdFlagName)
+			fmt.Fprintf(bypass, "Detecting scenes with threshold at %s...\n", pipeline.FormatSceneThreshold(threshold))
 			var scenes []ffmpeg.Scene
 			start := time.Now()
-			scenesConfig := decoderCfg.ToScenesDetectionConfig()
-			scenesConfig.RGBToYUV = sourceRGBToYUV
-			if scenes, err = liveDetectScenes(ctx, detector, inputPath, threshold, totalDuration,
-				videoStream.RFrameRate, cmd.Bool(debugFlagName), scenesConfig); err != nil {
+			if scenes, err = liveDetectScenes(ctx, inputPath, threshold, totalDuration,
+				videoStream.RFrameRate, cmd.Bool(debugFlagName), decoderCfg); err != nil {
 				return fmt.Errorf("failed to detect scenes: %w", err)
 			}
 			fmt.Fprintf(bypass, "\tDetected %d scenes in %s\n",
 				1+len(scenes), time.Since(start).Round(time.Second),
 			)
-			// Apply min-segment-length filter if requested: the second step of core.SelectScenes, the
-			// detection applied the threshold (see there why SelectScenes itself must not be called here)
-			if minSegLen := cmd.Duration(minSegmentLengthFlagName); minSegLen > 0 {
-				var filtered []ffmpeg.Scene
-				if filtered, err = pipeline.FilterShortScenes(scenes, videoStream.RFrameRate, totalDuration, minSegLen); err != nil {
-					return fmt.Errorf("failed to merge the scenes shorter than %s: %w", minSegLen, err)
-				}
-				if removed := len(scenes) - len(filtered); removed > 0 {
-					fmt.Fprintf(bypass, "\tMerged %d boundaries to enforce min segment length of %s → %d scenes\n",
-						removed, minSegLen, 1+len(filtered))
-				}
-				scenes = filtered
-			}
-			sceneCuts = newSceneCuts(detector, threshold, cmd.Duration(minSegmentLengthFlagName))
+			sceneCuts = newSceneCuts(threshold)
 			// The master, written cut into its segments: see createMasterSegments
 			if sourceTotalFrames, err = createMasterSegments(ctx, inputPath, workingDir, scenes,
 				cmd.Bool(debugFlagName), decoderCfg, sourceRGBToYUV); err != nil {

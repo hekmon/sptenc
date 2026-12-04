@@ -5,11 +5,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hekmon/sptenc/core"
 	"github.com/hekmon/sptenc/ffmpeg"
-	"github.com/hekmon/sptenc/pipeline"
 )
 
 // tagsOf reads the tags out of the ffmpeg metadata flags.
@@ -130,10 +128,11 @@ func TestGenerateTags(t *testing.T) {
 }
 
 // TestGenerateTagsSceneCuts checks the scene tags: written with the cuts of a detection (encode on
-// a file, batchsearch), none for a pre-split directory, the other tags the same either way. The
-// SHA-256 of TransNetV2's weights is written when it detected the scenes, never for scdet, and no
-// output records a detector version (sptenc_scene_detector_version, written by the time TransNetV2
-// ran in a helper of its own).
+// a file), none for a pre-split directory, the other tags the same either way. They are the
+// detector, TransNetV2, the threshold the scenes were detected with and the SHA-256 of its
+// weights; no output records a minimum segment length (sptenc_scene_min_segment_length, written
+// while sptenc merged the scenes shorter than one) nor a detector version
+// (sptenc_scene_detector_version, written by the time TransNetV2 ran in a helper of its own).
 func TestGenerateTagsSceneCuts(t *testing.T) {
 	vmafChecker, err := core.NewVMAFChecker(core.VMAFOffValue, core.VMAFOffValue, core.VMAFOffValue, core.VMAFOffValue,
 		core.VMAFOffValue, core.VMAFOffValue, 93, core.VMAFOffValue)
@@ -158,34 +157,22 @@ func TestGenerateTagsSceneCuts(t *testing.T) {
 		expected map[string]string
 	}{
 		{
-			name: "encode, default threshold",
-			cuts: SceneCuts{Detector: pipeline.SceneDetectorScdet, Threshold: 10, MinSegmentLength: 5 * time.Second},
-			expected: map[string]string{"sptenc_scene_detector": "scdet", "sptenc_scene_threshold": "10",
-				"sptenc_scene_min_segment_length": "5s"},
+			name: "the default threshold",
+			cuts: SceneCuts{Threshold: 0.3},
+			expected: map[string]string{"sptenc_scene_detector": "transnetv2", "sptenc_scene_threshold": "0.3",
+				"sptenc_scene_detector_model_sha256": weightsSHA256},
 		},
 		{
-			name: "batchsearch winner, its reusable threshold",
-			cuts: SceneCuts{Detector: pipeline.SceneDetectorScdet, Threshold: 24.2765, MinSegmentLength: 2500 * time.Millisecond},
-			expected: map[string]string{"sptenc_scene_detector": "scdet", "sptenc_scene_threshold": "24.2765",
-				"sptenc_scene_min_segment_length": "2.5s"},
-		},
-		{
-			name: "no minimum segment length",
-			cuts: SceneCuts{Detector: pipeline.SceneDetectorScdet, Threshold: 12.5},
-			expected: map[string]string{"sptenc_scene_detector": "scdet", "sptenc_scene_threshold": "12.5",
-				"sptenc_scene_min_segment_length": "0s"},
-		},
-		{
-			name: "transnetv2, its weights recorded",
-			cuts: SceneCuts{Detector: pipeline.SceneDetectorTransNetV2, Threshold: 0.5, MinSegmentLength: 5 * time.Second},
-			expected: map[string]string{"sptenc_scene_detector": "transnetv2", "sptenc_scene_threshold": "0.5",
-				"sptenc_scene_min_segment_length": "5s", "sptenc_scene_detector_model_sha256": weightsSHA256},
-		},
-		{
-			name: "transnetv2 batchsearch winner, a score of 4 decimals",
-			cuts: SceneCuts{Detector: pipeline.SceneDetectorTransNetV2, Threshold: 0.6123, MinSegmentLength: 5 * time.Second},
+			name: "a score of 4 decimals",
+			cuts: SceneCuts{Threshold: 0.6123},
 			expected: map[string]string{"sptenc_scene_detector": "transnetv2", "sptenc_scene_threshold": "0.6123",
-				"sptenc_scene_min_segment_length": "5s", "sptenc_scene_detector_model_sha256": weightsSHA256},
+				"sptenc_scene_detector_model_sha256": weightsSHA256},
+		},
+		{
+			name: "the top of the range",
+			cuts: SceneCuts{Threshold: 1},
+			expected: map[string]string{"sptenc_scene_detector": "transnetv2", "sptenc_scene_threshold": "1",
+				"sptenc_scene_detector_model_sha256": weightsSHA256},
 		},
 	} {
 		tags := tagsOf(t, GenerateTags(vmafChecker, cambi, ffmpeg.HEVCEncoderLibx265, results, summary, ffmpeg.VMAFModelFHD, 2, &tc.cuts))

@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"os"
 	"runtime"
-	"strings"
-	"time"
 
 	"github.com/hekmon/sptenc/core"
 	"github.com/hekmon/sptenc/ffmpeg"
@@ -34,7 +32,7 @@ const (
 type hwAccelScope int
 
 const (
-	hwAccelScopeDecode hwAccelScope = iota // decode-only commands (master, split, thresholds, vmaf)
+	hwAccelScopeDecode hwAccelScope = iota // decode-only commands (master, split, vmaf)
 	hwAccelScopeEncode                     // encode commands (decode toggles + concurrency)
 )
 
@@ -159,59 +157,30 @@ func validateConcurrentSegments(v int) error {
 	return nil
 }
 
-// Scene threshold flag names, and the defaults of the search that do not depend on the detector.
-//
-// The defaults, ranges and scales of the thresholds belong to the detector (see
-// pipeline.SceneDetector, where the rationale of scdet's values lives): a static Value in the
-// flag definition can not follow --detector, so the threshold flags have none and are resolved
-// at run time (see singleSceneThreshold and searchSceneThresholds).
-const (
-	detectorFlagName      = "detector"
-	minThresholdFlagName  = "min-threshold"
-	maxThresholdFlagName  = "max-threshold"
-	maxCandidatesFlagName = "max-candidates"
-	maxCandidatesDefault  = 20
-	minDropFlagName       = "min-drop"
-	minDropDefault        = 3
-	thresholdCategoryName = "Threshold Search"
-)
+// thresholdFlagName is the flag of the scene detection threshold (see thresholdFlag).
+const thresholdFlagName = "threshold"
 
-// Segment filter flag names and defaults.
-const (
-	minSegmentLengthFlagName = "min-segment-length"
-	// minSegmentLengthDefault is set to 5 seconds because 24 fps content is the
-	// limiting factor. p1 needs ≥100 frames to be statistically meaningful:
-	//   - 24 fps (film): 4s = 96 frames, which falls short. 5s = 120 frames.
-	//   - 25 fps (PAL):  4s = 100 frames, which meets the floor exactly but
-	//     leaves no margin for segmenter rounding that can shift boundaries by
-	//     ±1–2 frames. 5s = 125 frames.
-	//   - 30 fps (NTSC): 4s = 120 frames, already comfortable. 5s = 150 frames.
-	// The 5-second default guarantees all common frame rates stay above the p1
-	// threshold with enough headroom to absorb segmenter frame-count variance.
-	// Segments shorter than this produce VMAF metrics that are mathematically
-	// unreliable (p1 variance dominates, p5 is marginal) and encoder-meaningless
-	// (I-frame overhead overwhelms B/P-frame gains).
-	minSegmentLengthDefault = 5 * time.Second
-)
-
-// segmentFilterFlag returns the min-segment-length flag. Commands that support
-// scene detection and splitting (encode, split, thresholds, batchsearch) include it.
-// If category is non-empty, the flag is grouped under that category in help output.
-func segmentFilterFlag(category string) cli.Flag {
-	return &cli.DurationFlag{
-		Name:     minSegmentLengthFlagName,
-		Aliases:  []string{"L"},
-		Usage:    "Minimum segment duration. Boundaries creating shorter segments are merged.",
-		Value:    minSegmentLengthDefault,
-		Category: category,
-		OnlyOnce: true,
-		Validator: func(v time.Duration) error {
-			if v < 0 {
-				return fmt.Errorf("%s must be >= 0", minSegmentLengthFlagName)
-			}
-			return nil
-		},
+// thresholdFlag returns the scene detection threshold flag of the commands detecting scenes: encode
+// and split. Its range and its default are pipeline's (see pipeline.SceneThresholdDefault): a value
+// out of the range is refused while the flags are parsed, before anything is read. If category is
+// non-empty, the flag is grouped under that category in help output.
+func thresholdFlag(intro, category string) cli.Flag {
+	return &cli.Float64Flag{
+		Name:    thresholdFlagName,
+		Aliases: []string{"T"},
+		Usage: fmt.Sprintf("%s: the score of a cut TransNetV2 finds, a probability from %s to %s; every cut at or above it is a segment boundary, %s keeps every cut it finds",
+			intro, pipeline.FormatSceneThreshold(pipeline.SceneThresholdMin), pipeline.FormatSceneThreshold(pipeline.SceneThresholdMax),
+			pipeline.FormatSceneThreshold(pipeline.SceneThresholdMin)),
+		Value:     pipeline.SceneThresholdDefault,
+		OnlyOnce:  true,
+		Category:  category,
+		Validator: pipeline.ValidateSceneThreshold,
 	}
+}
+
+// reuseThresholdFlag returns the flag reproducing the scenes of a threshold with encode or split.
+func reuseThresholdFlag(threshold float64) string {
+	return fmt.Sprintf("--%s %s", thresholdFlagName, pipeline.FormatSceneThreshold(threshold))
 }
 
 // rgbMatrixFlagName is the flag forcing the matrix an RGB source is converted to YUV with (see
@@ -219,7 +188,7 @@ func segmentFilterFlag(category string) cli.Flag {
 const rgbMatrixFlagName = "rgb-matrix"
 
 // rgbMatrixFlag returns the flag forcing the matrix an RGB source is converted to YUV with. The
-// commands reading a source include it: master, split, encode, batchsearch, thresholds, vmaf.
+// commands reading a source include it: master, split, encode, vmaf.
 // If category is non-empty, the flag is grouped under that category in help output.
 func rgbMatrixFlag(category string) cli.Flag {
 	matrices := fmt.Sprintf("%s, %s or %s (BT.601)", ffmpeg.YUVMatrixBT709, ffmpeg.YUVMatrixBT2020NC, ffmpeg.YUVMatrixBT601)
@@ -236,212 +205,6 @@ func rgbMatrixFlag(category string) cli.Flag {
 			return nil
 		},
 	}
-}
-
-// thresholdSearchFlags returns the standard threshold search tuning flags.
-func thresholdSearchFlags() []cli.Flag {
-	return []cli.Flag{
-		&cli.Float64Flag{
-			Name:    minThresholdFlagName,
-			Aliases: []string{"T"},
-			Usage: thresholdUsage("Scene detection threshold",
-				func(d pipeline.SceneDetector) float64 { min, _ := d.DefaultSearchRange(); return min }),
-			// no Value: the default is the detector's, see searchSceneThresholds; the usage states it
-			HideDefault: true,
-			OnlyOnce:    true,
-			Category:    thresholdCategoryName,
-		},
-		&cli.Float64Flag{
-			Name:    maxThresholdFlagName,
-			Aliases: []string{"M"},
-			Usage: thresholdUsage("Maximum scene detection threshold",
-				func(d pipeline.SceneDetector) float64 { _, max := d.DefaultSearchRange(); return max }),
-			// no Value: the default is the detector's, see searchSceneThresholds; the usage states it
-			HideDefault: true,
-			OnlyOnce:    true,
-			Category:    thresholdCategoryName,
-		},
-		&cli.IntFlag{
-			Name:     maxCandidatesFlagName,
-			Aliases:  []string{"m"},
-			Usage:    "Maximum number of candidate thresholds to test",
-			Value:    maxCandidatesDefault,
-			OnlyOnce: true,
-			Validator: func(v int) error {
-				if v < 1 {
-					return fmt.Errorf("%s must be at least 1", maxCandidatesFlagName)
-				}
-				return nil
-			},
-			Category: thresholdCategoryName,
-		},
-		&cli.IntFlag{
-			Name: minDropFlagName,
-			// Not "d": it is the alias of the global --debug flag, which can be given after the
-			// command name too. A local "d" would silently shadow it there.
-			Aliases:  []string{"D"},
-			Usage:    "Minimum scene drop between two candidate thresholds (auto-tuning will not go below this)",
-			Value:    minDropDefault,
-			OnlyOnce: true,
-			Validator: func(v int) error {
-				if v < 1 {
-					return fmt.Errorf("%s must be 1 at minimum", minDropFlagName)
-				}
-				return nil
-			},
-			Category: thresholdCategoryName,
-		},
-	}
-}
-
-// detectorFlag returns the flag selecting the scene detector. The commands detecting scenes
-// include it: encode, split, thresholds, batchsearch. If category is non-empty, the flag is grouped
-// under that category in help output. No alias: none of the free letters reads as "detector"
-// (-d is --debug, -D --min-drop).
-func detectorFlag(category string) cli.Flag {
-	return &cli.StringFlag{
-		Name:     detectorFlagName,
-		Usage:    detectorUsage(),
-		Value:    string(pipeline.SceneDetectors[0]),
-		OnlyOnce: true,
-		Category: category,
-		Validator: func(v string) error {
-			_, err := pipeline.ParseSceneDetector(v)
-			return err
-		},
-		ValidateDefaults: true,
-	}
-}
-
-// detectorUsage returns the help of the detector flag: each detector, what it is, the range of its
-// thresholds and its defaults (single detection, then search), since a threshold is on the scale
-// of the detector selected.
-func detectorUsage() string {
-	perDetector := make([]string, len(pipeline.SceneDetectors))
-	for i, d := range pipeline.SceneDetectors {
-		min, max := d.ThresholdRange()
-		searchMin, searchMax := d.DefaultSearchRange()
-		var what, note string
-		switch d {
-		case pipeline.SceneDetectorScdet:
-			what = "ffmpeg's scdet filter"
-		case pipeline.SceneDetectorTransNetV2:
-			what = "the TransNetV2 neural network, run inside sptenc"
-			note = ", provisional defaults"
-		}
-		perDetector[i] = fmt.Sprintf("%s: %s, thresholds %s-%s, default %s, search %s-%s%s", d, what,
-			d.FormatThreshold(min), d.FormatThreshold(max), d.FormatThreshold(d.DefaultThreshold()),
-			d.FormatThreshold(searchMin), d.FormatThreshold(searchMax), note)
-	}
-	return fmt.Sprintf("Scene detector, whose scale the thresholds are on. %s", strings.Join(perDetector, "; "))
-}
-
-// singleThresholdFlag returns the threshold flag of the commands detecting scenes once: encode and
-// split. If category is non-empty, the flag is grouped under that category in help output.
-func singleThresholdFlag(intro, category string) cli.Flag {
-	return &cli.Float64Flag{
-		Name:    minThresholdFlagName,
-		Aliases: []string{"T"},
-		Usage:   thresholdUsage(intro, pipeline.SceneDetector.DefaultThreshold),
-		// no Value: the default is the detector's, see singleSceneThreshold; the usage states it
-		HideDefault: true,
-		OnlyOnce:    true,
-		Category:    category,
-	}
-}
-
-// thresholdUsage returns the help of a threshold flag: its range and its default, for each
-// detector, since a threshold is on the scale of the detector selected.
-func thresholdUsage(intro string, defaultOf func(pipeline.SceneDetector) float64) string {
-	perDetector := make([]string, len(pipeline.SceneDetectors))
-	for i, d := range pipeline.SceneDetectors {
-		min, max := d.ThresholdRange()
-		perDetector[i] = fmt.Sprintf("%s: %s-%s, default %s", d,
-			d.FormatThreshold(min), d.FormatThreshold(max), d.FormatThreshold(defaultOf(d)))
-	}
-	return fmt.Sprintf("%s, on the scale of --%s (%s)", intro, detectorFlagName, strings.Join(perDetector, "; "))
-}
-
-// sceneDetector returns the detector of the command. Its flag validates it already: an error here
-// means a command without the flag.
-func sceneDetector(cmd *cli.Command) (pipeline.SceneDetector, error) {
-	return pipeline.ParseSceneDetector(cmd.String(detectorFlagName))
-}
-
-// validateSceneThresholds checks the threshold flags given against the range of the detector
-// selected: a flag validator only sees its own value, so it is done once every flag is parsed (in
-// the Before of the command). The flags not given take the detector's defaults, valid by
-// construction.
-func validateSceneThresholds(cmd *cli.Command, flagNames ...string) error {
-	d, err := sceneDetector(cmd)
-	if err != nil {
-		return err
-	}
-	for _, name := range flagNames {
-		if !cmd.IsSet(name) {
-			continue
-		}
-		if err := d.ValidateThreshold(cmd.Float64(name)); err != nil {
-			return fmt.Errorf("--%s %s: %w", name, d.FormatThreshold(cmd.Float64(name)), err)
-		}
-	}
-	return nil
-}
-
-// singleSceneThreshold returns the threshold of a single detection (encode, split): the one given,
-// else the default of the detector (see sceneDetector).
-func singleSceneThreshold(cmd *cli.Command, d pipeline.SceneDetector) float64 {
-	if cmd.IsSet(minThresholdFlagName) {
-		return cmd.Float64(minThresholdFlagName)
-	}
-	return d.DefaultThreshold()
-}
-
-// searchSceneThresholds returns the range of a threshold search (batchsearch, thresholds): each
-// bound given, else the default of the detector (see sceneDetector).
-func searchSceneThresholds(cmd *cli.Command, d pipeline.SceneDetector) (min, max float64) {
-	min, max = d.DefaultSearchRange()
-	if cmd.IsSet(minThresholdFlagName) {
-		min = cmd.Float64(minThresholdFlagName)
-	}
-	if cmd.IsSet(maxThresholdFlagName) {
-		max = cmd.Float64(maxThresholdFlagName)
-	}
-	return
-}
-
-// validateSearchSceneThresholds checks the range of a threshold search: both bounds in the range
-// of the detector, the lowest strictly below the highest.
-func validateSearchSceneThresholds(cmd *cli.Command) error {
-	if err := validateSceneThresholds(cmd, minThresholdFlagName, maxThresholdFlagName); err != nil {
-		return err
-	}
-	d, err := sceneDetector(cmd)
-	if err != nil {
-		return err
-	}
-	if min, max := searchSceneThresholds(cmd, d); min >= max {
-		return fmt.Errorf("--%s must be strictly less than --%s", minThresholdFlagName, maxThresholdFlagName)
-	}
-	return nil
-}
-
-// defaultSearchRanges returns the default range of a threshold search of each detector, for help
-// texts: "scdet 8–40".
-func defaultSearchRanges() string {
-	ranges := make([]string, len(pipeline.SceneDetectors))
-	for i, d := range pipeline.SceneDetectors {
-		min, max := d.DefaultSearchRange()
-		ranges[i] = fmt.Sprintf("%s %s–%s", d, d.FormatThreshold(min), d.FormatThreshold(max))
-	}
-	return strings.Join(ranges, ", ")
-}
-
-// reuseThresholdFlags returns the flags reproducing the scenes of a threshold with encode or split
-// (see pipeline.SceneDetector.ReusableThreshold), detector included: a threshold is on the scale of
-// its detector, and means nothing on another's.
-func reuseThresholdFlags(d pipeline.SceneDetector, threshold float64) string {
-	return fmt.Sprintf("--%s %s --%s %s", detectorFlagName, d, minThresholdFlagName, d.FormatThreshold(threshold))
 }
 
 const (

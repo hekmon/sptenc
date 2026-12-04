@@ -66,9 +66,8 @@ type ProgressStats struct {
 }
 
 // Scene represents a detected scene boundary with its first frame, its start time and detection
-// score. Frame is what the video is cut at in the end (see ffmpeg.Scene) and what segments are
-// measured with (see FilterShortScenes): it must come out of the selection untouched. Start is
-// only there to be printed.
+// score. Frame is what the video is cut at in the end (see ffmpeg.Scene). Start is only there to
+// be printed.
 type Scene struct {
 	Frame int
 	Start time.Duration

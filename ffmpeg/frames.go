@@ -41,21 +41,32 @@ type FeedFramesConfig struct {
 }
 
 // FeedFrames decodes the first video stream of a file and writes its frames to config.Output,
-// scaled to config.Width x config.Height in RGB24: the input of a scene detector reading pictures
-// rather than ffmpeg's scdet. It returns the number of frames written. On error, it is the number
+// scaled to config.Width x config.Height in RGB24: the input of the scene detection (TransNetV2,
+// see pipeline.DetectScenesTransNetV2). It returns the number of frames written. On error, it is the number
 // written before it, which do not make the video and must not be used as such.
 //
 // It fails when ffmpeg does, when the bytes do not make a whole number of frames, when a frame
-// changes its picture size, pixel format, range or matrix mid-stream (pictureChange: such a source
-// fails exactly as it does with scdet, see scdetProgress), and when Output returns an error, which
+// changes its picture size, pixel format, range or matrix mid-stream (pictureChange, see WHY A
+// CHANGE OF PICTURE SIZE, PIXEL FORMAT, RANGE OR MATRIX IS REFUSED), and when Output returns an
+// error, which
 // is then the cause of the returned one (errors.Is). Each of these, and the cancellation of ctx,
 // kills ffmpeg at once, and it is waited for before FeedFrames returns. A Write that never returns
 // blocks FeedFrames with it: Output must give up by itself when its reader is gone.
 //
 // # WHY THE FIRST VIDEO STREAM ALONE
 //
-// For the reasons ScenesDetection gives (-map 0:v:0): the frames must be those of the stream the
-// master is made of, and no audio must be decoded to be thrown away.
+// The command names the stream it reads (-map 0:v:0): the one the master is made of (see
+// FFV1VideoMaster), and nothing else. Without a -map, ffmpeg picks the streams of an output by
+// itself:
+//   - The video it ranks first, which is not always the first one: in a file whose second video
+//     stream is flagged as the default one, the frames fed were that stream's, and the cuts found
+//     its own (the -map removed, a test clip: the cut of the second video instead of the two of
+//     the first).
+//   - An audio stream decoded beside the frames fails the detection of a source whose audio can not
+//     be decoded (every packet of its AC-3 damaged), the audio decoder giving up and ffmpeg with it
+//     (the audio mapped and decoded, a test clip): split and encode would stop at their first step,
+//     on a stream they only ever copy. ffmpeg's scdet filter, the detector sptenc had before, did
+//     fail there: its null output took an audio stream, until it was given -map 0:v:0 too.
 //
 // # WHY -fps_mode passthrough
 //
@@ -69,8 +80,8 @@ type FeedFramesConfig struct {
 //
 // # WHY NO RELABELLING
 //
-// Unlike ScenesDetection (frameAsDecoded), the frames reach the scaler with their own colour
-// description: the conversion to RGB is the one each frame declares, its matrix and its range,
+// The frames reach the scaler with their own colour description: the conversion to RGB is the one
+// each frame declares, its matrix and its range (an RGB frame is not converted at all),
 // which is what the pictures look like and what the detector was validated on. Relabelled, the
 // bytes of a tagged source change: on the 72 first frames of a 1280x720 BT.709 H.264 clip, 268,803
 // bytes of 279,936, up to 34 codes off.
@@ -82,9 +93,27 @@ type FeedFramesConfig struct {
 // another pixel format, the bytes with and without it are those of each part fed on its own. What
 // it changes is the log: with the graph kept, ffmpeg logs at the warning level the first frame of
 // each change, against the properties of the graph's first frame, in the form pictureChange reads;
-// with the graph rebuilt, it logs nothing at that level, and a change could not be refused. So the
-// detection of such a source fails as it does with scdet, whose graph is kept for its own reasons
-// (see ScenesDetection).
+// with the graph rebuilt, it logs nothing at that level, and a change could not be refused (see WHY
+// A CHANGE OF PICTURE SIZE, PIXEL FORMAT, RANGE OR MATRIX IS REFUSED).
+//
+// # WHY A CHANGE OF PICTURE SIZE, PIXEL FORMAT, RANGE OR MATRIX IS REFUSED
+//
+// The frames after such a change are fed as each part on its own would be (see WHY ONE FILTER
+// GRAPH FOR EVERY FRAME): the detection itself could go on. The rest of the run could not. The
+// master converts the frames after the change into the properties of the first one, and the final
+// VMAF of encode refuses a source whose picture size, pixel format or range changes (a missing range
+// read as limited), or whose matrix changes where the first frame declares one: see WHY A CHANGE OF
+// SIZE, PIXEL FORMAT, RANGE OR MATRIX IS AN ERROR in VMAFCompute for the measurements. That refusal
+// comes after every segment has been encoded, hours later; detection is the first pass over the
+// source, so it refuses it with the same rule (pictureChange), before anything is encoded.
+//
+// BT.601's two labels, smpte170m and bt470bg, name the same coefficients, and a source switching
+// between them is plausible on DVDs: MPEG-2, 8-bit and 10-bit H.264 clips switching from one to
+// the other, mastered by FFV1VideoMaster, gave a master holding the pictures of each part decoded
+// on its own, on every frame (MPEG-2 from smpte170m to bt470bg, H.264 either way), and the final
+// VMAF, its refusal bypassed, scored the source as its master on every frame (either way), decoded
+// in software and (8-bit H.264) by VideoToolbox. Such a switch is accepted, as VMAFCompute accepts
+// it.
 //
 // # WHY THE BYTES AND NOT FFMPEG'S COUNTER
 //

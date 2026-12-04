@@ -10,7 +10,7 @@ This approach gives each scene the highest QP, so the smallest size, that still 
 
 > **Time and file size:** several QP values are tested on every segment and each one is measured with VMAF, so an encode costs a few passes of the chosen encoder where a CRF encode costs one. On the machine measured in [Encoder selection vs file size](MANUAL.md#encoder-selection-vs-file-size) (RTX 5090, 16 cores), the search of a 26 min episode took 19 minutes with `hevc_nvenc` (6 segments at a time) and 62 with `libx265` (3 at a time), whose video stream was 3% smaller than NVENC's, 17% smaller than an Intel iGPU's (VAAPI) and 23% smaller than an Apple M4 Max's (VideoToolbox). A GPU encoder does not free the CPU, which still decodes the lossless intermediate and computes VMAF: that is what limited the GPU search on that machine.
 
-> **Disk space:** sptenc works on a lossless copy of the video, 33 to 35 GiB per hour of 1080p on the content measured. `encode` holds it once, cut into segments: count on about 35 GiB free per hour of 1080p video in the temporary directory (59 GiB for a 101 min film, plus its encodes). `batchsearch` holds it twice, whole and cut: about 70 GiB per hour. Point `--tmp-dir` to a disk that has the room: it is the system's temporary directory by default. The details per command are in [Disk space](MANUAL.md#disk-space).
+> **Disk space:** sptenc works on a lossless copy of the video, 33 to 35 GiB per hour of 1080p on the content measured. `encode` holds it once, cut into segments: count on about 35 GiB free per hour of 1080p video in the temporary directory (59 GiB for a 101 min film, plus its encodes). Point `--tmp-dir` to a disk that has the room: it is the system's temporary directory by default. The details per command are in [Disk space](MANUAL.md#disk-space).
 
 > **Inspiration:** sptenc is inspired by Netflix's [Dynamic Optimizer](https://netflixtechblog.com/dynamic-optimizer-a-perceptual-video-encoding-optimization-framework-e19f1e3a277f), a framework that optimizes the encoding of each shot of a video against VMAF, Netflix's perceptual quality metric. This project is built for power users encoding on their own hardware, not for streaming-scale infrastructure.
 
@@ -35,16 +35,16 @@ Coming from Av1an or CRF with VMAF spot checks? See [how sptenc compares](MANUAL
 - 🎯 **VMAF-driven encoding** - The quality gate is a perceptual score measured on the output, not a CRF or bitrate you hope will be enough. Netflix's VMAF v1 models see banding and part of the color defects the previous generation was blind to; the 1080p or 4K one is selected from the height of the input (see [what VMAF sees](MANUAL.md#what-vmaf-sees-and-what-it-does-not))
 - 🎨 **Banding kept apart** - v1 counts the banding a source already has against its encode. sptenc gates on what the encoder lost, the fidelity score, and holds the banding the encoder added under a threshold of its own, measured by CAMBI (see [Fidelity and banding](MANUAL.md#fidelity-and-banding))
 - 🎬 **Scene-aware segmentation** - Segments are cut on scene changes and each one must pass the floor on its own: a bad scene can not hide in the average of the whole file. The whole-file VMAF computed at the end is recorded in the output, it is not the gate
+- 🎞️ **Shot boundaries found by a neural network** - TransNetV2, built into sptenc, finds the shot boundaries, and every one it finds is a segment boundary: no minimum segment length, no merge, so that a shot does not share its gate with its neighbours (see [Scene Detection](MANUAL.md#scene-detection))
 - 📊 **Multi-metric validation** - Combine mean, harmonic mean, median, percentiles (P1/P5/P10/P25) and worst frame; every enabled threshold must pass
 - 🧠 **Adaptive QP search** - Each segment converges on the highest QP that still passes in a few attempts, and stats kept from previous runs make the next ones start closer (see [Adaptive QP Search](MANUAL.md#adaptive-qp-search))
 - ⚡ **CPU and GPU encoders** - HEVC and AV1 with `libx265`, `libsvtav1`, NVENC, VAAPI, D3D12VA and VideoToolbox, the floor proven the same way with each. Keep the GPU encode as the final file, or encode the final file on the CPU for a smaller one: the CPU saved 3% over NVENC, 17% over an Intel iGPU and 23% over an Apple M4 Max on the episode measured. The GPU is also the fast way to try a VMAF profile (see [Encoders](MANUAL.md#encoders))
 - 🚀 **Hardware acceleration wherever it helps** - GPU decoding even alongside a CPU encoder and several segments searched in parallel: same output, less time. VMAF itself runs on the CPU: the v1 models have no GPU implementation (see [why](MANUAL.md#vmaf-runs-on-the-cpu))
-- 🔬 **Automatic scene threshold search** - `batchsearch` tries several scene detection thresholds and keeps the one that produces the smallest passing file
-- 📋 **A file that remembers** - The output's tags record how it was made and what it scored: the whole-file VMAF and banding, the model and the thresholds, the encoder and its preset, the QP statistics and the number of best effort segments, and how its segments were cut (scene detector, threshold, minimum segment length) (see [Metadata tags](MANUAL.md#metadata-tags))
+- 📋 **A file that remembers** - The output's tags record how it was made and what it scored: the whole-file VMAF and banding, the model and the thresholds, the encoder and its preset, the QP statistics and the number of best effort segments, and how its segments were cut (scene detector and threshold) (see [Metadata tags](MANUAL.md#metadata-tags))
 
 ## How It Works
 
-1. **Scene detection** - FFmpeg `scdet` measures how much each frame differs from the previous one to find the scene cuts, and the video is split on them (`--detector transnetv2` uses TransNetV2, a neural network built into sptenc, instead, see [Scene detectors](MANUAL.md#scene-detectors)). For precise frame-accurate cuts, a lossless FFV1 master is used: every frame is self-contained, so a cut can fall on any frame without losing any. It also shields against open GOPs, where a cut can leave frames referencing others in the neighboring segment: they can not be decoded anymore and are dropped, a drift (against the audio for instance) that accumulates with every cut.
+1. **Scene detection** - TransNetV2, a neural network built into sptenc, gives every frame its probability of ending a shot, and the video is split at every shot boundary it finds with a score at or above the threshold (`--threshold`, 0.3 by default: every one it finds), whatever the length of the segments it leaves (see [Scene Detection](MANUAL.md#scene-detection)). For precise frame-accurate cuts, a lossless FFV1 master is used: every frame is self-contained, so a cut can fall on any frame without losing any. It also shields against open GOPs, where a cut can leave frames referencing others in the neighboring segment: they can not be decoded anymore and are dropped, a drift (against the audio for instance) that accumulates with every cut.
 2. **Per-segment encoding** - Each segment is encoded independently with the chosen encoder (e.g. `libx265`, `hevc_nvenc`, `libsvtav1`).
 3. **VMAF validation (post-encode)** - After encoding, each segment's VMAF scores are computed and checked against all configured thresholds. Any failure triggers a re-encode at a lower QP.
 4. **Adaptive QP search** - Each segment starts from a smart QP estimate, brackets the valid range with stepped probes, then uses interpolation to converge on the highest valid QP (smallest file) in just a few attempts. Persistent stats from previous runs further accelerate this (see [Adaptive QP Search](MANUAL.md#adaptive-qp-search)).
@@ -65,9 +65,7 @@ sptenc is organized into subcommands. Run `sptenc <command> --help` for detailed
 | `concat` | `c` | Tooling | Concatenate video files from a directory into a single file without re-encoding |
 | `remux` | `r` | Tooling | Replace the video track of a file with a new one without re-encoding |
 | `vmaf` | `v` | Tooling | Compute VMAF between a reference and a distorted video |
-| `thresholds` | `t` | Tooling | Preview candidate thresholds and their scene distributions without encoding |
 | `cache` | — | Tooling | List the persistent QP statistics cache entries and delete them by index |
-| `batchsearch` | `bs` | Advanced | Search for the scene threshold that yields the smallest passing file by encoding multiple candidates |
 
 ## Quick Start
 
@@ -128,26 +126,16 @@ sptenc is organized into subcommands. Run `sptenc <command> --help` for detailed
 ./sptenc vmaf --vmaf-model vmaf_v1.0.16_1d5h_2160 original.mkv encoded.mkv
 ```
 
-### Search for the threshold that yields the smallest passing file
-```bash
-# Fast search on GPU: the output is the best candidate, encoded by the GPU encoder
-./sptenc batchsearch video.mkv output.mkv --encoder hevc_nvenc -C 3 --vmaf-hmean 93
-# Same search, but once the best threshold is found the file is re-encoded with the equivalent
-# CPU encoder, 2 segments at a time, for a smaller file (one run: no need to run the search first)
-./sptenc batchsearch video.mkv output.mkv --encoder hevc_nvenc -C 3 --vmaf-hmean 93 \
-    --final-encode --final-concurrent-segments 2
-```
-
 ### Manual pipeline (master → split → encode)
 ```bash
 ./sptenc master video.mkv master.mkv
-./sptenc split master.mkv ./segments/ --master --min-threshold 12
+./sptenc split master.mkv ./segments/ --master --threshold 0.5
 ./sptenc encode ./segments/ output.mkv --original-file video.mkv
 ```
 
-> Use the `thresholds` command to preview candidate thresholds and their scene distributions without encoding. Experiment with `--min-threshold`, on the scale of the scene detector (`--detector`): higher values detect fewer scenes, lower values detect more. With `scdet`, the default (0–100), `split` and `encode` default to 10, ffmpeg's own; `thresholds` and `batchsearch` search upward from 8. With `transnetv2` (0.3–1, a probability), they default to 0.5 and search from 0.3 to 0.9, provisional defaults (see [Scene detectors](MANUAL.md#scene-detectors)).
+> `split --list-scenes` prints the scenes a threshold gives, with the score of every cut, without writing any file. `--threshold` (`-T`) is a probability from 0.3 to 1: higher values keep fewer cuts, and 0.3, the default, keeps every cut TransNetV2 finds. The score of a cut, given as `--threshold`, keeps it and the stronger ones. To cut a source another way (another detector, a minimum length, cuts of your own), split it yourself and give `encode` the directory of its segments (see [Pre-segmented Input](MANUAL.md#pre-segmented-input-optional)).
 >
-> **Use everything you have.** A hardware encoder decodes with its own GPU: nothing to set. With a CPU encoder (the smallest files, out of the CPU alone), hand the decoding to whatever GPU is in the machine, integrated or Apple silicon included: `--nvdec`, `--vaapi-dec`, `--d3d12va-dec` or `--videotoolbox-dec`. More CPU left for the encoder and the VMAF computations, and the same file out: a GPU is only handed the codecs it decodes to the pixels of a software decode (H.264, HEVC, VP8, VP9, AV1 and VC-1), MPEG-1, MPEG-2, MPEG-4 Part 2 and MJPEG sources stay on the CPU. The same flags serve `master`, `split`, `thresholds` and `vmaf`. A source codec the decoder does not support falls back to software with a warning, a flag contradicting the encoder is refused. The lossless FFV1 intermediate has no hardware decoder, and VMAF itself runs on the CPU. The details (AV1 film grain, profiles a GPU does not decode) are in [Hardware decoding](MANUAL.md#hardware-decoding).
+> **Use everything you have.** A hardware encoder decodes with its own GPU: nothing to set. With a CPU encoder (the smallest files, out of the CPU alone), hand the decoding to whatever GPU is in the machine, integrated or Apple silicon included: `--nvdec`, `--vaapi-dec`, `--d3d12va-dec` or `--videotoolbox-dec`. More CPU left for the encoder and the VMAF computations, and the same file out: a GPU is only handed the codecs it decodes to the pixels of a software decode (H.264, HEVC, VP8, VP9, AV1 and VC-1), MPEG-1, MPEG-2, MPEG-4 Part 2 and MJPEG sources stay on the CPU. The same flags serve `master`, `split` and `vmaf`. A source codec the decoder does not support falls back to software with a warning, a flag contradicting the encoder is refused. The lossless FFV1 intermediate has no hardware decoder, and VMAF itself runs on the CPU. The details (AV1 film grain, profiles a GPU does not decode) are in [Hardware decoding](MANUAL.md#hardware-decoding).
 
 ## Installation
 

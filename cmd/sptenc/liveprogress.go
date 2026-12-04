@@ -16,6 +16,7 @@ import (
 	"github.com/hekmon/sptenc/ffmpeg"
 	"github.com/hekmon/sptenc/mkvtoolnix"
 	"github.com/hekmon/sptenc/pipeline"
+	"github.com/hekmon/sptenc/transnetv2"
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/hekmon/cunits/v3"
@@ -29,7 +30,6 @@ import (
  * Each level of the hierarchy uses a rune matching what it counts:
  *   - segments (default WithMultiplyRunes): '×' discrete pieces of a file
  *   - file:  '━' one continuous line, the pieces merged together
- *   - batch: '═' a stack of complete files
  */
 
 // fileProgressRunes is used for any step working on a whole file: the global progress of a search,
@@ -38,15 +38,6 @@ var fileProgressRunes = liveprogress.BarRunes{
 	LeftEnd:  '❮', // https://www.compart.com/unicode/U+276E
 	Fill:     '━', // https://www.compart.com/unicode/U+2501
 	Head:     '━', // https://www.compart.com/unicode/U+2501
-	Empty:    ' ', // https://www.compart.com/unicode/U+0020
-	RightEnd: '❯', // https://www.compart.com/unicode/U+276F
-}
-
-// batchProgressRunes is used for the progress across batch-search candidates (one full file per candidate).
-var batchProgressRunes = liveprogress.BarRunes{
-	LeftEnd:  '❮', // https://www.compart.com/unicode/U+276E
-	Fill:     '═', // https://www.compart.com/unicode/U+2550
-	Head:     '═', // https://www.compart.com/unicode/U+2550
 	Empty:    ' ', // https://www.compart.com/unicode/U+0020
 	RightEnd: '❯', // https://www.compart.com/unicode/U+276F
 }
@@ -255,70 +246,19 @@ func liveSegmentsMasters(ctx context.Context, segments, masters []string, durati
 	return
 }
 
-// liveDetectScenes detects the scenes of a file with the detector given, at the threshold given (on
-// that detector's scale), with a progress bar. It is the single entry point of scene detection:
-// every command detecting scenes goes through it, and it dispatches to the detector. scenesConfig
-// carries the decoding of the source (hardware decoder, RGB conversion), frameRate the frame rate
-// of its video stream (r_frame_rate), which a detector counting frames needs for the time of a
-// scene and its progress (transnetv2).
-func liveDetectScenes(ctx context.Context, detector pipeline.SceneDetector, path string, threshold float64, totalDuration time.Duration,
-	frameRate string, debug bool, scenesConfig ffmpeg.ScenesDetectionConfig) (scenes []ffmpeg.Scene, err error) {
-	switch detector {
-	case pipeline.SceneDetectorScdet:
-		return liveDetectScenesScdet(ctx, path, threshold, totalDuration, debug, scenesConfig)
-	case pipeline.SceneDetectorTransNetV2:
-		return liveDetectScenesTransNetV2(ctx, path, threshold, totalDuration, frameRate, debug, scenesConfig)
-	default:
-		return nil, fmt.Errorf("unsupported scene detector %q", detector)
-	}
-}
+// sceneScorer computes the probabilities of each window of frames the scene detection scores: nil
+// for TransNetV2's network with its embedded weights, the only scorer outside tests, which give
+// the commands, run for real, a scorer telling which frame each probability belongs to (see
+// pipeline.TransNetV2ScenesConfig.Scorer).
+var sceneScorer transnetv2.Scorer
 
-// liveDetectScenesScdet is liveDetectScenes with scdet (see ffmpeg.ScenesDetection), its progress
-// the time of the source decoded.
-func liveDetectScenesScdet(ctx context.Context, path string, threshold float64, totalDuration time.Duration,
-	debug bool, scenesConfig ffmpeg.ScenesDetectionConfig) (scenes []ffmpeg.Scene, err error) {
-	// live progress
-	var currentStats ffmpeg.ProgressStats
-	bar := liveprogress.AddBar(
-		liveprogress.WithTotal(uint64(totalDuration)),
-		liveprogress.WithRunes(fileProgressRunes),
-		// liveprogress.WithWidth(barsWidth),
-		liveprogress.WithSameAutoSizeInternalPadding(true, false),
-		liveprogress.WithPrependDecorator(func(bar *liveprogress.Bar) string {
-			return "  Detecting | "
-		}),
-		liveprogress.WithPrependTimeElapsed(liveprogress.BaseStyle()),
-		liveprogress.WithAppendPercent(liveprogress.BaseStyle()),
-		liveprogress.WithAppendTimeRemaining(liveprogress.BaseStyle()),
-		liveprogress.WithAppendDecorator(func(bar *liveprogress.Bar) string {
-			return fmt.Sprintf(" left | speed: %sx", formatSpeed(currentStats.Speed))
-		}),
-	)
-	defer liveprogress.RemoveBar(bar)
-	progress := func(stats ffmpeg.ProgressStats) {
-		currentStats = stats
-		bar.CurrentSet(uint64(stats.Time))
-	}
-	debugLog := func(s string) {
-		if debug {
-			fmt.Fprintf(liveprogress.Bypass(), "DEBUG: %s\n", s)
-		}
-	}
-	runtimeError := func(err error) {
-		fmt.Fprintf(liveprogress.Bypass(), "ERROR: %s\n", err)
-	}
-	// Execute scene detection
-	scenesConfig.Path = path
-	scenesConfig.Threshold = threshold
-	scenesConfig.Debug = debugLog
-	scenesConfig.RuntimeError = runtimeError
-	scenesConfig.FFMPEGStatsReport = progress
-	return ffmpeg.ScenesDetection(ctx, scenesConfig)
-}
-
-// liveDetectScenesTransNetV2 is liveDetectScenes with TransNetV2 (see
-// pipeline.DetectScenesTransNetV2). scenesConfig.RGBToYUV is not used: the frames are converted
-// to RGB as each declares, an RGB source not converted at all, where scdet needs the luma of YUV.
+// liveDetectScenes detects the scenes of a file at the threshold given, with a progress bar (see
+// pipeline.DetectScenesTransNetV2). It is the single entry point of scene detection: every command
+// detecting scenes goes through it. decoder is the hardware decoder of the source, frameRate the
+// frame rate of its video stream (r_frame_rate), which the time of a scene and the progress are
+// computed from. The frames are converted to RGB as each declares, an RGB source not converted at
+// all: the matrix an RGB source is converted to YUV with is the master's and the final VMAF's
+// business, not the detection's.
 //
 // # WHAT THE BAR SHOWS
 //
@@ -327,8 +267,8 @@ func liveDetectScenesScdet(ctx context.Context, path string, threshold float64, 
 // its frame rate: the exact count is only known once decoded). The frames fed are shown next to
 // them: the network works on windows of frames, and the probabilities trail the frames fed by up
 // to 75 frames (see transnetv2.Detect), so the two differ during the run and meet at its end.
-func liveDetectScenesTransNetV2(ctx context.Context, path string, threshold float64, totalDuration time.Duration,
-	frameRate string, debug bool, scenesConfig ffmpeg.ScenesDetectionConfig) (scenes []ffmpeg.Scene, err error) {
+func liveDetectScenes(ctx context.Context, path string, threshold float64, totalDuration time.Duration,
+	frameRate string, debug bool, decoder ffmpeg.HWDecoderConfig) (scenes []ffmpeg.Scene, err error) {
 	// the frames expected, the total of the bar
 	var expected uint64 = 1
 	if rate, rateErr := parseFrameRateLocal(frameRate); rateErr == nil && rate > 0 {
@@ -356,15 +296,8 @@ func liveDetectScenesTransNetV2(ctx context.Context, path string, threshold floa
 		Path:      path,
 		Threshold: threshold,
 		FrameRate: frameRate,
-		HWDecoder: ffmpeg.HWDecoderConfig{
-			NVDec:           scenesConfig.NVDec,
-			NVDevice:        scenesConfig.NVDevice,
-			VAAPIDec:        scenesConfig.VAAPIDec,
-			VAAPIDevice:     scenesConfig.VAAPIDevice,
-			D3D12Dec:        scenesConfig.D3D12Dec,
-			D3D12Device:     scenesConfig.D3D12Device,
-			VideoToolboxDec: scenesConfig.VideoToolboxDec,
-		},
+		HWDecoder: decoder,
+		Scorer:    sceneScorer,
 		Debug: func(s string) {
 			if debug {
 				fmt.Fprintf(liveprogress.Bypass(), "DEBUG: %s\n", s)
@@ -1026,8 +959,8 @@ func liveConcat(ctx context.Context, workingDir, outputFile string, segments []s
 
 // liveFinalVMAF computes the final VMAF on the fully encoded/concatenated output, in one pass: the
 // score the thresholds gated, the other score of a model fed with CAMBI, and the banding when the
-// CAMBI gate is on (see vmafSetup.finalMeasures). It is used by the encode and batch-search
-// pipelines as the last quality-check step. Both files are decoded by dec when their codec allows
+// CAMBI gate is on (see vmafSetup.finalMeasures). It is used by the encode pipeline as the last
+// quality-check step. Both files are decoded by dec when their codec allows
 // it (software decode otherwise). An RGB source is converted to YUV with sourceRGBToYUV, as its
 // master was (see ffmpeg.VMAFComputeConfig.ReferenceRGBToYUV).
 func liveFinalVMAF(ctx context.Context, source, distorted string, videoStream *ffmpeg.FFProbeBinaryStream, totalFrames int,

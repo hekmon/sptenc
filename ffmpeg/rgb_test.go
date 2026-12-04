@@ -189,35 +189,6 @@ func TestVMAFComputeRGBReference(t *testing.T) {
 	t.Logf("left to ffmpeg, the RGB reference makes the scores of the blurred master differ by up to %.4f", largest)
 }
 
-// TestScenesDetectionRGB checks that the scene changes of an RGB source score what they score on
-// its master: the luma scdet reads is the master's.
-func TestScenesDetectionRGB(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-	source := rgbSource(t, ctx, dir)
-	master := filepath.Join(dir, "master.mkv")
-	if err := FFV1VideoMaster(ctx, FFV1VideoMasterConfig{InputFilePath: source, RGBToYUV: YUVMatrixBT709, OutputFilePath: master}); err != nil {
-		t.Fatalf("master: %s", err)
-	}
-	detect := func(path string, matrix YUVMatrix) (scenes []Scene) {
-		scenes, err := ScenesDetection(ctx, ScenesDetectionConfig{Path: path, Threshold: 1, RGBToYUV: matrix})
-		if err != nil {
-			t.Fatalf("scenes of %s: %s", path, err)
-		}
-		for i := range scenes {
-			scenes[i].Start = 0 // only the frames and the scores are compared
-		}
-		return
-	}
-	onMaster := detect(master, "")
-	if !slices.ContainsFunc(onMaster, func(scene Scene) bool { return scene.Frame == 6 }) {
-		t.Fatalf("the scene change at frame 6 was not detected on the master: %+v", onMaster)
-	}
-	if onSource := detect(source, YUVMatrixBT709); !slices.Equal(onSource, onMaster) {
-		t.Errorf("the source scores %+v, its master %+v", onSource, onMaster)
-	}
-}
-
 // TestVMAFComputeSameMatrix checks that VMAF compares pictures as they are, whatever matrix each
 // input declares: the master of an RGB source against a copy declaring no matrix scores 100 on
 // every frame (77.3 harmonic mean when ffmpeg converted one into the matrix of the other), and so

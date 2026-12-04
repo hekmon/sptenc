@@ -18,7 +18,6 @@ import (
 	"github.com/hekmon/sptenc/ffmpeg"
 	"github.com/hekmon/sptenc/metadata"
 	"github.com/hekmon/sptenc/mkvtoolnix"
-	"github.com/hekmon/sptenc/pipeline"
 
 	"github.com/hekmon/liveprogress/v2"
 	"github.com/urfave/cli/v3"
@@ -47,8 +46,8 @@ func checkMKVPropEdit(ctx context.Context) error {
 
 // newSceneCuts returns how the segments of an encode were cut, for its tags (see
 // metadata.SceneCuts).
-func newSceneCuts(d pipeline.SceneDetector, threshold float64, minSegmentLength time.Duration) *metadata.SceneCuts {
-	return &metadata.SceneCuts{Detector: d, Threshold: threshold, MinSegmentLength: minSegmentLength}
+func newSceneCuts(threshold float64) *metadata.SceneCuts {
+	return &metadata.SceneCuts{Threshold: threshold}
 }
 
 // checkSourceVideo returns the video stream sptenc is going to work on, or the reason why it
@@ -246,7 +245,7 @@ func (vs vmafSetup) passes() []ffmpeg.VMAFMeasures {
 // setupVMAF decides how a run scores the encodes of its segments, now that its VMAF model is
 // known, and says so: whether the model feeds on CAMBI, probed for real (see
 // ffmpeg.VMAFCAMBIProbe), the score the VMAF thresholds gate, and for a command that gates (gate
-// set: encode, batchsearch) the CAMBI gate (see resolveCAMBIGate). It then checks that libvmaf runs
+// set: encode) the CAMBI gate (see resolveCAMBIGate). It then checks that libvmaf runs
 // every pass of the run on pictures of the source's size (see checkVMAFPictures), before any long
 // step.
 //
@@ -628,65 +627,4 @@ func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *f
 	if sourceStream.ColorPrimaries != "" && outStream.ColorPrimaries != sourceStream.ColorPrimaries {
 		fmt.Fprintf(bypass, "WARNING: output color_primaries (%s) does not match source (%s)\n", outStream.ColorPrimaries, sourceStream.ColorPrimaries)
 	}
-}
-
-// searchCandidates turns detected scenes into the threshold candidates of a search (batchsearch,
-// thresholds) along with the scenes each one produces: segmentations[i] are the scenes of thresholds[i].
-// The reasoning behind each step lives in core/scenes.go ("Threshold candidates"), in short:
-//
-//  1. scenes have been detected with --min-threshold (done by the caller)
-//  2. candidates are capped to --max-threshold
-//  3. raw candidates are the unique scene scores in that range
-//  4. the scenes of each raw candidate are computed from the full scenes list: threshold first,
-//     then --min-segment-length, exactly what encode does with its own threshold
-//  5. candidates ending up with the same scenes are dropped
-//  6. last, candidates are thinned out by scene drop (counted on real scenes, once merged) to fit
-//     --max-candidates, without going below --min-drop
-//
-// Returned thresholds are not the raw scene scores: they are made reusable with encode -T and the
-// same --detector (see pipeline.SceneDetector.ReusableThreshold).
-//
-// No candidates are returned if there is no scene within the range.
-func searchCandidates(out io.Writer, cmd *cli.Command, scenes []ffmpeg.Scene, frameRate string, totalDuration time.Duration) (
-	thresholds []float64, segmentations [][]ffmpeg.Scene, err error) {
-	detector, err := sceneDetector(cmd)
-	if err != nil {
-		return nil, nil, err
-	}
-	minThreshold, maxThreshold := searchSceneThresholds(cmd, detector)
-	// Steps 2 to 5
-	allCandidates, err := core.GetCandidates(pipeline.ToCoreScenes(scenes), maxThreshold,
-		frameRate, totalDuration, cmd.Duration(minSegmentLengthFlagName))
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to compute the candidate thresholds: %w", err)
-	}
-	if len(allCandidates) == 0 {
-		return
-	}
-	fmt.Fprintf(out, "\tFound %d distinct candidates up to threshold %s (min segment length of %s enforced on each)\n",
-		len(allCandidates), detector.FormatThreshold(maxThreshold),
-		cmd.Duration(minSegmentLengthFlagName),
-	)
-	// Step 6
-	candidates, effectiveMinDrop := core.GetOptimalMinDrop(allCandidates, cmd.Int(maxCandidatesFlagName))
-	if effectiveMinDrop < cmd.Int(minDropFlagName) {
-		fmt.Fprintf(out, "\tWARNING: Auto-tuned scene drop of %d is below the minimum of %d; recomputing candidates...\n",
-			effectiveMinDrop, cmd.Int(minDropFlagName),
-		)
-		candidates = core.FilterCandidatesByDrop(allCandidates, cmd.Int(minDropFlagName))
-		effectiveMinDrop = cmd.Int(minDropFlagName)
-	}
-	fmt.Fprintf(out, "\tScene drop auto-tuned to %d to stay within %s=%d, producing %d candidates\n",
-		effectiveMinDrop, maxCandidatesFlagName, cmd.Int(maxCandidatesFlagName), len(candidates),
-	)
-	// Split results for callers
-	thresholds = make([]float64, len(candidates))
-	segmentations = make([][]ffmpeg.Scene, len(candidates))
-	for i, candidate := range candidates {
-		// A candidate threshold is a scene score as printed by ffmpeg: it must be converted to be
-		// reusable with encode. Scenes are already computed, only the reported value changes.
-		thresholds[i] = detector.ReusableThreshold(candidate.Threshold, minThreshold)
-		segmentations[i] = pipeline.FromCoreScenes(candidate.Scenes)
-	}
-	return
 }

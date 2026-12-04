@@ -44,10 +44,13 @@ func brightnessScorer(window []byte) []float32 {
 // the cut is on the frame after it.
 func markersClip(t *testing.T, n int, markers map[int]byte) string {
 	t.Helper()
-	if _, err := exec.LookPath(ffmpeg.FFMPEGBinary); err != nil {
-		t.Skipf("%s not found: %s", ffmpeg.FFMPEGBinary, err)
-	}
-	const width, height = 64, 36
+	path := filepath.Join(t.TempDir(), "markers.mkv")
+	encodeMarkers(t, path, 64, 36, n, markers, "-c:v", "ffv1", "-pix_fmt", "yuv420p")
+	return path
+}
+
+// markersFrames returns the frames of markersClip at the size given, in grey, one byte a pixel.
+func markersFrames(width, height, n int, markers map[int]byte) []byte {
 	var raw bytes.Buffer
 	scene := 0
 	for i := range n {
@@ -65,15 +68,24 @@ func markersClip(t *testing.T, n int, markers map[int]byte) string {
 			scene++
 		}
 	}
-	path := filepath.Join(t.TempDir(), "markers.mkv")
-	cmd := exec.CommandContext(t.Context(), ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y",
-		"-f", "rawvideo", "-pix_fmt", "gray", "-s", fmt.Sprintf("%dx%d", width, height), "-r", "24", "-i", "pipe:0",
-		"-c:v", "ffv1", "-pix_fmt", "yuv420p", path)
-	cmd.Stdin = &raw
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to make the clip: %s\n%s", err, output)
+	return raw.Bytes()
+}
+
+// encodeMarkers writes the frames of markersFrames to path at 24 fps, with the output arguments
+// given (codec, pixel format, colour description), skipping the test without ffmpeg and failing
+// it when ffmpeg fails.
+func encodeMarkers(t *testing.T, path string, width, height, n int, markers map[int]byte, outputArgs ...string) {
+	t.Helper()
+	if _, err := exec.LookPath(ffmpeg.FFMPEGBinary); err != nil {
+		t.Skipf("%s not found: %s", ffmpeg.FFMPEGBinary, err)
 	}
-	return path
+	args := []string{"-loglevel", "error", "-nostdin", "-y",
+		"-f", "rawvideo", "-pix_fmt", "gray", "-s", fmt.Sprintf("%dx%d", width, height), "-r", "24", "-i", "pipe:0"}
+	cmd := exec.CommandContext(t.Context(), ffmpeg.FFMPEGBinary, append(append(args, outputArgs...), path)...)
+	cmd.Stdin = bytes.NewReader(markersFrames(width, height, n, markers))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("failed to make %s: %s\n%s", path, err, output)
+	}
 }
 
 func scenesFramesOf(scenes []ffmpeg.Scene) []int {
@@ -140,10 +152,10 @@ func TestDetectScenesTransNetV2(t *testing.T) {
 	if frames := scenesFramesOf(detect(all[1].Score + 0.0001)); !slices.Equal(frames, []int{24, 101}) {
 		t.Errorf("just above the score of frame 62, expected the cuts [24 101], got %v", frames)
 	}
-	// detecting again with the threshold reported for a scene, as printed, gives the same scenes
+	// detecting again with the threshold reported for a scene, its score as printed, gives the same
+	// scenes
 	for _, scene := range all {
-		reusable := SceneDetectorTransNetV2.ReusableThreshold(scene.Score, transnetv2.ProbabilityFloor)
-		printed, err := strconv.ParseFloat(SceneDetectorTransNetV2.FormatThreshold(reusable), 64)
+		printed, err := strconv.ParseFloat(FormatSceneThreshold(scene.Score), 64)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -160,7 +172,7 @@ func TestDetectScenesTransNetV2(t *testing.T) {
 }
 
 // TestDetectScenesTransNetV2Failures: a feed failure and a refused mid-stream change fail the
-// detection with their cause, as it does with scdet, and the inputs are checked.
+// detection with their cause, and the inputs are checked.
 func TestDetectScenesTransNetV2Failures(t *testing.T) {
 	t.Run("feed failure", func(t *testing.T) {
 		if _, err := exec.LookPath(ffmpeg.FFMPEGBinary); err != nil {
@@ -336,10 +348,10 @@ func TestDetectScenesTransNetV2Cancel(t *testing.T) {
 	}
 }
 
-// TestTransNetV2ReusableThreshold_RoundingBoundaries: the property the reusable threshold exists
-// for, on scores sitting on rounding boundaries. Each cut is one frame of the probability given
-// between frames at 0; for every scene, its reusable threshold, printed and read back as the user
-// pastes it, keeps it and gives exactly the scenes scoring as much or more.
+// TestTransNetV2ReusableThreshold_RoundingBoundaries: a score is its own reusable threshold, on
+// scores sitting on rounding boundaries. Each cut is one frame of the probability given between
+// frames at 0; for every scene, its score, printed as the reuse line of a scene list prints it and
+// read back as the user pastes it, keeps it and gives exactly the scenes scoring as much or more.
 func TestTransNetV2ReusableThreshold_RoundingBoundaries(t *testing.T) {
 	var values []float32
 	for _, v := range []float32{0.70005, 0.7, 0.69995, 0.30005, 0.3, 0.50015, 0.50025, 0.99995, 1} {
@@ -362,11 +374,7 @@ func TestTransNetV2ReusableThreshold_RoundingBoundaries(t *testing.T) {
 		t.Fatalf("expected most of the %d values to make a cut, got %d: %+v", len(values), len(all), all)
 	}
 	for _, scene := range all {
-		reusable := SceneDetectorTransNetV2.ReusableThreshold(scene.Score, transnetv2.ProbabilityFloor)
-		if reusable != scene.Score {
-			t.Errorf("frame %d: expected the score %v itself as reusable threshold, got %v", scene.Frame, scene.Score, reusable)
-		}
-		printed, err := strconv.ParseFloat(SceneDetectorTransNetV2.FormatThreshold(reusable), 64)
+		printed, err := strconv.ParseFloat(FormatSceneThreshold(scene.Score), 64)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -390,40 +398,187 @@ func TestTransNetV2ReusableThreshold_RoundingBoundaries(t *testing.T) {
 	}
 }
 
-// TestScdetReusableThreshold_RealDetection: the same property for scdet, for real (its threshold
-// is compared by ffmpeg with an unrounded score): for every scene detected at a low threshold,
-// detecting again at its reusable threshold, as printed, gives the scenes printed with a score as
-// high or higher.
-func TestScdetReusableThreshold_RealDetection(t *testing.T) {
-	path := markersClip(t, 180, map[int]byte{23: 255, 61: 150, 100: 200, 151: 120, 160: 90})
-	const minThreshold = 1
-	all, err := ffmpeg.ScenesDetection(t.Context(), ffmpeg.ScenesDetectionConfig{Path: path, Threshold: minThreshold})
-	if err != nil {
-		t.Fatal(err)
+// runFFmpeg runs ffmpeg on the arguments given, failing the test when it fails.
+func runFFmpeg(t *testing.T, args ...string) {
+	t.Helper()
+	if output, err := exec.CommandContext(t.Context(), ffmpeg.FFMPEGBinary,
+		append([]string{"-loglevel", "error", "-nostdin", "-y"}, args...)...).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg %v: %s\n%s", args, err, output)
 	}
-	if frames := scenesFramesOf(all); !slices.Equal(frames, []int{23, 61, 100, 151, 160}) {
-		// scdet's score is the smaller of the frame's difference to the previous one and the change
-		// of that difference: the frame after a marker scores low, the marker itself high
-		t.Fatalf("expected a scene change on each marker, got %+v", all)
+}
+
+// detectBrightness detects the scenes of path at the floor, the network replaced by
+// brightnessScorer, and returns the frames of the cuts.
+func detectBrightness(t *testing.T, path string) ([]int, error) {
+	t.Helper()
+	scenes, err := DetectScenesTransNetV2(t.Context(), TransNetV2ScenesConfig{Path: path, Threshold: transnetv2.ProbabilityFloor,
+		FrameRate: "24", Scorer: brightnessScorer, RuntimeError: func(err error) { t.Errorf("unexpected runtime error: %s", err) }})
+	return scenesFramesOf(scenes), err
+}
+
+// TestDetectScenesTransNetV2FirstVideoAlone: the detection reads the first video stream, the one
+// the master is made of, when a second video stream is flagged as the default one, which ffmpeg
+// picks by itself when told nothing (see ffmpeg.FeedFrames, WHY THE FIRST VIDEO STREAM ALONE). The
+// second video has its cut elsewhere: detected alone, it gives its own.
+func TestDetectScenesTransNetV2FirstVideoAlone(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first.mkv")
+	encodeMarkers(t, first, 64, 36, 90, map[int]byte{23: 255, 61: 200}, "-c:v", "ffv1", "-pix_fmt", "yuv420p")
+	second := filepath.Join(dir, "second.mkv")
+	encodeMarkers(t, second, 128, 72, 90, map[int]byte{40: 255}, "-c:v", "ffv1", "-pix_fmt", "yuv420p")
+	twoVideos := filepath.Join(dir, "twovideos.mkv")
+	runFFmpeg(t, "-i", first, "-i", second, "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3.75",
+		"-map", "0:v:0", "-map", "1:v:0", "-map", "2:a:0", "-c:v", "copy", "-c:a", "ac3",
+		"-disposition:v:0", "0", "-disposition:v:1", "default", twoVideos)
+	if frames, err := detectBrightness(t, twoVideos); err != nil || !slices.Equal(frames, []int{24, 62}) {
+		t.Errorf("expected the cuts of the first video, [24 62], got %v (%v)", frames, err)
 	}
-	for _, scene := range all {
-		reusable := SceneDetectorScdet.ReusableThreshold(scene.Score, minThreshold)
-		printed, err := strconv.ParseFloat(SceneDetectorScdet.FormatThreshold(reusable), 64)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := ffmpeg.ScenesDetection(t.Context(), ffmpeg.ScenesDetectionConfig{Path: path, Threshold: printed})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var want []int
-		for _, other := range all {
-			if other.Score >= scene.Score {
-				want = append(want, other.Frame)
+	if frames, err := detectBrightness(t, second); err != nil || !slices.Equal(frames, []int{41}) {
+		t.Fatalf("the second video was expected to cut at [41] alone, got %v (%v)", frames, err)
+	}
+}
+
+// TestDetectScenesTransNetV2UndecodableAudio: a source whose audio can not be decoded (every byte
+// of its AC-3 packets damaged, which ffmpeg fails to decode on its own) has its scenes detected as
+// the same video without audio: the audio is not decoded (see ffmpeg.FeedFrames, WHY THE FIRST
+// VIDEO STREAM ALONE).
+func TestDetectScenesTransNetV2UndecodableAudio(t *testing.T) {
+	dir := t.TempDir()
+	video := filepath.Join(dir, "video.mkv")
+	encodeMarkers(t, video, 64, 36, 90, map[int]byte{23: 255, 61: 200}, "-c:v", "ffv1", "-pix_fmt", "yuv420p")
+	withAudio := filepath.Join(dir, "withaudio.mkv")
+	runFFmpeg(t, "-i", video, "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3.75",
+		"-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "ac3", withAudio)
+	damaged := filepath.Join(dir, "damaged.mkv")
+	runFFmpeg(t, "-i", withAudio, "-map", "0", "-c", "copy", "-bsf:a", "noise=amount=1", damaged)
+	// the audio of the clip can not be decoded indeed
+	if output, err := exec.CommandContext(t.Context(), ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin",
+		"-i", damaged, "-map", "0:a:0", "-f", "null", "-").CombinedOutput(); err == nil {
+		t.Fatalf("the damaged audio was expected to fail its decoding, ffmpeg succeeded:\n%s", output)
+	}
+	if frames, err := detectBrightness(t, damaged); err != nil || !slices.Equal(frames, []int{24, 62}) {
+		t.Errorf("expected the cuts [24 62], got %v (%v)", frames, err)
+	}
+}
+
+// TestDetectScenesTransNetV2ColourDescriptionAppearing: an MPEG-2 stream whose second part (from
+// frame 14) declares BT.709 where the first declares nothing, as on DVDs, has its cuts numbered
+// from the first frame: 7 and 14 in the first part, 26 in the second.
+func TestDetectScenesTransNetV2ColourDescriptionAppearing(t *testing.T) {
+	dir := t.TempDir()
+	mpeg2 := []string{"-c:v", "mpeg2video", "-q:v", "2", "-g", "12", "-bf", "0", "-pix_fmt", "yuv420p"}
+	first := filepath.Join(dir, "first.ts")
+	encodeMarkers(t, first, 64, 48, 14, map[int]byte{6: 255, 13: 255}, mpeg2...)
+	second := filepath.Join(dir, "second.ts")
+	encodeMarkers(t, second, 64, 48, 24, map[int]byte{11: 255}, append(mpeg2,
+		"-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv")...)
+	source := filepath.Join(dir, "colourchange.ts")
+	runFFmpeg(t, "-i", "concat:"+first+"|"+second, "-map", "0:v:0", "-c", "copy", source)
+	if frames, err := detectBrightness(t, source); err != nil || !slices.Equal(frames, []int{7, 14, 26}) {
+		t.Errorf("expected the cuts [7 14 26], got %v (%v)", frames, err)
+	}
+}
+
+// TestDetectScenesTransNetV2RangeMatrixChange: with libx264, H.264 sources in two parts (frames 0
+// to 13 with a cut at 14, then 10 frames), their colour description written into the bitstream
+// alone: a range or a matrix changing mid-stream fails the detection, which the final VMAF would
+// refuse after every segment is encoded (see ffmpeg.FeedFrames), and a switch between BT.601's two
+// labels, the same coefficients, does not. Skipped without libx264.
+func TestDetectScenesTransNetV2RangeMatrixChange(t *testing.T) {
+	dir := t.TempDir()
+	twoParts := func(name, firstBSF, secondBSF string) string {
+		t.Helper()
+		var parts []string
+		for i, part := range []struct {
+			n       int
+			markers map[int]byte
+			bsf     string
+		}{{14, map[int]byte{13: 255}, firstBSF}, {10, nil, secondBSF}} {
+			raw := filepath.Join(dir, name+"_"+strconv.Itoa(i)+"_raw.mkv")
+			encodeMarkers(t, raw, 64, 48, part.n, part.markers, "-c:v", "ffv1", "-pix_fmt", "yuv420p")
+			parts = append(parts, filepath.Join(dir, name+"_"+strconv.Itoa(i)+".ts"))
+			args := []string{"-loglevel", "error", "-nostdin", "-y", "-i", raw, "-c:v", "libx264", "-qp", "10", "-g", "12", "-bf", "0"}
+			if part.bsf != "" {
+				args = append(args, "-bsf:v", part.bsf)
+			}
+			if output, err := exec.CommandContext(t.Context(), ffmpeg.FFMPEGBinary, append(args, parts[i])...).CombinedOutput(); err != nil {
+				t.Skipf("can not make the H.264 clips (libx264 needed): %s\n%s", err, output)
 			}
 		}
-		if frames := scenesFramesOf(got); !slices.Equal(frames, want) {
-			t.Errorf("frame %d, score %v, threshold %v: expected %v, got %v", scene.Frame, scene.Score, printed, want, frames)
+		path := filepath.Join(dir, name+".ts")
+		runFFmpeg(t, "-i", "concat:"+strings.Join(parts, "|"), "-map", "0:v:0", "-c", "copy", path)
+		return path
+	}
+	const (
+		h264BT601   = "h264_metadata=colour_primaries=6:transfer_characteristics=6:matrix_coefficients=6"
+		h264BT470BG = "h264_metadata=colour_primaries=5:transfer_characteristics=6:matrix_coefficients=5"
+		h264BT709   = "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1"
+	)
+	for _, tc := range []struct{ name, firstBSF, secondBSF, want string }{
+		{"range change", "", "h264_metadata=video_full_range_flag=1", "changes its range (tv to pc) mid-stream"},
+		{"matrix change", h264BT601, h264BT709, "changes its matrix (smpte170m to bt709) mid-stream"},
+		{"BT.601's two labels", h264BT601, h264BT470BG, ""},
+		{"BT.601's two labels, the other way", h264BT470BG, h264BT601, ""},
+	} {
+		source := twoParts(strings.NewReplacer(" ", "_", "'", "", ",", "").Replace(tc.name), tc.firstBSF, tc.secondBSF)
+		frames, err := detectBrightness(t, source)
+		switch {
+		case tc.want == "" && (err != nil || !slices.Equal(frames, []int{14})):
+			t.Errorf("%s: expected the cut at 14 alone, got %v (%v)", tc.name, frames, err)
+		case tc.want != "" && err == nil:
+			t.Errorf("%s: expected an error, got the cuts %v", tc.name, frames)
+		case tc.want != "" && !strings.Contains(err.Error(), tc.want):
+			t.Errorf("%s: expected %q in the error, got %s", tc.name, tc.want, err)
 		}
+	}
+}
+
+// TestDetectScenesTransNetV2RGB: the frames of an RGB source reach the network as the source holds
+// them, converted to nothing (the conversion to RGB is the one each frame declares, see
+// ffmpeg.FeedFrames, WHY NO RELABELLING): the frames of a lossless RGB clip at the network's size,
+// received by a scorer recording its windows, are the clip's own bytes, every one of them, in
+// order. Converted to YUV and back on the way, they would not be (the clip is made of random
+// pixels).
+func TestDetectScenesTransNetV2RGB(t *testing.T) {
+	if _, err := exec.LookPath(ffmpeg.FFMPEGBinary); err != nil {
+		t.Skipf("%s not found: %s", ffmpeg.FFMPEGBinary, err)
+	}
+	const n = 120
+	source := make([]byte, n*transnetv2.FrameSize)
+	state := uint32(1)
+	for i := range source {
+		state = state*1664525 + 1013904223
+		source[i] = byte(state >> 24)
+	}
+	path := filepath.Join(t.TempDir(), "rgb.mkv")
+	cmd := exec.CommandContext(t.Context(), ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y",
+		"-f", "rawvideo", "-pix_fmt", "rgb24", "-s", fmt.Sprintf("%dx%d", transnetv2.FrameWidth, transnetv2.FrameHeight),
+		"-r", "24", "-i", "pipe:0", "-c:v", "ffv1", "-pix_fmt", "gbrp",
+		"-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "rgb", path)
+	cmd.Stdin = bytes.NewReader(source)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("failed to make the clip: %s\n%s", err, output)
+	}
+	fed := make([]byte, 0, len(source))
+	recorder := func(window []byte) []float32 {
+		// the frames a window keeps the probabilities of: positions 25 to 74 (transnetv2.Detect)
+		fed = append(fed, window[25*transnetv2.FrameSize:75*transnetv2.FrameSize]...)
+		return make([]float32, transnetv2.Window)
+	}
+	if _, err := DetectScenesTransNetV2(t.Context(), TransNetV2ScenesConfig{Path: path, Threshold: transnetv2.ProbabilityFloor,
+		FrameRate: "24", Scorer: recorder}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fed) < len(source) {
+		t.Fatalf("%d bytes of frames received, %d expected", len(fed), len(source))
+	}
+	if fed = fed[:len(source)]; !bytes.Equal(fed, source) {
+		differ := 0
+		for i := range source {
+			if fed[i] != source[i] {
+				differ++
+			}
+		}
+		t.Errorf("the frames received are not the source's: %d bytes of %d differ", differ, len(source))
 	}
 }

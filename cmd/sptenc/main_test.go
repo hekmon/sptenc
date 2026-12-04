@@ -26,8 +26,16 @@ const sptencBeforeEnv = "SPTENC_TEST_RUN_BEFORE"
 // beforeOnlyPassed is what the action printed under sptencBeforeEnv prints.
 const beforeOnlyPassed = "start-up passed, action not run"
 
+// sptencBrightnessScorerEnv makes the scene detection of sptenc, run under sptencMainEnv, score
+// each frame by its brightness (brightnessScorer) instead of running the network: the cuts of a
+// clip made of flat bright frames among dark ones then fall where the test put them.
+const sptencBrightnessScorerEnv = "SPTENC_TEST_BRIGHTNESS_SCORER"
+
 func TestMain(m *testing.M) {
 	if os.Getenv(sptencMainEnv) != "" {
+		if os.Getenv(sptencBrightnessScorerEnv) != "" {
+			sceneScorer = brightnessScorer
+		}
 		main()
 		os.Exit(0)
 	}

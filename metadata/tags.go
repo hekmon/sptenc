@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"runtime/debug"
 	"strconv"
-	"time"
 
 	"github.com/hekmon/sptenc/core"
 	"github.com/hekmon/sptenc/ffmpeg"
@@ -19,9 +18,8 @@ const (
 	sptencEncoderPresetTagKey = "sptenc_encoder_preset"
 	sptencSegmentsCountTagKey = "sptenc_segments_count"
 	// Scene cuts
-	sptencSceneDetectorTagKey         = "sptenc_scene_detector"
-	sptencSceneThresholdTagKey        = "sptenc_scene_threshold"
-	sptencSceneMinSegmentLengthTagKey = "sptenc_scene_min_segment_length"
+	sptencSceneDetectorTagKey  = "sptenc_scene_detector"
+	sptencSceneThresholdTagKey = "sptenc_scene_threshold"
 	// the weights of TransNetV2 (see SceneCuts)
 	sptencSceneDetectorModelSHA256TagKey = "sptenc_scene_detector_model_sha256"
 	// Encoding QP stats
@@ -68,18 +66,17 @@ const (
 )
 
 // SceneCuts tells how the segments of an encode were cut, when sptenc detected its scenes (encode
-// on a file, batchsearch): the detector, the threshold that reproduces the cuts with encode -T and
-// that detector (for batchsearch, the reusable threshold of the winner), and the minimum segment
-// length applied after it. Together they are enough to cut the source again the same way.
+// on a file): the threshold the scenes were detected with, which reproduces the cuts with encode
+// -T, every cut at or above it being a segment boundary.
 //
-// TransNetV2 scores with its weights: other weights can score the same frames otherwise, and the
-// threshold would not reproduce the cuts. So the SHA-256 of the weights embedded in this sptenc
-// (transnetv2.WeightsSHA256) is recorded too when it detected the scenes. The version of sptenc,
-// recorded in every output, tells the rest.
+// The detector is recorded with it (sptenc_scene_detector, TransNetV2), the outputs of earlier
+// versions of sptenc naming ffmpeg's scdet there, on another scale. TransNetV2 scores with its
+// weights: other weights can score the same frames otherwise, and the threshold would not
+// reproduce the cuts. So the SHA-256 of the weights embedded in this sptenc
+// (transnetv2.WeightsSHA256) is recorded too. The version of sptenc, recorded in every output,
+// tells the rest.
 type SceneCuts struct {
-	Detector         pipeline.SceneDetector
-	Threshold        float64
-	MinSegmentLength time.Duration
+	Threshold float64
 }
 
 // GenerateTags builds the ffmpeg metadata flags documenting an encode. They are all set on the
@@ -94,8 +91,8 @@ type SceneCuts struct {
 // plus the scene tags, and exactly those of v0.1.0 on a pre-split directory (see MANUAL.md,
 // Metadata tags).
 //
-// TransNetV2 adds the SHA-256 of its weights to the scene tags (see SceneCuts). scdet does not: its
-// scene tags are the detector, the threshold and the minimum segment length.
+// The scene tags are the detector, the threshold and the SHA-256 of TransNetV2's weights (see
+// SceneCuts).
 func GenerateTags(vc core.VMAFChecker, cambi core.CAMBIChecker, encoder ffmpeg.Encoder, statsQP core.QPSearchResults,
 	vmaf ffmpeg.VMAFSummary, model ffmpeg.VMAFModel, segmentsCount int, cuts *SceneCuts) (flags ffmpeg.FFMEGTags) {
 	flags = make(ffmpeg.FFMEGTags, 0, 82)
@@ -110,16 +107,10 @@ func GenerateTags(vc core.VMAFChecker, cambi core.CAMBIChecker, encoder ffmpeg.E
 	flags = append(flags, "-metadata:s:v:0", fmt.Sprintf("%s=%d", sptencSegmentsCountTagKey, segmentsCount))
 	if cuts != nil {
 		flags = append(flags,
-			"-metadata:s:v:0", fmt.Sprintf("%s=%s", sptencSceneDetectorTagKey, cuts.Detector),
-			"-metadata:s:v:0", fmt.Sprintf("%s=%s", sptencSceneThresholdTagKey, cuts.Detector.FormatThreshold(cuts.Threshold)),
-			// as --min-segment-length takes it: 5s
-			"-metadata:s:v:0", fmt.Sprintf("%s=%s", sptencSceneMinSegmentLengthTagKey, cuts.MinSegmentLength),
+			"-metadata:s:v:0", fmt.Sprintf("%s=%s", sptencSceneDetectorTagKey, pipeline.SceneDetectorName),
+			"-metadata:s:v:0", fmt.Sprintf("%s=%s", sptencSceneThresholdTagKey, pipeline.FormatSceneThreshold(cuts.Threshold)),
+			"-metadata:s:v:0", fmt.Sprintf("%s=%s", sptencSceneDetectorModelSHA256TagKey, transnetv2.WeightsSHA256),
 		)
-		if cuts.Detector == pipeline.SceneDetectorTransNetV2 {
-			flags = append(flags,
-				"-metadata:s:v:0", fmt.Sprintf("%s=%s", sptencSceneDetectorModelSHA256TagKey, transnetv2.WeightsSHA256),
-			)
-		}
 	}
 	flags = append(flags, "-metadata:s:v:0", fmt.Sprintf("%s=%s", sptencEncoderTagKey, encoder))
 	// Preset: must list every encoder the pipeline runs with a preset (see pipeline.EncoderAdapter),

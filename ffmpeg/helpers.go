@@ -169,19 +169,6 @@ func (dec HWDecoderConfig) ToFFV1MasterConfig() FFV1VideoMasterConfig {
 	}
 }
 
-// ToScenesDetectionConfig copies decoder settings into a ScenesDetectionConfig.
-func (dec HWDecoderConfig) ToScenesDetectionConfig() ScenesDetectionConfig {
-	return ScenesDetectionConfig{
-		NVDec:           dec.NVDec,
-		NVDevice:        dec.NVDevice,
-		VAAPIDec:        dec.VAAPIDec,
-		VAAPIDevice:     dec.VAAPIDevice,
-		D3D12Dec:        dec.D3D12Dec,
-		D3D12Device:     dec.D3D12Device,
-		VideoToolboxDec: dec.VideoToolboxDec,
-	}
-}
-
 func getPrintableCMDLine(program string, args []string) string {
 	return shellescape.Quote(program) + " " + shellescape.QuoteCommand(args)
 }

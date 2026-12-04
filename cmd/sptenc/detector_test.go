@@ -13,16 +13,13 @@ import (
 
 	"github.com/hekmon/sptenc/ffmpeg"
 	"github.com/hekmon/sptenc/mkvtoolnix"
-	"github.com/hekmon/sptenc/pipeline"
 
 	"github.com/urfave/cli/v3"
 )
 
-// TestNewSceneCuts: the cuts of an encode, for its tags, are the detector, the threshold and the
-// minimum segment length.
+// TestNewSceneCuts: the cuts of an encode, for its tags, are the threshold of its detection.
 func TestNewSceneCuts(t *testing.T) {
-	cuts := newSceneCuts(pipeline.SceneDetectorTransNetV2, 0.5, 5e9)
-	if cuts.Detector != pipeline.SceneDetectorTransNetV2 || cuts.Threshold != 0.5 || cuts.MinSegmentLength != 5e9 {
+	if cuts := newSceneCuts(0.5); cuts.Threshold != 0.5 {
 		t.Errorf("unexpected cuts %+v", cuts)
 	}
 }
@@ -61,12 +58,12 @@ func pathWithFFmpegOnly(t *testing.T) string {
 	return dir
 }
 
-// TestDetectionNeedsNoExecutable runs split --list-scenes --detector transnetv2 for real, the
-// network included, with nothing in the PATH but ffmpeg and ffprobe: the detection looks up no
-// executable of its own, and neither do the start-up checks of split and thresholds (their Before,
-// their Action replaced), where TransNetV2 used to need its helper. Then the start-up of encode,
-// given a file, and of batchsearch, the two other commands detecting scenes, each run for real in a
-// process of its own (sptencBeforeEnv), mkvpropedit added to the PATH as both need it.
+// TestDetectionNeedsNoExecutable runs split --list-scenes for real, the network included, with
+// nothing in the PATH but ffmpeg and ffprobe: the detection looks up no executable of its own, and
+// neither does the start-up check of split (its Before, its Action replaced), where TransNetV2 used
+// to need its helper. Then the start-up of encode, given a file, the other command detecting
+// scenes, run for real in a process of its own (sptencBeforeEnv), mkvpropedit added to the PATH as
+// it needs it.
 func TestDetectionNeedsNoExecutable(t *testing.T) {
 	if ffmpeg.FFMPEGBinary != "ffmpeg" || ffmpeg.FFProbeBinary != "ffprobe" || mkvtoolnix.MKVPropEdit != "mkvpropedit" {
 		t.Skip("ffmpeg, ffprobe and mkvpropedit are not looked up in the PATH on this platform")
@@ -76,8 +73,8 @@ func TestDetectionNeedsNoExecutable(t *testing.T) {
 		"-f", "lavfi", "-i", "testsrc=size=96x54:rate=24:duration=2", "-pix_fmt", "yuv420p", "-c:v", "ffv1", clip).CombinedOutput(); err != nil {
 		t.Skipf("can not make the clip: %s\n%s", err, output)
 	}
-	// What the start-up of encode and batchsearch needs besides the executables, checked while the
-	// PATH is whole: without it, their part of the test is skipped
+	// What the start-up of encode needs besides the executables, checked while the PATH is whole:
+	// without it, its part of the test is skipped
 	const encoder = ffmpeg.HEVCEncoderLibx265
 	startUpMissing := ""
 	mkvpropedit, err := exec.LookPath(mkvtoolnix.MKVPropEdit)
@@ -90,10 +87,10 @@ func TestDetectionNeedsNoExecutable(t *testing.T) {
 		startUpMissing = fmt.Sprintf("libvmaf can not score with %s: %s", ffmpeg.VMAFModelFHD, err)
 	}
 	dir := pathWithFFmpegOnly(t)
-	split := exec.CommandContext(t.Context(), os.Args[0], "split", "--detector", "transnetv2", "--list-scenes", clip)
+	split := exec.CommandContext(t.Context(), os.Args[0], "split", "--list-scenes", clip)
 	split.Env = append(os.Environ(), sptencMainEnv+"=1") // PATH as set above
-	if output, err := split.CombinedOutput(); err != nil || !strings.Contains(string(output), "Detecting scenes with threshold at 0.5") {
-		t.Errorf("split --list-scenes --detector transnetv2: %v\n%s", err, output)
+	if output, err := split.CombinedOutput(); err != nil || !strings.Contains(string(output), "Detecting scenes with threshold at 0.3") {
+		t.Errorf("split --list-scenes: %v\n%s", err, output)
 	}
 	commands := []struct {
 		name   string
@@ -102,12 +99,8 @@ func TestDetectionNeedsNoExecutable(t *testing.T) {
 		args   []string
 	}{
 		{"split", func() []cli.Flag {
-			return []cli.Flag{detectorFlag(""), singleThresholdFlag("Scene detection threshold", ""),
-				&cli.BoolFlag{Name: listScenesFlagName}}
+			return []cli.Flag{thresholdFlag("Scene detection threshold", ""), &cli.BoolFlag{Name: listScenesFlagName}}
 		}, splitCommand.Before, []string{"--" + listScenesFlagName, clip}},
-		{"thresholds", func() []cli.Flag {
-			return append([]cli.Flag{detectorFlag(thresholdCategoryName)}, thresholdSearchFlags()...)
-		}, thresholdsCommand.Before, []string{clip}},
 	}
 	for _, command := range commands {
 		acted := false
@@ -123,26 +116,26 @@ func TestDetectionNeedsNoExecutable(t *testing.T) {
 				return nil
 			},
 		}
-		err := cmd.Run(t.Context(), append([]string{command.name, "--" + detectorFlagName, "transnetv2"}, command.args...))
+		err := cmd.Run(t.Context(), append([]string{command.name}, command.args...))
 		if err != nil || !acted {
-			t.Errorf("%s --detector transnetv2: the action ran %t, error %v", command.name, acted, err)
+			t.Errorf("%s: the action ran %t, error %v", command.name, acted, err)
 		}
 	}
 	if startUpMissing != "" {
-		t.Skipf("encode and batchsearch not checked: %s", startUpMissing)
+		t.Skipf("encode not checked: %s", startUpMissing)
 	}
 	if err = os.Symlink(mkvpropedit, filepath.Join(dir, filepath.Base(mkvpropedit))); err != nil {
-		t.Skipf("encode and batchsearch not checked: can not link %s: %s", mkvpropedit, err)
+		t.Skipf("encode not checked: can not link %s: %s", mkvpropedit, err)
 	}
 	work := t.TempDir()
-	for _, command := range []string{"encode", "batchsearch"} {
-		args := []string{command, "--" + detectorFlagName, "transnetv2", "--" + encoderFlagName, string(encoder),
+	for _, command := range []string{"encode"} {
+		args := []string{command, "--" + encoderFlagName, string(encoder),
 			"--" + statsCacheDirFlagName, filepath.Join(work, "cache"), "--" + tmpDirFlagName, work,
 			clip, filepath.Join(work, command+".mkv")}
 		run := exec.CommandContext(t.Context(), os.Args[0], args...)
 		run.Env = append(os.Environ(), sptencBeforeEnv+"="+command) // PATH as set above
 		if output, err := run.CombinedOutput(); err != nil || !strings.Contains(string(output), beforeOnlyPassed) {
-			t.Errorf("%s --detector transnetv2, its start-up: %v\n%s", command, err, output)
+			t.Errorf("%s, its start-up: %v\n%s", command, err, output)
 		}
 	}
 }

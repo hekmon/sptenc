@@ -204,8 +204,8 @@ func createMaster(ctx context.Context, inputFilePath, outputFile string, debug b
 //
 // # WHO WRITES THE MASTER CUT
 //
-// encode and split given a source: both detect the scenes on the source first. batchsearch cuts
-// its master once per candidate, and the master command writes it for the user to act on.
+// encode and split given a source: both detect the scenes on the source first. The master command
+// writes it whole, for the user to act on.
 //
 // # EDGE CASES
 //
