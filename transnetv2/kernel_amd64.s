@@ -8,10 +8,10 @@
 // 2p+1 (lanes 4 to 7), for one column j+q: Y(4p+q). Each step kk loads column kk of the 4 panels
 // (4 floats each) into Y8 (panels 0 and 1) and Y9 (panels 2 and 3), broadcasts pb[kk*4+q] into
 // Y10 to Y13, multiplies into Y14 and Y15 and adds those rounded products to the accumulators.
-// The loads read exactly the floats of a and pb, 16 bytes at a time. Once the sums are done, each
-// accumulator pair of a column block is transposed in its two 128-bit halves (unpack instructions,
-// which move bits and compute nothing) into rows of 4 columns, each stored with a 16-byte store
-// at c[r][j:j+4].
+// The loads read exactly the floats of a and pb, a 16 bytes at a time and pb 4 bytes at a time.
+// Once the sums are done, the 4 accumulators of each pair of panels are transposed in their two
+// 128-bit halves (unpack instructions, which move bits and compute nothing) into rows of 4
+// columns, each stored with a 16-byte store at c[r][j:j+4].
 //
 // AX: the panels of the group, R8 to R11 the start of each of its 4 panels. BX: pb. CX: the rows
 // of c of the group. DX: k*16, the bytes of a panel and of pb. SI: j*4. DI: kk*16. R12: the

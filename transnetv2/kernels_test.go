@@ -11,15 +11,18 @@ import (
 )
 
 // testedKernel is an assembly kernel of this build, with the signature of kernelAsm, tested against
-// kernelGo, its Go reference: it computes len(c)/(4*panels) groups of panels panels each.
+// kernelGo, its Go reference: it computes len(c)/(4*panels) groups of panels panels each. One
+// vector it loads from a holds column kk of vectorPanels consecutive panels, 4 floats of each.
 type testedKernel struct {
-	name   string
-	fn     func(a, pb []float32, c [][]float32, k, j int)
-	panels int
+	name         string
+	fn           func(a, pb []float32, c [][]float32, k, j int)
+	panels       int
+	vectorPanels int
 }
 
 // testedKernels holds the kernels of the architecture, added by the init of its test file
-// (kernel_arm64_test.go): none on an architecture without kernels.
+// (kernel_arm64_test.go, kernel_amd64_test.go): none on an architecture without kernels, nor on an
+// amd64 CPU without AVX2.
 var testedKernels []testedKernel
 
 // The sizes every kernel is tested at: k from 0 to 64 terms, 0 to 4 groups of panels, the 4
@@ -174,7 +177,7 @@ func (kc *kernelCase) outsideChanged() string {
 // of k in parallel subtests, and fails the test after 20 failures reported by fn.
 func forEachKernelSize(t *testing.T, fn func(t *testing.T, kernel testedKernel, k, groups, j, rowLen int) []string) {
 	if len(testedKernels) == 0 {
-		t.Skip("no assembly kernel in this build")
+		t.Skip("no assembly kernel of this build runs on this CPU")
 	}
 	var failures atomic.Int64
 	for _, kernel := range testedKernels {
@@ -216,9 +219,15 @@ func uniformInputs(rng *rand.Rand) func(a, pb []float32) {
 // size and offset of the tests, on inputs drawn uniformly from [-4, 4), on float32 values of
 // uniformly random bits (NaN, infinities and subnormals among them), and with each special value
 // placed in turn at every position of the first and the last vector of a and of pb, the other
-// inputs uniform. A NaN result equals any NaN result: architectures give NaNs other signs and
-// payloads.
+// inputs uniform: in a, the first 4 floats of each of the first vectorPanels panels and the last 4
+// of each of the last vectorPanels; in pb, its first and last 4 floats. A NaN result equals any NaN
+// result: architectures give NaNs other signs and payloads.
 func TestKernelEqualsGo(t *testing.T) {
+	for _, kernel := range testedKernels {
+		if kernel.vectorPanels < 1 || kernel.vectorPanels > kernel.panels {
+			t.Fatalf("%s: vectorPanels is %d, not 1 to %d", kernel.name, kernel.vectorPanels, kernel.panels)
+		}
+	}
 	forEachKernelSize(t, func(t *testing.T, kernel testedKernel, k, groups, j, rowLen int) (failures []string) {
 		rng := rand.New(rand.NewPCG(uint64(k), uint64(groups*1000+j*10+rowLen)))
 		check := func(kc *kernelCase, inputs string) {
@@ -246,22 +255,34 @@ func TestKernelEqualsGo(t *testing.T) {
 		for _, input := range []string{"a", "pb"} {
 			for _, special := range kernelSpecials {
 				for vec := range 2 {
-					for lane := range 4 {
-						kc := newKernelCase(kernel, k, groups, j, rowLen, n%kernelOffsets)
-						target := kc.a
-						if input == "pb" {
-							target = kc.pb
+					// the panels of k*4 floats whose floats a vector of the input holds: in a,
+					// vectorPanels of them; in pb, its first and last 4 floats
+					vectorPanels := kernel.vectorPanels
+					if input == "pb" {
+						vectorPanels = 1
+					}
+					for panel := range vectorPanels {
+						for lane := range 4 {
+							kc := newKernelCase(kernel, k, groups, j, rowLen, n%kernelOffsets)
+							target := kc.a
+							if input == "pb" {
+								target = kc.pb
+							}
+							if len(target) < 4 {
+								continue
+							}
+							// from the start of the input forward, from its end backward
+							pos := panel*k*4 + lane
+							if vec == 1 {
+								pos = len(target) - panel*k*4 - 4 + lane
+							}
+							n++
+							kc.run(func(a, pb []float32) {
+								uniformInputs(rng)(a, pb)
+								target[pos] = special
+							})
+							check(kc, fmt.Sprintf("%v at float %d of %s", special, pos, input))
 						}
-						if len(target) < 4 {
-							continue
-						}
-						pos := lane + vec*(len(target)-4)
-						n++
-						kc.run(func(a, pb []float32) {
-							uniformInputs(rng)(a, pb)
-							target[pos] = special
-						})
-						check(kc, fmt.Sprintf("%v at float %d of %s", special, pos, input))
 					}
 				}
 			}

@@ -16,7 +16,8 @@
 // onnx-go have no 3-D convolution, onnx-gomlx refuses its average pooling); ONNX Runtime would have
 // needed cgo on every target and a shared library beside the binary, where sptenc is a static
 // binary cross-compiled for five targets from one machine (build.sh, CGO_ENABLED=0). The network
-// in Go, with kernels in Go's own assembly, needs the standard library alone and no cgo.
+// in Go, with kernels in Go's own assembly, needs no cgo and the standard library alone, but for
+// golang.org/x/sys/cpu on amd64.
 //
 // # THE ASSEMBLY KERNELS
 //

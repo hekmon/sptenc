@@ -13,7 +13,7 @@ import (
 
 func init() {
 	if cpu.X86.HasAVX2 {
-		testedKernels = append(testedKernels, testedKernel{name: "kernelAVX2", fn: kernelAVX2, panels: 4})
+		testedKernels = append(testedKernels, testedKernel{name: "kernelAVX2", fn: kernelAVX2, panels: 4, vectorPanels: 2})
 	}
 }
 

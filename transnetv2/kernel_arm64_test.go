@@ -3,5 +3,5 @@
 package transnetv2
 
 func init() {
-	testedKernels = append(testedKernels, testedKernel{name: "kernelNEON", fn: kernelNEON, panels: 4})
+	testedKernels = append(testedKernels, testedKernel{name: "kernelNEON", fn: kernelNEON, panels: 4, vectorPanels: 1})
 }
