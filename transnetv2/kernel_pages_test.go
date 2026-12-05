@@ -63,7 +63,7 @@ func (g *guardedMemory) guardedFloats(s []float32, atEnd bool) []float32 {
 // rows of c must also hold kernelGo's results.
 func TestKernelReadsInsideItsPages(t *testing.T) {
 	if len(testedKernels) == 0 {
-		t.Skip("no assembly kernel in this build")
+		t.Skip("no assembly kernel of this build runs on this CPU")
 	}
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	failures := 0

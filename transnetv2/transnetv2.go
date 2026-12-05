@@ -38,7 +38,8 @@
 // output keeping one accumulator starting at +0 and its terms in the order of kernelGo, each
 // product rounded to float32 by a multiplication before an addition adds it, never fused. Tests:
 // TestKernelEqualsGo (each kernel against kernelGo on random, random-bit and special inputs at every
-// size and offset), TestKernelStaysInsideItsSlices and TestKernelReadsInsideItsPages (no access
+// size and offset), TestKernelEqualsGoOnAnyPanelCount (the dispatching kernel against kernelGo over
+// 0 to 9 panels, its inputs left as they were), TestKernelStaysInsideItsSlices and TestKernelReadsInsideItsPages (no access
 // outside the slices given), TestKernelsNotFused (no fused instruction in the disassembly or among
 // the encoded ones), TestKernelChosenOnce, TestKernelReported and TestKernelReportCases (what Kernel
 // says, in both builds), TestWithoutAVX2 (on amd64, the bits and what Kernel says with AVX2 masked
