@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fallbackTag is the build tag that compiles no kernel in: every architecture then runs kernelGo.
@@ -38,8 +39,15 @@ var fallbackTests = map[string][]string{
 // own (the probabilities of the fixture are computed once per process), and requires each of them
 // to pass: the Go code alone gives the committed bits, and everything the network guarantees holds
 // without the kernels. The tests of the pipeline need ffmpeg and may skip only when this process
-// finds none either. Needs the go command in the PATH.
+// finds none either. The child is given the time this test has left (childTimeout). Needs the go
+// command in the PATH. Skips in short mode: that run then leaves unchecked the bits of the Go code
+// in a build without kernels, the windows, the memory, the failures and cancels of a detection
+// here and in the pipeline, the weights, the leak check and Kernel reporting the Go code, all
+// without the kernels.
 func TestFallback(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short mode: the tests of the build tagged transnetv2_nokernels are not run; run without -short")
+	}
 	goCmd, err := exec.LookPath("go")
 	if err != nil {
 		t.Skipf("the go command is not in the PATH: %s", err)
@@ -50,7 +58,8 @@ func TestFallback(t *testing.T) {
 		packages = append(packages, pkg)
 		names = append(names, tests...)
 	}
-	args := append([]string{"test", "-count=1", "-v", "-tags=" + fallbackTag, "-run", "^(" + strings.Join(names, "|") + ")$"}, packages...)
+	deadline, hasDeadline := t.Deadline()
+	args := append([]string{"test", "-count=1", childTimeout(deadline, hasDeadline, time.Now()), "-v", "-tags=" + fallbackTag, "-run", "^(" + strings.Join(names, "|") + ")$"}, packages...)
 	output, err := exec.CommandContext(t.Context(), goCmd, args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("go %s: %s\n%s", strings.Join(args, " "), err, output)

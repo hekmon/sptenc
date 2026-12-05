@@ -224,13 +224,15 @@ func TestProbabilitiesSHA256(t *testing.T) {
 // emitted) and runs TestProbabilitiesSHA256 there: the probabilities must be the same bits as in
 // the build of this test, which fuses wherever the code lets the compiler (on arm64 and on amd64
 // from GOAMD64=v3). The build keeps the build tags of this one: run with the kernels, or in the
-// fallback without them. Needs the go command in the PATH.
+// fallback without them. The child is given the time this test has left (childTimeout). Needs the
+// go command in the PATH.
 func TestProbabilitiesSHA256WithoutFusion(t *testing.T) {
 	goCmd, err := exec.LookPath("go")
 	if err != nil {
 		t.Skipf("the go command is not in the PATH: %s", err)
 	}
-	cmd := exec.CommandContext(t.Context(), goCmd, "test", "-count=1", "-v", "-gcflags=all=-d=fmahash=n",
+	deadline, hasDeadline := t.Deadline()
+	cmd := exec.CommandContext(t.Context(), goCmd, "test", "-count=1", childTimeout(deadline, hasDeadline, time.Now()), "-v", "-gcflags=all=-d=fmahash=n",
 		"-tags="+buildTags, "-run", "^TestProbabilitiesSHA256$", ".")
 	output, err := cmd.CombinedOutput()
 	if err == nil && !strings.Contains(string(output), "--- PASS: TestProbabilitiesSHA256 ") {

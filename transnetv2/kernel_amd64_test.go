@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/cpu"
 )
@@ -26,13 +27,19 @@ var withoutAVX2Tests = []string{"TestProbabilitiesSHA256", "TestProbabilitiesSHA
 // the init of kernel_amd64.go leaves kernelAsm nil, the Go code computes every product, and each of
 // the tests must pass, Kernel giving ("", "this CPU has no AVX2"). It is the CPU of the test with
 // AVX2 masked from the package, not a CPU lacking it: the instructions the Go code runs are the
-// same, which is what the bits depend on. Needs the go command in the PATH.
+// same, which is what the bits depend on. The child is given the time this test has left
+// (childTimeout). Needs the go command in the PATH. Skips in short mode: that run then leaves the
+// Go code on amd64 unchecked with AVX2 masked, its bits and Kernel's answer for a CPU without AVX2.
 func TestWithoutAVX2(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short mode: the tests with AVX2 masked are not run; run without -short")
+	}
 	goCmd, err := exec.LookPath("go")
 	if err != nil {
 		t.Skipf("the go command is not in the PATH: %s", err)
 	}
-	args := []string{"test", "-count=1", "-v", "-run", "^(" + strings.Join(withoutAVX2Tests, "|") + ")$", "."}
+	deadline, hasDeadline := t.Deadline()
+	args := []string{"test", "-count=1", childTimeout(deadline, hasDeadline, time.Now()), "-v", "-run", "^(" + strings.Join(withoutAVX2Tests, "|") + ")$", "."}
 	cmd := exec.CommandContext(t.Context(), goCmd, args...)
 	godebug := "cpu.avx2=off"
 	if previous := os.Getenv("GODEBUG"); previous != "" {
