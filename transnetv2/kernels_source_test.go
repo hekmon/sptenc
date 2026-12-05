@@ -195,11 +195,17 @@ func TestKernelsNotFused(t *testing.T) {
 
 // TestKernelChosenOnce: which code computes the matrix products is decided once, when the package
 // initialises: kernelAsm, the one value kernel dispatches on, and kernelName, the name Kernel
-// reports for it, are each declared once, assigned only in an init function of a file of the
-// package (the architecture's kernel file), however many parentheses surround the name assigned,
-// and never written nor have their address taken anywhere else, the tests included; an init
-// assigning one of them assigns the other; the assembly kernels, declared without a body, are only
-// named in those init functions outside the tests.
+// reports for it, are each declared once, assigned only by the statements of an init function of a
+// file of the package (the architecture's kernel file), by an assignment or a range clause, however
+// many parentheses surround the name assigned, and never written nor have their address taken
+// anywhere else, the tests included; an init assigning one of them assigns the other; the assembly
+// kernels, declared without a body, are only named in those init functions outside the tests.
+//
+// The names are matched as written, not resolved: a variable declared with := under either name is
+// refused wherever it is, since an assignment of it in an init would be counted as the init
+// assigning the package's. A function literal is not its init's statements, even when written in
+// one: it can run after the package initialised (stored, deferred, started as a goroutine), so what
+// it assigns is a write outside an init.
 func TestKernelChosenOnce(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -237,6 +243,25 @@ func TestKernelChosenOnce(t *testing.T) {
 		// visit reports every write of kernelAsm and kernelName and every reference to a kernel,
 		// init being the package init function holding the node, nil outside one
 		var visit func(n ast.Node, init *ast.FuncDecl)
+		// write reports lhs, the left side of an assignment, a range clause or a short variable
+		// declaration (tok), when it names kernelAsm or kernelName
+		write := func(lhs ast.Expr, tok token.Token, init *ast.FuncDecl) {
+			id, ok := ast.Unparen(lhs).(*ast.Ident)
+			if !ok || !slices.Contains(chosen, id.Name) {
+				return
+			}
+			switch {
+			case tok == token.DEFINE:
+				t.Errorf("%s: a variable named %s declared with :=, whose assignments could not be told from the package's", fset.Position(id.Pos()), id.Name)
+			case init != nil && !test:
+				if assigned[init] == nil {
+					assigned[init] = make(map[string]bool)
+				}
+				assigned[init][id.Name] = true
+			default:
+				t.Errorf("%s: %s written outside an init function of a file of the package that is not a test", fset.Position(id.Pos()), id.Name)
+			}
+		}
 		visit = func(root ast.Node, init *ast.FuncDecl) {
 			ast.Inspect(root, func(n ast.Node) bool {
 				switch e := n.(type) {
@@ -247,6 +272,11 @@ func TestKernelChosenOnce(t *testing.T) {
 						} else {
 							visit(e, nil)
 						}
+						return false
+					}
+				case *ast.FuncLit:
+					if e != root && init != nil {
+						visit(e, nil) // not the init's own statements: it may run after the init
 						return false
 					}
 				case *ast.ValueSpec:
@@ -260,19 +290,13 @@ func TestKernelChosenOnce(t *testing.T) {
 					}
 				case *ast.AssignStmt:
 					for _, lhs := range e.Lhs {
-						if id, ok := ast.Unparen(lhs).(*ast.Ident); ok && slices.Contains(chosen, id.Name) {
-							if init != nil && !test {
-								if assigned[init] == nil {
-									assigned[init] = make(map[string]bool)
-								}
-								assigned[init][id.Name] = true
-							} else {
-								t.Errorf("%s: %s written outside an init function of a file of the package that is not a test", fset.Position(id.Pos()), id.Name)
-							}
-						}
+						write(lhs, e.Tok, init)
 					}
+				case *ast.RangeStmt:
+					write(e.Key, e.Tok, init) // ILLEGAL without key nor value, nil when absent
+					write(e.Value, e.Tok, init)
 				case *ast.UnaryExpr:
-					if id, ok := e.X.(*ast.Ident); ok && e.Op == token.AND && slices.Contains(chosen, id.Name) {
+					if id, ok := ast.Unparen(e.X).(*ast.Ident); ok && e.Op == token.AND && slices.Contains(chosen, id.Name) {
 						t.Errorf("%s: the address of %s taken", fset.Position(id.Pos()), id.Name)
 					}
 				case *ast.Ident:

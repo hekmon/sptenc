@@ -273,15 +273,19 @@ func TestOneFrameEdgeSegments(t *testing.T) {
 // TestDetectionSaysItsKernel runs split --list-scenes for real, with and without --debug, then
 // encode: each prints which code computes the network (kernelSentence of transnetv2.Kernel, after a
 // tab) exactly once, after its line announcing the detection and before the one counting the scenes
-// detected. The network is replaced by brightnessScorer: the line says which code the network runs
-// on in the process, printed before the detection starts, whatever scores the frames.
+// detected. With --debug it comes before the line the feed of the detection prints when it starts
+// ffmpeg (DEBUG: Feed frames with: …, from inside pipeline.DetectScenesTransNetV2): the line is
+// printed before the detection starts, not once it returned. That order is the one of the writes:
+// the output is a pipe, where liveprogress writes each line as it is given, unbuffered, stdout and
+// stderr being one pipe. The network is replaced by brightnessScorer: the line says which code the
+// network runs on in the process, whatever scores the frames.
 func TestDetectionSaysItsKernel(t *testing.T) {
 	clip := cutsClip(t, 24, map[int]byte{11: 255})
 	line := "\t" + kernelSentence(transnetv2.Kernel())
-	check := func(name, log string) {
+	check := func(name, log string, debug bool) {
 		t.Helper()
 		lines := strings.Split(log, "\n")
-		detecting, found, detected := -1, -1, -1
+		detecting, found, detected, feed := -1, -1, -1, -1
 		count := 0
 		for i, l := range lines {
 			switch {
@@ -290,6 +294,8 @@ func TestDetectionSaysItsKernel(t *testing.T) {
 			case l == line:
 				found = i
 				count++
+			case strings.HasPrefix(l, "DEBUG: Feed frames with: ") && feed < 0:
+				feed = i
 			case strings.HasPrefix(l, "\tDetected ") && strings.Contains(l, " scenes in ") && detected < 0:
 				detected = i
 			}
@@ -297,6 +303,10 @@ func TestDetectionSaysItsKernel(t *testing.T) {
 		if count != 1 || detecting < 0 || detected < 0 || !(detecting < found && found < detected) {
 			t.Errorf("%s: expected %q once, between the lines announcing and counting the scenes, got it %d times (lines %d, %d, %d):\n%s",
 				name, line, count, detecting, found, detected, log)
+		}
+		if debug && (feed < 0 || !(found < feed && feed < detected)) {
+			t.Errorf("%s: expected %q before the line of the detection starting ffmpeg, then that line before the scenes counted (lines %d, %d, %d):\n%s",
+				name, line, found, feed, detected, log)
 		}
 	}
 	for _, debug := range []bool{false, true} {
@@ -308,7 +318,7 @@ func TestDetectionSaysItsKernel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v: %s\n%s", args, err, log)
 		}
-		check(strings.Join(args[:len(args)-1], " "), log)
+		check(strings.Join(args[:len(args)-1], " "), log, debug)
 	}
 	encodeTools(t)
 	work := t.TempDir()
@@ -318,7 +328,7 @@ func TestDetectionSaysItsKernel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode: %s\n%s", err, log)
 	}
-	check("encode", log)
+	check("encode", log, false)
 }
 
 // TestRemovedCommands: batchsearch and thresholds, and their aliases, are no commands, and no help
