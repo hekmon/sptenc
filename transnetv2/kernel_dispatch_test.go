@@ -7,16 +7,16 @@ import (
 	"testing"
 )
 
-// TestKernelEqualsGoOnAnyPanelCount: kernel, called as gemm and the spatial convolutions call it
-// (a packed matrix, pb of a.k*4 floats, c holding a row per row of a, the panels [p0, p1)), writes
-// the bits kernelGo alone writes for the same panels, over 0 to 9 panels (no whole group of 4, one,
-// one and 1 to 3 more, two, two and one more) starting at panel 0 and at panel 3, k at 0, 1, 3, 8
-// and 17, j at 0 and 5, on seeded inputs uniform in [-4, 4), and changes no float of c outside
-// columns j to j+3 of the rows of those panels, nor any float of a.data or pb: both are bit for bit
-// what they were before the call. With a kernel, whole groups go to the assembly
-// kernel and the panels left over to kernelGo. It holds the equality of the results, not which code
-// computed them: a kernel computing nothing, kernelGo computing every panel, passes it. In the build
-// tagged transnetv2_nokernels kernel runs kernelGo alone, and the test compares kernelGo with itself.
+// TestKernelEqualsGoOnAnyPanelCount: kernel, called as gemm and the spatial convolutions call it (a
+// packed matrix, pb of a.k*4 floats, c holding a row per row of a, the panels [p0, p1)), writes the
+// bits kernelGo alone writes for the same panels, over 0 to 9 panels (no whole group of 4, one, one
+// and 1 to 3 more, two, two and one more) starting at panel 0 and at panel 3, k at 0, 1, 3, 8 and
+// 17, j at 0 and 5, on seeded inputs uniform in [-4, 4), and changes no float of c outside columns
+// j to j+3 of the rows of those panels, nor any float of a.data or pb: both are bit for bit what
+// they were before the call. With a kernel, whole groups go to the assembly kernel and the panels
+// left over to kernelGo. It holds the equality of the results, not which code computed them: a
+// kernel computing nothing, kernelGo computing every panel, passes it. In the build tagged
+// transnetv2_nokernels kernel runs kernelGo alone, and the test compares kernelGo with itself.
 func TestKernelEqualsGoOnAnyPanelCount(t *testing.T) {
 	sentinel := func(r, i int) float32 { return math.Float32frombits(0x5a5a0000 + uint32(r*100+i)) }
 	for _, k := range []int{0, 1, 3, 8, 17} {

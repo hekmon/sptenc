@@ -37,20 +37,21 @@
 // Each kernel gives the bits of kernelGo: it is vectorised across outputs, never inside a sum, each
 // output keeping one accumulator starting at +0 and its terms in the order of kernelGo, each
 // product rounded to float32 by a multiplication before an addition adds it, never fused. Tests:
-// TestKernelEqualsGo (each kernel against kernelGo on random, random-bit and special inputs at every
-// size and offset), TestKernelEqualsGoOnAnyPanelCount (the dispatching kernel against kernelGo over
-// 0 to 9 panels, its inputs left as they were), TestKernelStaysInsideItsSlices and TestKernelReadsInsideItsPages (no access
-// outside the slices given), TestKernelsNotFused (no fused instruction in the disassembly or among
-// the encoded ones), TestKernelChosenOnce, TestKernelReported and TestKernelReportCases (what Kernel
-// says, in both builds), TestWithoutAVX2 (on amd64, the bits and what Kernel says with AVX2 masked
-// by GODEBUG=cpu.avx2=off), and TestFallback, which runs the tests of the bits, of the windows, of
-// the weights and of the failures in the build tagged transnetv2_nokernels: the probabilities of the
-// fixture are the committed bits with a kernel and without. Where they ran: the NEON kernel on
-// darwin/arm64 and on linux/arm64 (there without the tests starting the go command or reading the
-// source); the AVX2 kernel on linux/amd64; the Go code alone on windows/amd64. windows/arm64 and
-// windows/amd64 build their kernel, not run there; the Go code without AVX2 has run on a CPU that
-// has it, the feature masked, not on a CPU lacking it. The speed of each kernel is in BENCHMARKS.md
-// (TransNetV2's speed).
+// TestKernelEqualsGo (each kernel against kernelGo on random, random-bit and special inputs at
+// every size and offset), TestKernelEqualsGoOnAnyPanelCount (the dispatching kernel against
+// kernelGo over 0 to 9 panels, its inputs left as they were), TestKernelStaysInsideItsSlices and
+// TestKernelReadsInsideItsPages (no access outside the slices given), TestKernelsNotFused (no fused
+// instruction in the disassembly or among the encoded ones), TestKernelChosenOnce,
+// TestKernelReported and TestKernelReportCases (what Kernel says, in both builds), TestWithoutAVX2
+// (on amd64, the bits and what Kernel says with AVX2 masked by GODEBUG=cpu.avx2=off), and
+// TestFallback, which runs the tests of the bits, of the windows, of the weights and of the
+// failures in the build tagged transnetv2_nokernels: the probabilities of the fixture are the
+// committed bits with a kernel and without. Where they ran: the NEON kernel on darwin/arm64 and on
+// linux/arm64 (there without the tests starting the go command or reading the source); the AVX2
+// kernel on linux/amd64; the Go code alone on windows/amd64. windows/arm64 and windows/amd64 build
+// their kernel, not run there; the Go code without AVX2 has run on a CPU that has it, the feature
+// masked, not on a CPU lacking it. The speed of each kernel is in BENCHMARKS.md (TransNetV2's
+// speed).
 //
 // # WHY EVERY PRODUCT IS ROUNDED BEFORE IT IS ADDED
 //

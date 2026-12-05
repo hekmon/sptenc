@@ -126,7 +126,7 @@ func TestShortModeOnlyInTheReruns(t *testing.T) {
 			nbFiles++
 			for _, spec := range file.Imports {
 				if spec.Path.Value == strconv.Quote("testing") && spec.Name != nil {
-					t.Errorf("%s: imports testing as %s, not under its own name", fset.Position(spec.Pos()), spec.Name.Name)
+					t.Errorf("%s: imports testing with a name (%s): the import must be unnamed", fset.Position(spec.Pos()), spec.Name.Name)
 				}
 			}
 			ast.Inspect(file, func(n ast.Node) bool {
