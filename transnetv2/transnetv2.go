@@ -48,10 +48,10 @@
 // failures in the build tagged transnetv2_nokernels: the probabilities of the fixture are the
 // committed bits with a kernel and without. Where they ran: the NEON kernel on darwin/arm64 and on
 // linux/arm64 (there without the tests starting the go command or reading the source); the AVX2
-// kernel on linux/amd64; the Go code alone on windows/amd64. windows/arm64 and windows/amd64 build
-// their kernel, not run there; the Go code without AVX2 has run on a CPU that has it, the feature
-// masked, not on a CPU lacking it. The speed of each kernel is in BENCHMARKS.md (TransNetV2's
-// speed).
+// kernel on linux/amd64 and on windows/amd64 (there without the tests starting the go command or
+// reading the source, nor the pages test). windows/arm64 builds its kernel, not run there; the Go
+// code without AVX2 has run on a CPU that has it, the feature masked, not on a CPU lacking it. The
+// speed of each kernel is in BENCHMARKS.md (TransNetV2's speed).
 //
 // # WHY EVERY PRODUCT IS ROUNDED BEFORE IT IS ADDED
 //
