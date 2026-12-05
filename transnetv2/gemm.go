@@ -58,25 +58,40 @@ func gemm(a packed, b, c [][]float32, n, p0, p1 int, pb []float32) {
 // kernelAsm, when not nil, is the assembly kernel of the architecture, computing what kernelGo
 // computes for whole groups of 4 panels, the same bits: a holds the groups (k*16 floats each), c
 // their rows (16 a group, each of at least j+4 floats, checked by kernel), pb as kernelGo's. It is
-// set once, by the init of the architecture's kernel file (kernel_arm64.go), and never written
-// afterwards; it stays nil on the architectures without a kernel and in the builds tagged
-// transnetv2_nokernels, which compile no kernel and run kernelGo alone.
+// set once, by the init of the architecture's kernel file (kernel_arm64.go, kernel_amd64.go), and
+// never written afterwards; it stays nil on the architectures without a kernel, on an amd64 CPU
+// without AVX2, and in the builds tagged transnetv2_nokernels, which compile no kernel and run
+// kernelGo alone.
 var kernelAsm func(a, pb []float32, c [][]float32, k, j int)
 
-// kernelName is the name of the assembly kernel kernelAsm holds, uppercase letters and digits only
-// (NEON). The init setting kernelAsm sets it, and nothing else writes it; Kernel reads it only when
-// kernelAsm is not nil.
+// kernelName is the name of the assembly kernel the build holds for its architecture, uppercase
+// letters and digits only (NEON on arm64, AVX2 on amd64), whether or not kernelAsm holds it: on an
+// amd64 CPU without AVX2 it names the kernel that CPU cannot run. The init of the architecture's
+// kernel file sets it, together with kernelAsm, and nothing else writes it; it stays empty where
+// the build holds no kernel.
 var kernelName string
 
 // Kernel tells which code computes the network's matrix products in this process, as kernel
-// dispatches them: the name of the assembly kernel when kernelAsm holds one (NEON on arm64), else
-// the reason the Go code computes them alone. Exactly one of the two is not empty. Both give the
-// same bits; the Go code is slower (BENCHMARKS.md, TransNetV2's speed).
+// dispatches them: the name of the assembly kernel when kernelAsm holds one (NEON on arm64, AVX2 on
+// an amd64 CPU that has it), else the reason the Go code computes them alone: the CPU lacks the
+// instructions of the kernel the build holds (an amd64 CPU without AVX2), or the build holds no
+// kernel for the architecture. Exactly one of the two is not empty. Both give the same bits; the Go
+// code is slower (BENCHMARKS.md, TransNetV2's speed).
 func Kernel() (name, reason string) {
-	if kernelAsm != nil {
-		return kernelName, ""
+	return kernelReport(kernelAsm != nil, kernelName, runtime.GOARCH)
+}
+
+// kernelReport is what Kernel returns, given whether kernelAsm holds a kernel, kernelName and the
+// architecture.
+func kernelReport(asm bool, name, goarch string) (string, string) {
+	switch {
+	case asm:
+		return name, ""
+	case name != "":
+		return "", "this CPU has no " + name
+	default:
+		return "", "no assembly kernel for " + goarch + " in this build"
 	}
-	return "", "no assembly kernel for " + runtime.GOARCH + " in this build"
 }
 
 // kernel sets c[i][j+q] = sum over kk of a(i, kk) * pb[kk*4+q], for q < 4 and the rows of the

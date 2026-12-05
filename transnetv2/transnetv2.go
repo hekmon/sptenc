@@ -22,28 +22,33 @@
 //
 // Every matrix product of the network goes through kernel (gemm.go): 95% of the CPU time of a
 // detection in Go alone on an Apple M4 Max (CPU profile of BenchmarkDetect, BENCHMARKS.md,
-// TransNetV2's speed: the spatial convolutions 87%, the temporal ones 10%). On arm64 its whole
-// groups of 4 panels are computed by kernelNEON (kernel_arm64.s); the rest, and every product on
-// the architectures without a kernel (amd64 among them for now), by kernelGo, its Go reference. The
-// kernel is chosen once, when the package initialises; built with the tag transnetv2_nokernels, the
-// package compiles no kernel and runs kernelGo everywhere, which is how the tests run the Go code
-// on a machine that has a kernel. Kernel tells which code computes the products in the process,
-// read from that choice: the name of the kernel (NEON), or why the Go code computes them alone (no
-// assembly kernel for the architecture in this build). sptenc prints it in --version and before
-// every detection.
+// TransNetV2's speed: the spatial convolutions 87%, the temporal ones 10%). Their whole groups of 4
+// panels are computed by kernelNEON (kernel_arm64.s) on arm64, and by kernelAVX2 (kernel_amd64.s) on
+// an amd64 CPU that has AVX2, as golang.org/x/sys/cpu reports it; the rest, and every product on the
+// architectures without a kernel and on an amd64 CPU without AVX2, by kernelGo, their Go reference.
+// The kernel is chosen once, when the package initialises; built with the tag transnetv2_nokernels,
+// the package compiles no kernel and runs kernelGo everywhere, which is how the tests run the Go
+// code on a machine that has a kernel. Kernel tells which code computes the products in the process,
+// read from that choice: the name of the kernel (NEON, AVX2), or why the Go code computes them alone
+// (this CPU has no AVX2, or no assembly kernel for the architecture in this build). sptenc prints it
+// in --version and before every detection.
 //
-// The kernel gives the bits of kernelGo: it is vectorised across outputs, never inside a sum, each
+// Each kernel gives the bits of kernelGo: it is vectorised across outputs, never inside a sum, each
 // output keeping one accumulator starting at +0 and its terms in the order of kernelGo, each
 // product rounded to float32 by a multiplication before an addition adds it, never fused. Tests:
-// TestKernelEqualsGo (the kernel against kernelGo on random, random-bit and special inputs at every
+// TestKernelEqualsGo (each kernel against kernelGo on random, random-bit and special inputs at every
 // size and offset), TestKernelStaysInsideItsSlices and TestKernelReadsInsideItsPages (no access
 // outside the slices given), TestKernelsNotFused (no fused instruction in the disassembly or among
-// the encoded ones), TestKernelChosenOnce, TestKernelReported (what Kernel says, in both builds),
-// and TestFallback, which runs the tests of the bits, of the windows, of the weights and of the
-// failures in the build tagged transnetv2_nokernels: the probabilities of the fixture are the
-// committed bits with the kernel and without. The kernel ran on darwin/arm64 only; linux/arm64 and
-// windows/arm64 build the same assembly, not run there. Its speed is in BENCHMARKS.md (TransNetV2's
-// speed).
+// the encoded ones), TestKernelChosenOnce, TestKernelReported and TestKernelReportCases (what Kernel
+// says, in both builds), TestWithoutAVX2 (on amd64, the bits and what Kernel says with AVX2 masked
+// by GODEBUG=cpu.avx2=off), and TestFallback, which runs the tests of the bits, of the windows, of
+// the weights and of the failures in the build tagged transnetv2_nokernels: the probabilities of the
+// fixture are the committed bits with a kernel and without. Where they ran: the NEON kernel on
+// darwin/arm64 and on linux/arm64 (there without the tests starting the go command or reading the
+// source); the AVX2 kernel on linux/amd64; the Go code alone on windows/amd64. windows/arm64 and
+// windows/amd64 build their kernel, not run there; the Go code without AVX2 has run on a CPU that
+// has it, the feature masked, not on a CPU lacking it. The speed of each kernel is in BENCHMARKS.md
+// (TransNetV2's speed).
 //
 // # WHY EVERY PRODUCT IS ROUNDED BEFORE IT IS ADDED
 //
