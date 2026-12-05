@@ -22,15 +22,69 @@ This is a **closed-loop control system**, not a script that runs ffmpeg in a loo
 
 | Package | What lives here | What to change carefully |
 |---|---|---|
-| `core/` | QP search algorithm, interpolation, cache, VMAF threshold checking, the CAMBI gate | Algorithmic changes. **Fully decoupled** from `ffmpeg` — do not re-introduce concrete `ffmpeg` imports here. |
-| `ffmpeg/` | ffmpeg command builders, ffprobe parsers, encoder wrappers, VMAF computation, hardware detection, raw RGB frames fed to an `io.Writer` (`FeedFrames`, the input of the TransNetV2 network) | Platform-specific ffmpeg logic, new encoder support, hardware acceleration paths. |
-| `pipeline/` | `EncoderAdapter` — bridges `core.SegmentEncoder` to concrete `ffmpeg` encoder functions, choosing each encoder's function, preset and device. `detector.go` holds what the scene detection threshold is (`SceneThresholdMin`, `SceneThresholdMax`, `SceneThresholdDefault` and the rationale of the default, `ValidateSceneThreshold`, how thresholds and scores print) and the name tagged (`SceneDetectorName`). `scenes_transnetv2.go` is the scene detection (`DetectScenesTransNetV2`): `ffmpeg.FeedFrames` into `transnetv2.Detect`, then `transnetv2.Cuts`, every cut at or above the threshold returned (see "Scene detection" below) | A new encoder or a preset change here must follow in `ffmpeg/` (its encoder function, `GetEncoderQPRange`, `GetCPURelative`) and in `metadata/tags.go`, whose preset tag must list the very presets the adapter uses. `liveDetectScenes` (`cmd/sptenc/liveprogress.go`) is the single entry point of detection: `encode` and `split` cut at every scene it returns. |
-| `metadata/` | `GenerateTags` — assembles ffmpeg metadata flags from `core` and `ffmpeg` results, and from the scene cuts (`SceneCuts`: the threshold; the detector's name and the SHA-256 of TransNetV2's weights are written with it) when sptenc detected the scenes | Shared between CLI and any future front-ends (e.g. GUI). |
-| `cmd/sptenc/` | urfave/cli v3 commands, orchestration, live progress UI | UX changes, new commands, workflow modifications. |
-| `mkvtoolnix/` | `mkvpropedit` wrapper: version check and regeneration of the Matroska track statistics tags | The sptenc tags themselves are ffmpeg `-metadata` flags, built in `metadata/`. |
-| `transnetv2/` | TransNetV2, the shot detector, inside sptenc (called by `pipeline.DetectScenesTransNetV2`): the network in Go (`network.go`, ported from seedvr2x's `transnetv2_pytorch.py`, the single-frame head alone), its matrix products in NEON assembly on arm64 (`kernelNEON`, `kernel_arm64.s`), in AVX2 assembly on an amd64 CPU that has AVX2 (`kernelAVX2`, `kernel_amd64.s`), and in Go elsewhere, on an amd64 CPU without AVX2 and in builds tagged `transnetv2_nokernels` (`kernelGo`, `gemm.go`, the kernels' Go reference), its weights embedded (`weights.go`: `transnetv2.safetensors` and its licence, `transnetv2.LICENSE`, committed as plain files), the windows of TransNetV2's own inference run as the frames of a feed come (`Detect`, one probability per frame, the network replaceable by a `Scorer` in tests) and the probabilities turned into cuts (`Cuts`). `testdata/` holds the fixture of its tests, synthetic frames with the probabilities of the PyTorch model, and the script making both. | Every product of floating-point values added to or subtracted from another is rounded first by an explicit conversion, and no `math.Exp`: the same bits on every platform (package comment, "WHY EVERY PRODUCT IS ROUNDED BEFORE IT IS ADDED"; `TestProbabilitiesSHA256` pins them, `TestParityWithTorch` holds them to PyTorch's). A kernel gives the bits of its Go reference: vectorised across outputs, never inside a sum, each product rounded by a multiplication before an addition adds it, never a fused multiply-add (package comment, "THE ASSEMBLY KERNELS"; `TestKernelEqualsGo`, `TestKernelsNotFused`, and `TestFallback` running the tests of the bits in the build without kernels). The kernel is chosen once, in the `init` of its file, which sets its name (`kernelName`) with it, and no test writes either (`TestKernelChosenOnce`): the Go code is tested through the build tag, in a process of its own, and on amd64 with AVX2 masked (`GODEBUG=cpu.avx2=off`, `TestWithoutAVX2`), both skipped in short mode (see Testing strategy). `Kernel()` reads that choice, never a constant per architecture: the kernel's name, or the reason the Go code runs alone (`TestKernelReported`, in both builds, `TestKernelReportCases` for each of its three answers). No cgo; `unsafe` only in `kernel_pages_test.go`. `Cuts` matches `detected(p, 0.3)` of seedvr2x's `shotcuts.py`, its default detection, at a floor of 0.3, the lowest threshold sptenc offers (runs cut at a lower floor would merge neighbouring cuts; exact float32 comparison, first of equal maxima, the cut on the frame after the peak). Must not import `ffmpeg/`: the frames come from a feed function. |
-| module root (`license.go`, package `sptenc`) | sptenc's `LICENSE` embedded (`sptenc.License`), for `sptenc --license`: a release is the binary alone | go:embed only reaches the directory of its package and below: the one copy of `LICENSE` is embedded from there. |
-| `cmd/concurrency-check/` | A program apart from sptenc, not in its releases: whether an encoder gives the same output two encodes at a time as alone, each encode in a process of its own through `pipeline.EncoderAdapter` (the lock of VideoToolbox's encodes is per process) | Its `verdict` must follow what sptenc assumes of each encoder: today VideoToolbox's encodes disturb each other, the others' do not. |
+| `core/` | The QP search, its caches, the VMAF and CAMBI gates | Decoupled from `ffmpeg/`: see "`core/`" below |
+| `ffmpeg/` | ffmpeg command builders, ffprobe parsers, encoder wrappers, VMAF computation, hardware detection, the frame feed | Platform-specific ffmpeg logic: see "`ffmpeg/`" below |
+| `pipeline/` | `EncoderAdapter`, the scene detection threshold and the TransNetV2 scene detection | Adapter, `metadata/tags.go` and detection entry point: see "`pipeline/`" below |
+| `metadata/` | `GenerateTags`, the ffmpeg metadata flags of an output | Shared with any front-end: see "`metadata/`" below |
+| `cmd/sptenc/` | The urfave/cli v3 commands, orchestration, live progress UI | UX changes, new commands, workflow modifications: see "`cmd/sptenc/`" below |
+| `mkvtoolnix/` | `mkvpropedit` wrapper: version check and track statistics tags | Where the sptenc tags are built: see "`mkvtoolnix/`" below |
+| `transnetv2/` | TransNetV2, the shot detector, in Go with NEON and AVX2 kernels, weights embedded | Same bits on every platform, kernel choice, imports: see "`transnetv2/`" below |
+| module root (`license.go`, package `sptenc`) | sptenc's `LICENSE` embedded for `sptenc --license` | Where `LICENSE` is embedded from: see "Module root" below |
+| `cmd/concurrency-check/` | A program apart from sptenc, not in its releases: tests encoders' concurrency | Its `verdict`: see "`cmd/concurrency-check/`" below |
+
+### `core/`
+
+What lives here: QP search algorithm, interpolation, cache, VMAF threshold checking, the CAMBI gate.
+
+What to change carefully: Algorithmic changes. **Fully decoupled** from `ffmpeg` — do not re-introduce concrete `ffmpeg` imports here.
+
+### `ffmpeg/`
+
+What lives here: ffmpeg command builders, ffprobe parsers, encoder wrappers, VMAF computation, hardware detection, raw RGB frames fed to an `io.Writer` (`FeedFrames`, the input of the TransNetV2 network).
+
+What to change carefully: Platform-specific ffmpeg logic, new encoder support, hardware acceleration paths.
+
+### `pipeline/`
+
+What lives here: `EncoderAdapter` — bridges `core.SegmentEncoder` to concrete `ffmpeg` encoder functions, choosing each encoder's function, preset and device. `detector.go` holds what the scene detection threshold is (`SceneThresholdMin`, `SceneThresholdMax`, `SceneThresholdDefault` and the rationale of the default, `ValidateSceneThreshold`, how thresholds and scores print) and the name tagged (`SceneDetectorName`). `scenes_transnetv2.go` is the scene detection (`DetectScenesTransNetV2`): `ffmpeg.FeedFrames` into `transnetv2.Detect`, then `transnetv2.Cuts`, every cut at or above the threshold returned (see "Scene detection" below).
+
+What to change carefully: A new encoder or a preset change here must follow in `ffmpeg/` (its encoder function, `GetEncoderQPRange`, `GetCPURelative`) and in `metadata/tags.go`, whose preset tag must list the very presets the adapter uses. `liveDetectScenes` (`cmd/sptenc/liveprogress.go`) is the single entry point of detection: `encode` and `split` cut at every scene it returns.
+
+### `metadata/`
+
+What lives here: `GenerateTags` — assembles ffmpeg metadata flags from `core` and `ffmpeg` results, and from the scene cuts (`SceneCuts`: the threshold; the detector's name and the SHA-256 of TransNetV2's weights are written with it) when sptenc detected the scenes.
+
+What to change carefully: Shared between CLI and any future front-ends (e.g. GUI).
+
+### `cmd/sptenc/`
+
+What lives here: urfave/cli v3 commands, orchestration, live progress UI.
+
+What to change carefully: UX changes, new commands, workflow modifications.
+
+### `mkvtoolnix/`
+
+What lives here: `mkvpropedit` wrapper: version check and regeneration of the Matroska track statistics tags.
+
+What to change carefully: The sptenc tags themselves are ffmpeg `-metadata` flags, built in `metadata/`.
+
+### `transnetv2/`
+
+What lives here: TransNetV2, the shot detector, inside sptenc (called by `pipeline.DetectScenesTransNetV2`): the network in Go (`network.go`, ported from seedvr2x's `transnetv2_pytorch.py`, the single-frame head alone), its matrix products in NEON assembly on arm64 (`kernelNEON`, `kernel_arm64.s`), in AVX2 assembly on an amd64 CPU that has AVX2 (`kernelAVX2`, `kernel_amd64.s`), and in Go elsewhere, on an amd64 CPU without AVX2 and in builds tagged `transnetv2_nokernels` (`kernelGo`, `gemm.go`, the kernels' Go reference), its weights embedded (`weights.go`: `transnetv2.safetensors` and its licence, `transnetv2.LICENSE`, committed as plain files), the windows of TransNetV2's own inference run as the frames of a feed come (`Detect`, one probability per frame, the network replaceable by a `Scorer` in tests) and the probabilities turned into cuts (`Cuts`). `testdata/` holds the fixture of its tests, synthetic frames with the probabilities of the PyTorch model, and the script making both.
+
+What to change carefully: Every product of floating-point values added to or subtracted from another is rounded first by an explicit conversion, and no `math.Exp`: the same bits on every platform (package comment, "WHY EVERY PRODUCT IS ROUNDED BEFORE IT IS ADDED"; `TestProbabilitiesSHA256` pins them, `TestParityWithTorch` holds them to PyTorch's). A kernel gives the bits of its Go reference: vectorised across outputs, never inside a sum, each product rounded by a multiplication before an addition adds it, never a fused multiply-add (package comment, "THE ASSEMBLY KERNELS"; `TestKernelEqualsGo`, `TestKernelsNotFused`, and `TestFallback` running the tests of the bits in the build without kernels). The kernel is chosen once, in the `init` of its file, which sets its name (`kernelName`) with it, and no test writes either (`TestKernelChosenOnce`): the Go code is tested through the build tag, in a process of its own, and on amd64 with AVX2 masked (`GODEBUG=cpu.avx2=off`, `TestWithoutAVX2`), both skipped in short mode (see Testing strategy). `Kernel()` reads that choice, never a constant per architecture: the kernel's name, or the reason the Go code runs alone (`TestKernelReported`, in both builds, `TestKernelReportCases` for each of its three answers). No cgo; `unsafe` only in `kernel_pages_test.go`. `Cuts` matches `detected(p, 0.3)` of seedvr2x's `shotcuts.py`, its default detection, at a floor of 0.3, the lowest threshold sptenc offers (runs cut at a lower floor would merge neighbouring cuts; exact float32 comparison, first of equal maxima, the cut on the frame after the peak). Must not import `ffmpeg/`: the frames come from a feed function.
+
+### Module root (`license.go`, package `sptenc`)
+
+What lives here: sptenc's `LICENSE` embedded (`sptenc.License`), for `sptenc --license`: a release is the binary alone.
+
+What to change carefully: go:embed only reaches the directory of its package and below: the one copy of `LICENSE` is embedded from there.
+
+### `cmd/concurrency-check/`
+
+What lives here: A program apart from sptenc, not in its releases: whether an encoder gives the same output two encodes at a time as alone, each encode in a process of its own through `pipeline.EncoderAdapter` (the lock of VideoToolbox's encodes is per process).
+
+What to change carefully: Its `verdict` must follow what sptenc assumes of each encoder: today VideoToolbox's encodes disturb each other, the others' do not.
 
 ## Critical files to read before changing anything
 
