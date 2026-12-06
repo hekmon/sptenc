@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -722,9 +721,9 @@ func processSegments(ctx context.Context, segmentsPaths []string, workingDir str
 	}
 	segmentQPmean, segmentQPstddev := results.GetMeanStdDev()
 	fmt.Fprintf(bypass, "\tSegment QP mean is %s with a standard deviation of %s.\n",
-		strconv.FormatFloat(segmentQPmean, 'f', -1, 64), strconv.FormatFloat(segmentQPstddev, 'f', -1, 64),
+		formatSearchFigure(segmentQPmean), formatSearchFigure(segmentQPstddev),
 	)
-	fmt.Fprintf(bypass, "\tWeighted global QP is %s.\n", strconv.FormatFloat(results.GlobalWeightedQP, 'f', -1, 64))
+	fmt.Fprintf(bypass, "\tWeighted global QP is %s.\n", formatSearchFigure(results.GlobalWeightedQP))
 	segmentsNoun := "segments"
 	if len(segmentsPaths) == 1 {
 		segmentsNoun = "segment"
@@ -751,8 +750,8 @@ func processSegments(ctx context.Context, segmentsPaths []string, workingDir str
 		results.TotalNbAttempts, attemptsNoun, results.TotalEncodedFrames, encodedFramesNoun, verb, len(segmentsPaths), segmentsNoun,
 		results.TotalSegmentsFrames, segmentsFramesNoun, possessive,
 	)
-	fmt.Fprintf(bypass, "\tAttempts ratio: x%s\n", strconv.FormatFloat(float64(results.TotalNbAttempts)/float64(len(segmentsPaths)), 'f', -1, 64))
-	fmt.Fprintf(bypass, "\tEncoded frames ratio: x%s\n", strconv.FormatFloat(float64(results.TotalEncodedFrames)/float64(results.TotalSegmentsFrames), 'f', -1, 64))
+	fmt.Fprintf(bypass, "\tAttempts ratio: x%s\n", formatSearchFigure(float64(results.TotalNbAttempts)/float64(len(segmentsPaths))))
+	fmt.Fprintf(bypass, "\tEncoded frames ratio: x%s\n", formatSearchFigure(float64(results.TotalEncodedFrames)/float64(results.TotalSegmentsFrames)))
 	fmt.Fprintf(bypass, "\tSegments encoding QP search done in %s.\n", duration.Round(time.Second))
 	// Merge encoded segments
 	fmt.Fprintln(bypass, "Merging segments...")
@@ -773,4 +772,13 @@ func processSegments(ctx context.Context, segmentsPaths []string, workingDir str
 	duration = time.Since(start)
 	fmt.Fprintf(bypass, "\tEncoded segments merged in %s.\n", duration.Round(time.Second))
 	return
+}
+
+// formatSearchFigure prints a figure of the search summary (a mean, a standard
+// deviation, a ratio) with two decimals, rounded to nearest. The division
+// producing it leaves sixteen digits that are noise, and a fixed count lines
+// the figures of several runs up: 44.00 says it is a mean, not a QP. Only the
+// print is rounded, what the caches and the tags receive is the value itself.
+func formatSearchFigure(v float64) string {
+	return fmt.Sprintf("%.2f", v)
 }
