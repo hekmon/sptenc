@@ -92,7 +92,9 @@ const MaxThreads = 1024
 //   - when config.Threads is below 0 or above MaxThreads, before the network is built and the feed
 //     called, whatever config.Scorer is;
 //   - when ctx is done: the window in progress, if any, is awaited, no other one runs, and the
-//     error is the cancellation (errors.Is ctx's cause);
+//     error is the cancellation (errors.Is ctx's cause: context.Canceled or
+//     context.DeadlineExceeded for a context cancelled without a cause of its own, that cause
+//     alone, and neither of the two, for one cancelled with a cause);
 //   - when the feed fails: the error wraps the feed's;
 //   - when the feed did not write the number of frames it reports, in whole frames;
 //   - when the scorer does not return one probability per frame of its window.
