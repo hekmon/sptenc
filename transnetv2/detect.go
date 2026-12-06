@@ -62,8 +62,9 @@ type DetectConfig struct {
 	// network computes, which is the case of a feed decoding the frames, and 0 otherwise.
 	//
 	// The function Physical of the package github.com/hekmon/sptenc/transnetv2/cores counts the
-	// physical cores the process can use; sptenc's child process gives that count here, unless
-	// the user set GOMAXPROCS.
+	// physical cores of the machine, never more than the logical CPUs the process may use (a process
+	// held to both logical CPUs of a few cores gets one per logical CPU); sptenc's child process
+	// gives that count here, unless the user set GOMAXPROCS.
 	Threads int
 }
 

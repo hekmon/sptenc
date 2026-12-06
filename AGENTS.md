@@ -29,7 +29,7 @@ This is a **closed-loop control system**, not a script that runs ffmpeg in a loo
 | `cmd/sptenc/` | The urfave/cli v3 commands, orchestration, live progress UI | UX changes, new commands, workflow modifications: see "`cmd/sptenc/`" below |
 | `mkvtoolnix/` | `mkvpropedit` wrapper: version check and track statistics tags | The sptenc tags are not built here: see "`mkvtoolnix/`" below |
 | `transnetv2/` | TransNetV2, the shot detector, in Go with NEON, AVX-512 and AVX2 kernels, weights embedded | Same bits on every platform, kernel choice, imports: see "`transnetv2/`" below |
-| `transnetv2/cores/` | `cores.Physical`: the physical cores a process can use, for a caller choosing `transnetv2.DetectConfig.Threads` | Not imported by `transnetv2`: see "`transnetv2/cores/`" below |
+| `transnetv2/cores/` | `cores.Physical`: the machine's physical cores, never more than the logical CPUs a process can use, for a caller choosing `transnetv2.DetectConfig.Threads` | Not imported by `transnetv2`: see "`transnetv2/cores/`" below |
 | module root (`license.go`, package `sptenc`) | sptenc's `LICENSE` embedded for `sptenc --license` | Where `LICENSE` is embedded from: see "Module root" below |
 | `cmd/concurrency-check/` | A program apart from sptenc, not in its releases: tests encoders' concurrency | Its `verdict`: see "`cmd/concurrency-check/`" below |
 
