@@ -441,8 +441,9 @@ func TestChildSaysItsThreads(t *testing.T) {
 // GOMAXPROCS of its environment when set, to 1,000 (a command ignoring the variable gives the
 // physical cores of the machine lowered to the child's GOMAXPROCS, which the runtime still sets
 // from the variable: the smaller of the two, which differs from 1,000 unless the machine has 1,000
-// physical cores or more, whatever CPUs this process is held to), otherwise the physical cores cores.Physical counts here, lowered
-// to transnetv2.MaxThreads.
+// physical cores or more, whatever CPUs this process is held to; where the cores can not be
+// counted, the command gives its GOMAXPROCS either way and this case tells nothing apart),
+// otherwise the physical cores cores.Physical counts here, lowered to transnetv2.MaxThreads.
 func TestChildCommandSaysItsThreads(t *testing.T) {
 	run := func(t *testing.T, env []string, want string) {
 		t.Helper()

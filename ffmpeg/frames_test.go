@@ -268,7 +268,7 @@ func TestFeedFramesStop(t *testing.T) {
 			t.Skipf("%s not found: %s", bin, err)
 		}
 	}
-	errWriter := errors.New("the helper is gone")
+	errWriter := errors.New("the reader is gone")
 	for _, tc := range []struct {
 		name        string
 		at          int
