@@ -5,11 +5,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -101,12 +104,16 @@ func TestFeedFramesCount(t *testing.T) {
 }
 
 // TestFeedFramesPixels feeds for real a clip of flat colours changing at known frames (red 0 to 6,
-// green 7 to 13, blue 14 to 25, grey 26 to 37), converted from RGB to 4:2:0 limited range with
-// BT.709's matrix and declared so: every pixel of frame N is the colour of frame N of the source,
-// within 4 codes. Measured: 3 at most (255 comes back as 252 to 254, 128 as 126: the YUV codes are
-// the exact BT.709 ones, the scaler's default conversion to RGB is that close). Relabelled without a
-// colour description, as scene detection relabels them (see WHY NO RELABELLING in FeedFrames), the
-// frames are converted with BT.601's matrix: red came out 230, green (18, 255, 8).
+// green 7 to 13, blue 14 to 25, grey 26 to 37), 4:2:0 limited range declared with BT.709's matrix:
+// every pixel of frame N is the colour of frame N of the source, within 4 codes. The test writes
+// the stored codes itself, the BT.709 limited range codes of each colour rounded (Y, U, V: red 63,
+// 102, 240; green 173, 42, 26; blue 32, 240, 118; grey 126, 128, 128), and checks that the clip
+// decodes to them: made by ffmpeg's conversion from RGB, the clip stored red as 62, 102 or 103,
+// 239, which the feed wrote as 250, 5 codes off. Measured with ffmpeg n9.0.2 on
+// linux/amd64: 2 codes at most (red 253, green 254, blue 253, grey 126: see WHY FFMPEG'S DEFAULT
+// CONVERSION TO RGB in FeedFrames). The same codes in a file declaring no matrix are converted
+// with BT.601's (see WHY NO RELABELLING in FeedFrames): red came out (231, 0, 1), green (18, 255,
+// 8).
 func TestFeedFramesPixels(t *testing.T) {
 	run := feedFramesTestTools(t)
 	dir := t.TempDir()
@@ -115,19 +122,34 @@ func TestFeedFramesPixels(t *testing.T) {
 		frames  int
 		r, g, b int
 	}{{"0xFF0000", 7, 255, 0, 0}, {"0x00FF00", 7, 0, 255, 0}, {"0x0000FF", 12, 0, 0, 255}, {"0x808080", 12, 128, 128, 128}}
-	var inputs []string
-	var filter strings.Builder
-	for i, colour := range colours {
-		inputs = append(inputs, "-f", "lavfi", "-i", "color=c="+colour.name+":size=320x240:rate=24:duration=1")
-		filter.WriteString("[" + strconv.Itoa(i) + ":v]format=rgb24,trim=end_frame=" + strconv.Itoa(colour.frames) + ",setpts=PTS-STARTPTS[c" + strconv.Itoa(i) + "];")
+	const width, height = 320, 240
+	var planes bytes.Buffer
+	for _, colour := range colours {
+		y, u, v := feedFramesBT709(colour.r, colour.g, colour.b)
+		for range colour.frames {
+			planes.Write(bytes.Repeat([]byte{y}, width*height))
+			planes.Write(bytes.Repeat([]byte{u}, width*height/4))
+			planes.Write(bytes.Repeat([]byte{v}, width*height/4))
+		}
 	}
-	for i := range colours {
-		filter.WriteString("[c" + strconv.Itoa(i) + "]")
+	yuv := filepath.Join(dir, "colours.yuv")
+	if err := os.WriteFile(yuv, planes.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	filter.WriteString("concat=n=" + strconv.Itoa(len(colours)) + ":v=1:a=0,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v]")
+	// the range and the matrix are set on the frames: unlabelled, ffmpeg converted the codes into
+	// those the file declares (red stored as 58, 105, 229)
 	clip := filepath.Join(dir, "colours.mkv")
-	run(append(inputs, "-filter_complex", filter.String(), "-map", "[v]", "-c:v", "ffv1",
-		"-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv", clip)...)
+	run("-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", strconv.Itoa(width)+"x"+strconv.Itoa(height), "-framerate", "24", "-i", yuv,
+		"-vf", "setparams=range=tv:colorspace=bt709", "-c:v", "ffv1",
+		"-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv", clip)
+	stored, err := exec.CommandContext(t.Context(), FFMPEGBinary, "-loglevel", "error", "-nostdin", "-i", clip,
+		"-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1").Output()
+	if err != nil {
+		t.Fatalf("decoding the clip to its stored codes: %s", err)
+	}
+	if !bytes.Equal(stored, planes.Bytes()) {
+		t.Fatalf("the clip does not decode to the codes written (%d bytes decoded, %d written)", len(stored), planes.Len())
+	}
 	frames, raw := feedFramesBytes(t, clip, false)
 	if frames != 38 {
 		t.Fatalf("%d frames written instead of 38", frames)
@@ -150,6 +172,15 @@ func TestFeedFramesPixels(t *testing.T) {
 			frame++
 		}
 	}
+}
+
+// feedFramesBT709 returns the BT.709 limited range codes of an 8-bit RGB colour, rounded:
+// Y = 16 + 219*Y', U = 128 + 224*(B'-Y')/1.8556, V = 128 + 224*(R'-Y')/1.5748, where
+// Y' = 0.2126*R' + 0.7152*G' + 0.0722*B' and R', G', B' are the components over 255.
+func feedFramesBT709(r, g, b int) (y, u, v byte) {
+	rf, gf, bf := float64(r)/255, float64(g)/255, float64(b)/255
+	luma := 0.2126*rf + 0.7152*gf + 0.0722*bf
+	return byte(math.Round(16 + 219*luma)), byte(math.Round(128 + 224*(bf-luma)/1.8556)), byte(math.Round(128 + 224*(rf-luma)/1.5748))
 }
 
 func feedFramesAbs(x int) int {
@@ -256,11 +287,108 @@ func (w *feedFramesStoppingWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// TestFeedFramesStop stops for real the feed of a long clip, the writer failing on its fifth frame,
-// the context cancelled on the third one, and the context cancelled while the writer stalls (the
-// reader of a child process which stopped reading): each call returns promptly with its cause (the
-// writer's error, context.Canceled), nothing is written after it, the ffmpeg process is gone
-// (reaped: ps does not know it anymore, not even as a zombie) and no goroutine is left. Skipped
+// feedFramesHeldContext is a context whose cancellation reaches the contexts derived from it only
+// when the test releases it: context.WithCancelCause registers a derived context through its
+// AfterFunc method, which holds the function instead of running it. Its Done is closed, and its
+// Err and cause set, by cancel; the derived contexts are cancelled by release. It embeds a context
+// of context.WithCancelCause, whose Err it gives and whose cause context.Cause finds through Value;
+// its Done is its own, closed after that context is cancelled, so that context.WithCancelCause
+// does not register a derived context with the embedded one but through AfterFunc.
+type feedFramesHeldContext struct {
+	context.Context
+	cancelCause context.CancelCauseFunc
+	done        chan struct{}
+	mu          sync.Mutex
+	held        []func()
+}
+
+func newFeedFramesHeldContext() *feedFramesHeldContext {
+	inner, cancelCause := context.WithCancelCause(context.Background())
+	return &feedFramesHeldContext{Context: inner, cancelCause: cancelCause, done: make(chan struct{})}
+}
+
+func (c *feedFramesHeldContext) Done() <-chan struct{} { return c.done }
+
+// cancel closes Done, Err and the cause (context.Canceled when nil) set first as the
+// context.Context contract requires, and runs none of the functions held.
+func (c *feedFramesHeldContext) cancel(cause error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.Context.Err() == nil {
+		c.cancelCause(cause)
+		close(c.done)
+	}
+}
+
+func (c *feedFramesHeldContext) AfterFunc(f func()) (stop func() bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	i := len(c.held)
+	c.held = append(c.held, f)
+	return func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		held := c.held[i] != nil
+		c.held[i] = nil
+		return held
+	}
+}
+
+// release runs the functions held and not stopped, which cancel the derived contexts.
+func (c *feedFramesHeldContext) release() {
+	c.mu.Lock()
+	held := c.held
+	c.held = make([]func(), len(held))
+	c.mu.Unlock()
+	for _, f := range held {
+		if f != nil {
+			f()
+		}
+	}
+}
+
+// feedFramesModuleGoroutines returns the stacks of the goroutines running code of this module or
+// started by it, by their header ("goroutine 42"), the caller's excepted.
+func feedFramesModuleGoroutines() map[string]string {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	stacks := make(map[string]string)
+	for i, stack := range strings.Split(string(buf), "\n\n") {
+		if i == 0 {
+			continue // the caller, listed first
+		}
+		if strings.Contains(stack, "github.com/hekmon/sptenc/") {
+			header, _, _ := strings.Cut(stack, " [")
+			stacks[header] = stack
+		}
+	}
+	return stacks
+}
+
+// TestFeedFramesStop stops for real the feed of a long clip: the writer failing on its fifth
+// frame, the context cancelled on the third one, the context cancelled while the writer stalls
+// (the reader of a child process which stopped reading), and the context cancelled on the third
+// frame with its cancellation held from the context FeedFrames derives from it (a context type
+// with an AfterFunc method, feedFramesHeldContext, released only once FeedFrames has returned):
+// the order in which a Write returns on the caller's Done before the derived context is
+// cancelled, which the standard library's contexts give only now and then. Held so, the context
+// is also cancelled with a cause of its own, which the error must wrap, and on the last frame of a
+// clip of 3, after which the next read finds the end of the stream: a check of the caller's
+// context made before each Write instead of after it let that call end without an error. Each
+// call returns promptly with its cause (the writer's error, context.Canceled, the caller's own
+// cause), nothing is written after it, the ffmpeg process is gone (reaped: ps does not know it
+// anymore, not even as a zombie; the clip of 3 frames may be written whole and its ffmpeg gone
+// before the last Write looks for it, which is then not checked) and no
+// goroutine is left: neither more goroutines than before the clip was made (taken after it, the
+// count held a goroutine of its ffmpeg run still ending, which hid one left by FeedFrames), nor
+// any goroutine running code of this module or started by it that was not there before. Skipped
 // without pgrep and ps.
 func TestFeedFramesStop(t *testing.T) {
 	run := feedFramesTestTools(t)
@@ -270,26 +398,55 @@ func TestFeedFramesStop(t *testing.T) {
 		}
 	}
 	errWriter := errors.New("the reader is gone")
+	standard := func(parent context.Context) (context.Context, func(), func()) {
+		ctx, cancel := context.WithCancel(parent)
+		return ctx, cancel, cancel
+	}
+	ownCause := errors.New("the caller's own cause")
+	held := func(cause error) func(context.Context) (context.Context, func(), func()) {
+		return func(context.Context) (context.Context, func(), func()) {
+			ctx := newFeedFramesHeldContext()
+			cancel := func() { ctx.cancel(cause) }
+			return ctx, cancel, func() { cancel(); ctx.release() }
+		}
+	}
+	cancelInWrite := func(ctx context.Context, cancel func()) error {
+		cancel()
+		<-ctx.Done()
+		return nil
+	}
 	for _, tc := range []struct {
 		name        string
+		clipFrames  int // 0 for the long clip
+		context     func(parent context.Context) (ctx context.Context, cancel, cleanup func())
 		at          int
-		stop        func(ctx context.Context, cancel context.CancelFunc) error
+		stop        func(ctx context.Context, cancel func()) error
 		wantErr     error
 		wantWritten int
 	}{
-		{"writer error", 5, func(context.Context, context.CancelFunc) error { return errWriter }, errWriter, 4},
-		{"context cancelled", 3, func(_ context.Context, cancel context.CancelFunc) error { cancel(); return nil }, context.Canceled, 3},
-		{"context cancelled while the writer stalls", 3, func(ctx context.Context, cancel context.CancelFunc) error {
+		{"writer error", 0, standard, 5, func(context.Context, func()) error { return errWriter }, errWriter, 4},
+		{"context cancelled", 0, standard, 3, func(_ context.Context, cancel func()) error { cancel(); return nil }, context.Canceled, 3},
+		{"context cancelled while the writer stalls", 0, standard, 3, func(ctx context.Context, cancel func()) error {
 			time.AfterFunc(300*time.Millisecond, cancel)
 			<-ctx.Done()
 			return nil
 		}, context.Canceled, 3},
+		{"context cancelled, its derived context not yet", 0, held(nil), 3, cancelInWrite, context.Canceled, 3},
+		{"context cancelled with its own cause, its derived context not yet", 0, held(ownCause), 3, cancelInWrite, ownCause, 3},
+		{"context cancelled on the last frame, its derived context not yet", 3, held(nil), 3, cancelInWrite, context.Canceled, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clip := feedFramesLongClip(t, run)
 			goroutines := runtime.NumGoroutine()
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
+			moduleBefore := feedFramesModuleGoroutines()
+			var clip string
+			if tc.clipFrames == 0 {
+				clip = feedFramesLongClip(t, run)
+			} else {
+				clip = filepath.Join(t.TempDir(), "short-"+strconv.FormatInt(time.Now().UnixNano(), 36)+".mkv")
+				run("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24", "-frames:v", strconv.Itoa(tc.clipFrames), "-c:v", "ffv1", clip)
+			}
+			ctx, cancel, cleanup := tc.context(t.Context())
+			defer cleanup()
 			var pid int
 			w := &feedFramesStoppingWriter{at: tc.at}
 			w.stop = func() error {
@@ -323,17 +480,28 @@ func TestFeedFramesStop(t *testing.T) {
 			if elapsed > 3*time.Second {
 				t.Errorf("FeedFrames took %v to return", elapsed)
 			}
-			if pid == 0 {
+			if pid == 0 && tc.clipFrames == 0 {
 				t.Fatal("no ffmpeg process found while it was feeding the frames")
 			}
-			if output, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output(); err == nil {
+			if output, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output(); pid != 0 && err == nil {
 				t.Errorf("the ffmpeg process %d is still there (state %s)", pid, strings.TrimSpace(string(output)))
 			}
-			for deadline := time.Now().Add(time.Second); runtime.NumGoroutine() > goroutines && time.Now().Before(deadline); {
+			left := func() (stacks []string) {
+				for header, stack := range feedFramesModuleGoroutines() {
+					if _, before := moduleBefore[header]; !before {
+						stacks = append(stacks, stack)
+					}
+				}
+				return
+			}
+			for deadline := time.Now().Add(time.Second); (runtime.NumGoroutine() > goroutines || len(left()) > 0) && time.Now().Before(deadline); {
 				time.Sleep(10 * time.Millisecond)
 			}
 			if n := runtime.NumGoroutine(); n > goroutines {
 				t.Errorf("%d goroutines left after FeedFrames, %d before", n, goroutines)
+			}
+			if stacks := left(); len(stacks) > 0 {
+				t.Errorf("%d goroutines of this module left after FeedFrames:\n%s", len(stacks), strings.Join(stacks, "\n\n"))
 			}
 		})
 	}

@@ -13,6 +13,8 @@ The measurements behind the quality, banding, search time, file size and disk sp
 9. [Minimum picture sizes](#minimum-picture-sizes)
 10. [Scene detectors per shot](#scene-detectors-per-shot)
 11. [TransNetV2's speed](#transnetv2s-speed)
+12. [TransNetV2's threads](#transnetv2s-threads)
+13. [TransNetV2's input frames](#transnetv2s-input-frames)
 
 ## Setup
 
@@ -782,3 +784,51 @@ B and C are within each other's spread: 16 goroutines on 32 threads of the runti
 Warm-up runs: 78.624 s and 63.454 s. The CPU and thread counts are those of the first timed run of each; sptenc's own process was at 5.5% and 5.6%. With one thread per physical core the detection took 0.814 times as long (579.1 against 471.6 frames/s, 1.23 times as fast), the medians farther apart than either set's spread.
 
 Read together: alone, the network runs about 10% faster on the 32 logical CPUs than on 16 threads, pinned one per core or not, with either kernel; with ffmpeg decoding beside it, the detection ran 21% faster with the child on 16 threads than on 32 (527.66 against 435.31 frames/s, the AVX2 kernel) and 23% faster with the AVX-512 kernel (579.1 against 471.6): the second logical CPU of each core is worth more to ffmpeg, whose CPU rose from 225% to 328% and from 242% to 376%, than to the network. 20 threads was the best measured on this machine (535.55 frames/s), within 2% of 16. Not measured: a machine without two logical CPUs per core, a source decoded in software (the episode decoded by ffmpeg in software ran 485.35 frames/s with the child on 32 threads, ffmpeg at 778%; not run on 16), another program using the CPU beside the detection.
+
+## TransNetV2's input frames
+
+The frames sptenc feeds the network (`ffmpeg.FeedFrames`) are converted to RGB and scaled to 48×27 by ffmpeg's default scaler, its default flags included, as TransNetV2's own frame extraction does them (see [TransNetV2](MANUAL.md#transnetv2)). Measured on 2026-12-06, whether the two give the same bytes and how far that default conversion is from the exact one.
+
+- **Machine:** the AMD Ryzen 9 9950X3D of [Setup](#setup), under WSL2, ffmpeg n9.0.2-22-g46d8f462ee-20261001 (a static build), every input decoded in software.
+- **The feed's command**, as `FeedFrames` builds it without a hardware decoder: `ffmpeg -hide_banner -nostats -loglevel level+warning -reinit_filter 0 -i FILE -map 0:v:0 -fps_mode passthrough -f rawvideo -pix_fmt rgb24 -s 48x27 pipe:1`. Its output through `FeedFrames` itself has the same SHA-256 as through the command, on the colour clips and the three ramps below.
+- **The official extraction's command:** TransNetV2's `inference/transnetv2.py` (commit `85cef72`), `ffmpeg.input(video_fn).output("pipe:", format="rawvideo", pix_fmt="rgb24", s="48x27")`, which ffmpeg-python runs as `ffmpeg -i FILE -f rawvideo -pix_fmt rgb24 -s 48x27 pipe:`; run with `-hide_banner -nostats -v error` added.
+- **The clips**, 8-bit, each with what ffprobe reads it declares:
+  - Three grey ramps, 320×240 at 24 fps, 220 frames, frame N holding Y = 16 + N and U = V = 128 on every pixel: `-f lavfi -i color=c=black:size=320x240:rate=24 -frames:v 220 -vf "format=PIXFMT,geq=lum=16+N:cb=128:cr=128,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709" -c:v ffv1` with the file labels `-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv`, PIXFMT `yuv420p`, `yuv422p` and `yuv444p`. Each decoded back to its pixel format: the codes written on all 220 frames. They declare the limited range and BT.709's matrix, primaries and transfer.
+  - The colour clip of `TestFeedFramesPixels`: 320×240 at 24 fps, 38 frames of flat colours (red 7, green 7, blue 12, grey 12), yuv420p planes of BT.709's limited range codes written as raw video (red 63/102/240, green 173/42/26, blue 32/240/118, grey 126/128/128), encoded to FFV1 with `setparams=range=tv:colorspace=bt709` on the frames; decoded back, the planes written. It declares the limited range and BT.709's matrix, no primaries nor transfer.
+  - The colour clip that test made before: the same colours converted from RGB by ffmpeg (`scale=out_color_matrix=bt709:out_range=tv,format=yuv420p`), FFV1, which stored red as Y 62, U 102 (103 on 320 of its 19,200 chroma samples), V 239. It declares what the clip above declares.
+  - A clip with motion and colour: `testsrc2=size=1280x720:rate=24:duration=10` (240 frames) in `yuv420p`, encoded by libx264 (`-crf 18`, given `-color_primaries bt709 -color_trc bt709 -colorspace bt709`), which declares the limited range and BT.709's matrix, no primaries nor transfer, and by FFV1, given no colour option, which declares the limited range and no matrix, primaries nor transfer.
+
+**The feed against the official extraction:**
+
+| Clip | Frames | SHA-256 of the feed's bytes | Official extraction |
+|---|---|---|---|
+| Grey ramp, 4:2:0 | 220 | `1c8ccf06…` | the same bytes |
+| Grey ramp, 4:2:2 | 220 | `1c8ccf06…` (the 4:2:0 ramp's) | the same bytes |
+| Grey ramp, 4:4:4 | 220 | `61eb6b76…` | the same bytes |
+| Colours, codes written | 38 | `271c37d6…` | the same bytes |
+| Colours, converted from RGB | 38 | `66c133d6…` | the same bytes |
+| `testsrc2`, H.264 | 240 | `1a32fe9a…` | the same bytes |
+| `testsrc2`, FFV1 | 240 | `97dc8127…` | the same bytes |
+
+**Against the exact conversion.** For a grey of luma Y with neutral chroma the exact conversion is round((Y − 16) · 255 / 219). Every pixel of every frame of the ramps came out as one grey, R = G = B. Number of the 220 luma values at each difference from the exact one:
+
+| Ramp | Default (the feed, the official extraction) | With `-sws_flags bicubic+full_chroma_int` |
+|---|---|---|
+| 4:2:0 | −2 on 170, −1 on 49, 0 on 1 (16 as 0, 126 as 126, 235 as 253) | 0 on 220 |
+| 4:2:2 | −2 on 170, −1 on 49, 0 on 1 (the 4:2:0 ramp's bytes) | 0 on 220 |
+| 4:4:4 | 0 on 220 (the bytes of `full_chroma_int`) | 0 on 220 |
+
+The colours, every pixel of each part one triple:
+
+| Clip | Default | With `full_chroma_int` |
+|---|---|---|
+| Codes written | red 253,0,0; green 0,254,0; blue 0,0,253; grey 126 | red 255,1,0; green 0,255,1; blue 1,0,255; grey 128 |
+| Converted from RGB | red 250,0,0; green 0,252,0; blue 0,0,251; grey 126 | red 253,0,0; green 1,254,0; blue 1,0,253 and 1,0,254; grey 128 |
+
+With the codes written, the default is 2 codes at most from the colours the codes were computed from, `full_chroma_int` 1. The 5 codes of red on the clip converted from RGB add the clip's codes, 1 below BT.709's on Y and V, to the default's offset.
+
+**Where the offset comes from.** For 4:2:0 and 4:2:2 inputs scaled to `rgb24`, libswscale outputs through lookup tables whose limited range luma offset is `yoffs = (fullRange ? 384 : 326) + YUVRGB_TABLE_LUMA_HEADROOM` (line 749 of `libswscale/yuv2rgb.c` in ffmpeg's n9.0.2 source, where it was read), about 1.78 codes below the exact one before rounding. A replay of those tables in Python (`ff_yuv2rgb_c_init_tables` and the lookup of `yuv2rgb_X_c_template`, BT.709's coefficient) gives the feed's bytes on all 220 values of the 4:2:0 and of the 4:2:2 ramp. Read and replayed, not traced in ffmpeg.
+
+**`full_chroma_int` is not adopted.** It gives the exact ramps, but other bytes than the official extraction's, which the network was validated on: adopting it would need the detection measured again.
+
+Not measured: hardware decoding, 10-bit and full range sources, other ffmpeg versions and builds, another machine (darwin/arm64 included), and the official extraction on a source whose timestamps do not fill the timeline (it leaves ffmpeg free to drop or repeat frames, the feed passes every frame through).

@@ -86,6 +86,20 @@ type FeedFramesConfig struct {
 // bytes of a tagged source change: on the 72 first frames of a 1280x720 BT.709 H.264 clip, 268,803
 // bytes of 279,936, up to 34 codes off.
 //
+// # WHY FFMPEG'S DEFAULT CONVERSION TO RGB
+//
+// The frames are converted to RGB and scaled by ffmpeg's default scaler, its default flags
+// included: the bytes of TransNetV2's own frame extraction (ffmpeg -i FILE -f rawvideo -pix_fmt
+// rgb24 -s 48x27 pipe:), the one the detector was validated on. The two wrote the same bytes on
+// seven clips: grey ramps of every limited range luma code in 8-bit 4:2:0, 4:2:2 and 4:4:4, flat
+// colours and testsrc2 (ffmpeg n9.0.2 on linux/amd64, decoded in software). The conversion is not
+// the exact one, round((Y-16)*255/219) for a grey: 1 to 2 codes darker on 219 of the 220 luma
+// values of the 4:2:0 and 4:2:2 ramps (235 as 253), a replay of libswscale's limited range tables
+// giving those two ramps' bytes, and exact on the 4:4:4 ramp. The scaler flag full_chroma_int gave
+// the exact ramps. The feed keeps the default: another conversion would feed the network other
+// bytes than the extraction it was validated on, and the detection would have to be measured
+// again. The commands, the clips and the tables: BENCHMARKS.md, TransNetV2's input frames.
+//
 // # WHY ONE FILTER GRAPH FOR EVERY FRAME
 //
 // -reinit_filter 0 does not change the bytes: on H.264 clips of 38 frames whose second part (from
@@ -142,6 +156,19 @@ type FeedFramesConfig struct {
 // write, forever. Closing the pipe instead makes it exit with status 224, but only after logging
 // seven errors (Broken pipe), which would reach RuntimeError for a failure already returned.
 // Killed, it logs nothing, and FeedFrames waits for it as for a normal end.
+//
+// # WHY CTX ITSELF IS CHECKED AFTER EACH WRITE
+//
+// ffmpeg is killed through a context derived from ctx, which the loop checks before reading each
+// frame. A cancellation of ctx closes ctx's Done before it reaches the contexts derived from it:
+// for the standard library's contexts a moment later, on the goroutine cancelling; for a context
+// type with an AfterFunc method, whenever that method runs the function it was given. In between,
+// a Write that returned on ctx's Done (a reader giving up when its caller cancels) was followed by
+// more frames, the derived context still live: with that order forced by a context type of the
+// test's own (TestFeedFramesStop), every frame of the clip was written. Once ctx's Done is closed
+// its Err is not nil (the context.Context contract), so checking ctx after each Write makes such a
+// Write the last. The derived context is then cancelled here, with ctx's cause, so that ffmpeg is
+// killed and waited for at once, not whenever the cancellation reaches it.
 func FeedFrames(ctx context.Context, config FeedFramesConfig) (frames int, err error) {
 	// Validate inputs
 	if config.Path == "" {
@@ -264,6 +291,10 @@ func FeedFrames(ctx context.Context, config FeedFramesConfig) (frames int, err e
 			break
 		}
 		frames++
+		if ctx.Err() != nil { // that Write was the last: see WHY CTX ITSELF IS CHECKED AFTER EACH WRITE
+			stop(context.Cause(ctx))
+			break
+		}
 		if config.FramesReport != nil && time.Since(lastReport) >= StatsPeriod {
 			config.FramesReport(frames)
 			lastReport, lastReported = time.Now(), frames
