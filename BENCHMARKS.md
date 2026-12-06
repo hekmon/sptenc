@@ -373,16 +373,79 @@ What they do not settle:
 
 ## Minimum picture sizes
 
-Below a minimum size, libvmaf can not measure a picture, and it does not always say so. Tested with libvmaf 3.2.1 the way sptenc's probe does: two frames of `testsrc2` at that size, in 10 bits, scored against themselves; a size passes when ffmpeg exits successfully with a report holding every metric the pass asks for. The sizes on each side of the limits found:
+Below a minimum size, libvmaf can not measure a picture, and it does not always say so. Tested with libvmaf 3.2.1 (commit f85a8536) on the first machine of [Setup](#setup), the one of every run of this document but the two it names, the way sptenc's probe does: two frames of `testsrc2` at that size, in 10 bits, scored against themselves; a size passes when ffmpeg exits successfully with a report holding every metric the pass asks for. The sizes on each side of the limits found, with the cause of each failure (below):
 
 | Pass | Passes | Fails |
 |---|---|---|
-| `vmaf_v1.0.16_3d0h` and `vmaf_v1.0.16_1d5h_2160`, the models sptenc selects | 216×160, 1864×160 | 216×159 (crash), 215×160 (no report, ffmpeg exits successfully), 1872×160 and 1920×160 (crash once the report is written) |
-| `vmaf_v1.0.16_5d0h`, phone | 472×266, 480×270 | 472×265, 470×264 (crash) |
-| `vmaf_v1.0.16_3d0h_2160`, 4K at 3 times the height | 566×318, 568×320 | 564×317 (crash) |
-| The banding measure, whatever the model | 216×160, 160×216 | 215×160, 215×215 (a report without frames, ffmpeg exits successfully) |
+| `vmaf_v1.0.16_3d0h` and `vmaf_v1.0.16_1d5h_2160`, the models sptenc selects | 216×160, 1864×160 | 216×159 (crash: SpEED), 215×160 (no report, ffmpeg exits successfully: libvmaf's refusal), 1872×160 and 1920×160 (crash once the report is written: CAMBI's window) |
+| `vmaf_v1.0.16_5d0h`, phone | 472×266, 480×270 | 472×265, 470×264 (crash: SpEED) |
+| `vmaf_v1.0.16_3d0h_2160`, 4K at 3 times the height | 566×318, 568×320 | 564×317 (crash: SpEED) |
+| The banding measure, whatever the model | 216×160, 160×216 | 215×160, 215×215 (a report without frames, ffmpeg exits successfully: libvmaf's refusal) |
 
 The banding measure needs 216 pixels on one side at least, as libvmaf's CAMBI requires (`libvmaf/src/feature/cambi.c`). The v1 models feed on CAMBI, hence their 216 pixels too: a v0 model, without CAMBI, scores 215×160.
+
+### The three causes
+
+Read in libvmaf's source at tag v3.2.1 (`libvmaf/src/feature/cambi.c` and `speed.c`); the same code is on its master branch at commit 69c81c9f (2026-11-30).
+
+- **libvmaf's refusals.** CAMBI's initialisation refuses pictures under 216 pixels on both sides (`cambi.c`, lines 503-508) and a window of 67 pixels or more (lines 580-585: the window squared must stay under 4,226, the size of a lookup table), which takes a width plus a height of 6,093 or more below 2,073,600 samples. It returns an error, the same on every platform: ffmpeg exits successfully, with no report or one without the metric, which the probe turns into an error. sptenc leaves these to libvmaf.
+- **CAMBI's window.** CAMBI works at 5 scales, each halving the picture (rounding up), with a window growing with the picture's width plus height. With the options of every pass of sptenc (a window of 65, the speed-up of `cambi_high_res_speedup=1080`, no working size set), for a picture of W×H luma samples:
+  - S = 1 if W·H ≥ 2,073,600, else 0 (lines 516-535);
+  - window = ⌊⌊65·(W+H)/375⌋/16⌋, halved when S = 1 (⌊(window+1)/2⌋), then made odd (lines 411-423);
+  - half window = ⌊window/2⌋ (line 1114);
+  - the picture at the last scale: ⌈W/2^(4+S)⌉ × ⌈H/2^(4+S)⌉ (lines 1279-1289);
+  - the window does not fit when the half window is larger than either side of that picture: 1864×160 and 1870×160 fit (half window 10, last height 10), 1871×160 and 1920×160 do not (11 against 10), nor 160×1900 (11 against a last width of 10), nor 7680×270 (S = 1, 21 against 9); 1920×1080, 3840×2160 and 7680×4320 fit.
+
+  The loops of `calculate_c_values` (lines 1128-1177) are bounded by the half window, not by the picture. When the half window is larger than the height, they process rows before row 0, reading and writing before the buffers of the picture, and count rows that are not in the picture into the histograms of the rows that are. When it is larger than the width, no access leaves the buffers (the columns are clamped, and the stride holds 32 samples at least), but columns that are not in the picture are counted: upstream measured another score at 64×1920 (15.950973, and 15.941469 with the loops bounded). That this leaves the score of a surviving run wrong, in either direction, is read in the source, not measured here. Reported upstream as issue 1628, fixed by pull request 1629, both open, the pull request not merged (2026-12-06). The recorded limit, 1864×160 passing and 1872×160 failing, is where the rule puts it.
+- **SpEED's ignored error.** SpEED, the chroma feature of the v1 models, works on the chroma planes (in 4:2:0 the luma sides halved, rounded down: `init_chroma`, `speed.c`, lines 1300-1303) scaled by the model's prescale (1 for the 1080p and 4K models, 0.6 for the phone ones, 0.5 for the 4K at 3 times the height ones) and rounded to the nearest integer, halves up, then divided by 16 and cut to blocks of 5 (`speed.c`, lines 1028-1057: `(int)(original * speed_prescale + 0.5)`, then shifted right by 4): a chroma side c leaves no block when ⌊c·prescale + 0.5⌋ is under 80. libvmaf prints `SpEED: image too small, operating width or height is 0` and returns an error, which `speed_init` ignores (line 1063), as `init_chroma` ignores `speed_init`'s (line 1325): its sizes wrap and it reads out of the picture. Reported upstream as pull request 1620, open, not merged (2026-12-06). This accounts for every other crash of the table, by their chroma heights: 216×159 (a chroma height of 79, ⌊79 + 0.5⌋ = 79), 472×265 and 470×264 (132, ⌊132·0.6 + 0.5⌋ = ⌊79.7⌋ = 79) and 564×317 (158, ⌊158·0.5 + 0.5⌋ = ⌊79.5⌋ = 79); and the sizes next to them pass: 216×160 (80), 472×266 (133, ⌊79.8 + 0.5⌋ = 80) and 566×318 (159, ⌊79.5 + 0.5⌋ = 80). The v0 models and the banding measure do not use SpEED.
+
+Neither out-of-bounds case is a refusal: what libvmaf does there depends on its build, which is why sptenc refuses both itself (see [the manual](MANUAL.md#models)). CAMBI's window is computed from the picture size, before ffmpeg is started, for every pass computing CAMBI (a model feeding on it, its fidelity score included, or the banding measure), in the probe and in every VMAF pass. SpEED's case is recognised by libvmaf's line in the error output of the probe, whatever ffmpeg's exit status and report.
+
+### The same sizes on an Apple M4 Max
+
+ffmpeg 9.1 with Homebrew's libvmaf 3.2.1 (the same source, commit f85a8536, which reports itself as 3.2.0), where CAMBI runs its C code (libvmaf v3.2.1 has no arm64 code for it). Each size was probed 30 times through sptenc's probe (`ffmpeg.VMAFProbe`, before the refusals above), 4 probes at a time, on a machine shared with other work (load average 7.7 to 17.6). Failures with a crash were all SIGBUS but at 7680×270 (SIGSEGV).
+
+| Pass | Size | Outcome of 30 probes |
+|---|---|---|
+| `vmaf_v1.0.16_3d0h`, model score | 320×180, 216×160, 1864×160, 3840×540 | 30 complete reports each |
+| | 1872×160, 1920×160 (window) | 30 complete reports each |
+| | 2056×160, 2400×160, 3000×160, 3840×180 (window) | 1, 4, 2 and 1 crashes, complete reports otherwise |
+| | 5000×200, 7680×270 (window) | 15 and 30 crashes |
+| | 160×1900 (window, the width direction) | 30 complete reports |
+| | 216×159, 1000×158, 1000×144 (SpEED) | 30 crashes each, SpEED's line in every one |
+| | 1920×158, 1920×144 (window and SpEED) | 30 crashes each, SpEED's line in every one but one at 1920×144 |
+| | 16×16, 215×160 (under 216) | 30 errors each, no report |
+| | 6000×160 (a window of 67) | 30 errors: `cambi: window_size 67 too large for reciprocal LUT`, then 69 |
+| `vmaf_v1.0.16_3d0h`, fidelity | 216×160 | 30 complete reports |
+| | 1920×160 (window) | 1 crash, 29 complete reports |
+| | 215×160 (under 216) | 30 errors |
+| `vmaf_v1.0.16_3d0h`, fidelity and banding | 1920×160, 3840×180 (window) | 4 and 22 crashes |
+| `vmaf_v1.0.16_1d5h_2160`, model score | 216×160, 1864×160 | 30 complete reports each |
+| | 1872×160 (window) | 2 crashes, 28 complete reports |
+| | 1920×160 (window) | 30 complete reports |
+| | 216×159 (SpEED) | 30 crashes, SpEED's line in every one |
+| `vmaf_v1.0.16_5d0h`, model score | 640×360, 472×266, 480×270 | 30 complete reports each |
+| | 320×180, 472×265, 470×264 (SpEED) | 30 crashes each, SpEED's line in every one |
+| `vmaf_v1.0.16_3d0h_2160`, model score | 640×360, 566×318, 568×320 | 30 complete reports each |
+| | 512×288, 564×317 (SpEED) | 30 crashes each, SpEED's line in every one |
+| The banding measure | 160×216, 216×160 | 30 complete reports each |
+| | 1920×160, 160×1900, 216×3000 (window) | 30 complete reports each |
+| | 2400×160, 3840×180 (window) | 1 crash each |
+| | 7680×270 (window) | 30 crashes |
+| | 160×215, 215×160, 215×215 (under 216), 6000×160, 160×6000 (a window of 67 or more) | 30 errors each, a report without frames |
+| `vmaf_v0.6.1`, model score | 215×160, 1920×160 | 30 complete reports each |
+| `vmaf_v0.6.1`, model score and banding | 216×160 | 30 complete reports |
+| | 1920×160, 3840×180 (window) | 30 complete reports, 10 crashes |
+| | 215×160 (under 216) | 30 errors |
+
+By hand, the probe's ffmpeg command with `vmaf_v1.0.16_3d0h` at 1920×160 wrote a complete report in 257 runs of 260, the same scores in each, and died of SIGBUS in 3. On the first machine (linux/amd64), the table above records a crash at 1872×160 and 1920×160.
+
+What this shows and what it does not:
+- libvmaf's refusals behaved the same in every run here, as the table above records them.
+- SpEED's case crashed in every run here, as on the first machine: by accident of the build, not by a refusal. Its line was printed in every one of those crashes but one, at 1920×144: where the line is missing, the probe judges by ffmpeg's exit status and the report.
+- The window's case crashed from 0 to 30 times in 30 depending on the size and on the number of CAMBI computations in the pass, and wrote a complete report otherwise: the crashes can not place the boundary here. That the window leaves the picture from 1871×160 and not at 1870×160 is read in libvmaf's source; the limit measured on the first machine (1864×160 passing, 1872×160 failing) agrees with it; it was not observed on this machine.
+- In the width direction, that no access leaves the buffers is read in the source, and the other score is upstream's measurement: neither was measured here.
+- The refusals of sptenc were not run on linux/amd64: that the sizes crashing there now come back as refusals is unverified there.
 
 ## Scene detectors per shot
 

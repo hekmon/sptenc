@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -551,10 +552,79 @@ func TestVMAFReport_Incomplete(t *testing.T) {
 	}
 }
 
-// TestVMAFProbeSize runs the real thing: the smallest picture libvmaf scores depends on the
-// model and on the pass, which is why the probe takes the size of the source and the passes of
-// the run (see VMAFProbeConfig). The failing cases were measured with libvmaf f85a8536: a
-// libvmaf scoring smaller pictures makes them pass, and the MANUAL figures need the same update.
+// TestCAMBIWindow holds the window rule to answers computed by hand from libvmaf v3.2.1's cambi.c
+// (see cambiWindow): the two sides of the boundary at a height of 160 and at a width of 180, the
+// height and the width too small, the speed-up on and off, and 4973x417, which fits only when the
+// window is halved before it is made odd.
+func TestCAMBIWindow(t *testing.T) {
+	for _, tc := range []struct {
+		width, height                 int
+		window, lastWidth, lastHeight int
+		fits                          bool
+	}{
+		{1864, 160, 21, 117, 10, true}, // half the window (10) equal to the last height
+		{1870, 160, 21, 117, 10, true},
+		{1871, 160, 23, 117, 10, false}, // half the window 11, the last height 10
+		{1872, 160, 23, 117, 10, false},
+		{1920, 160, 23, 120, 10, false},
+		{1920, 144, 23, 120, 9, false},
+		{3840, 180, 43, 240, 12, false},
+		{7680, 270, 43, 240, 9, false},  // 2,073,600 samples: the speed-up is on
+		{160, 1900, 23, 10, 119, false}, // the width direction
+		{180, 2219, 25, 12, 139, true},  // half the window (12) equal to the last width
+		{180, 2220, 27, 12, 139, false}, // half the window 13, the last width 12
+		{216, 160, 5, 14, 10, true},
+		{1919, 1080, 33, 120, 68, true}, // 2,072,520 samples: the speed-up is off
+		{1920, 1080, 17, 60, 34, true},  // the speed-up on
+		{3840, 2160, 33, 120, 68, true},
+		{7680, 4320, 65, 240, 135, true},
+		{4973, 417, 29, 156, 14, true}, // halved (58 to 29) then odd; odd first would give 59, then 30
+	} {
+		window, lastWidth, lastHeight, fits := cambiWindow(tc.width, tc.height)
+		if window != tc.window || lastWidth != tc.lastWidth || lastHeight != tc.lastHeight || fits != tc.fits {
+			t.Errorf("%dx%d: want a window of %d, %dx%d at the last scale, fits %t; got %d, %dx%d, %t",
+				tc.width, tc.height, tc.window, tc.lastWidth, tc.lastHeight, tc.fits, window, lastWidth, lastHeight, fits)
+		}
+		err := cambiWindowError(tc.width, tc.height)
+		if (err == nil) != tc.fits {
+			t.Errorf("%dx%d: the window fits %t, got the error %v", tc.width, tc.height, tc.fits, err)
+		}
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, ErrVMAFCAMBIWindow) {
+			t.Errorf("%dx%d: the error does not wrap ErrVMAFCAMBIWindow: %v", tc.width, tc.height, err)
+		}
+		for _, figure := range []string{fmt.Sprintf("%dx%d", tc.width, tc.height), fmt.Sprintf("of %d pixels", tc.window),
+			fmt.Sprintf("%dx%d picture of its last scale", tc.lastWidth, tc.lastHeight)} {
+			if !strings.Contains(err.Error(), figure) {
+				t.Errorf("%dx%d: %q missing from the error: %v", tc.width, tc.height, figure, err)
+			}
+		}
+	}
+}
+
+// probeOutcome is what TestVMAFProbeSize expects of a probe.
+type probeOutcome int
+
+const (
+	probeScores     probeOutcome = iota // a report holding every metric of the pass
+	probeLibVMAF                        // libvmaf's own refusal: an error wrapping neither sentinel
+	probeWindow                         // ErrVMAFCAMBIWindow
+	probeSpEEDSmall                     // ErrVMAFPicturesTooSmall
+	probeNotWindow                      // anything but ErrVMAFCAMBIWindow
+)
+
+// TestVMAFProbeSize runs the real thing: the smallest picture libvmaf scores depends on the model
+// and on the pass, which is why the probe takes the size of the source and the passes of the run
+// (see VMAFProbeConfig). Every size failing has a named cause: libvmaf's own refusal (CAMBI under
+// 216 pixels on both sides), the probe's refusal of a pass computing CAMBI on pictures its window
+// does not fit (before ffmpeg is started), or libvmaf's line saying the pictures are too small for
+// SpEED, the v1 models' chroma feature. The last two are refused by sptenc because what libvmaf
+// 3.2.1 does there depends on its build: at 1920x160 it crashed on linux/amd64 and wrote a complete
+// report in most runs on darwin/arm64. The figures are libvmaf 3.2.1's: a libvmaf scoring smaller
+// pictures turns the cases of its own refusals into successes, and the MANUAL figures need the same
+// update; one correcting its two defects leaves sptenc's refusals in place until they are removed.
 func TestVMAFProbeSize(t *testing.T) {
 	if _, err := exec.LookPath(FFMPEGBinary); err != nil {
 		t.Skipf("%s not found: %s", FFMPEGBinary, err)
@@ -562,42 +632,72 @@ func TestVMAFProbeSize(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	var (
-		original = VMAFMeasures{Original: true}
-		fidelity = VMAFMeasures{Fidelity: true}
-		banding  = VMAFMeasures{Banding: true}
+		original        = VMAFMeasures{Original: true}
+		fidelity        = VMAFMeasures{Fidelity: true}
+		banding         = VMAFMeasures{Banding: true}
+		originalBanding = VMAFMeasures{Original: true, Banding: true}
 	)
 	for _, tc := range []struct {
 		model         VMAFModel
 		modelCAMBI    bool
 		measures      VMAFMeasures
 		width, height int
-		ok            bool
+		want          probeOutcome
 	}{
-		{VMAFModelFHD, true, original, 320, 180, true},
-		{VMAFModelFHD, true, original, 16, 16, false},
-		{VMAFModelFHD, true, original, 1920, 160, false}, // wide enough to matter at this height
-		{VMAFModelPhone, true, original, 640, 360, true},
-		{VMAFModelPhone, true, original, 320, 180, false}, // scored by VMAFModelFHD above
-		{VMAFModelUHDFar, true, original, 640, 360, true},
-		{VMAFModelUHDFar, true, original, 512, 288, false},
+		{VMAFModelFHD, true, original, 320, 180, probeScores},
+		{VMAFModelFHD, true, original, 16, 16, probeLibVMAF},
+		// wide enough for CAMBI's window not to fit the height at this height, in every pass
+		// computing CAMBI; 1864 fits
+		{VMAFModelFHD, true, original, 1920, 160, probeWindow},
+		{VMAFModelFHD, true, fidelity, 1920, 160, probeWindow},
+		{VMAFModelFHD, true, banding, 1920, 160, probeWindow},
+		{VMAFModelV0FHD, false, originalBanding, 1920, 160, probeWindow},
+		// no CAMBI computed: not refused by the window, whatever libvmaf's v0 features do there
+		{VMAFModelV0FHD, false, original, 1920, 160, probeNotWindow},
+		{VMAFModelFHD, true, original, 1864, 160, probeScores},
+		{VMAFModelFHD, true, original, 1872, 160, probeWindow},
+		{VMAFModelFHD, true, original, 160, 1900, probeWindow}, // the width direction
+		// SpEED is too small there too: the window is refused first, ffmpeg not started
+		{VMAFModelFHD, true, original, 1920, 144, probeWindow},
+		{VMAFModelPhone, true, original, 640, 360, probeScores},
+		{VMAFModelPhone, true, original, 320, 180, probeSpEEDSmall}, // scored by VMAFModelFHD above
+		{VMAFModelUHDFar, true, original, 640, 360, probeScores},
+		{VMAFModelUHDFar, true, original, 512, 288, probeSpEEDSmall},
 		// CAMBI measures nothing when both sides are under 216 pixels: the fidelity pass writes
 		// no report, the banding pass reports nothing
-		{VMAFModelFHD, true, fidelity, 216, 160, true},
-		{VMAFModelFHD, true, fidelity, 215, 160, false},
-		{VMAFModelFHD, true, banding, 160, 216, true},
-		{VMAFModelFHD, true, banding, 160, 215, false},
+		{VMAFModelFHD, true, fidelity, 216, 160, probeScores},
+		{VMAFModelFHD, true, fidelity, 215, 160, probeLibVMAF},
+		{VMAFModelFHD, true, banding, 160, 216, probeScores},
+		{VMAFModelFHD, true, banding, 160, 215, probeLibVMAF},
 		// a v0 model scores such pictures, the banding feature beside it does not
-		{VMAFModelV0FHD, false, original, 215, 160, true},
-		{VMAFModelV0FHD, false, VMAFMeasures{Original: true, Banding: true}, 215, 160, false},
-		{VMAFModelV0FHD, false, VMAFMeasures{Original: true, Banding: true}, 216, 160, true},
+		{VMAFModelV0FHD, false, original, 215, 160, probeScores},
+		{VMAFModelV0FHD, false, originalBanding, 215, 160, probeLibVMAF},
+		{VMAFModelV0FHD, false, originalBanding, 216, 160, probeScores},
 	} {
 		_, err := VMAFProbe(ctx, VMAFProbeConfig{Model: tc.model, ModelCAMBI: tc.modelCAMBI, Measures: tc.measures,
 			Width: tc.width, Height: tc.height, ReportDir: dir})
 		if errors.Is(err, ErrVMAFModelUnavailable) {
 			t.Skipf("the libvmaf of %s does not know %s: %s", FFMPEGBinary, tc.model, err)
 		}
-		if (err == nil) != tc.ok {
-			t.Errorf("%s %+v at %dx%d: expected success %t, got %v", tc.model, tc.measures, tc.width, tc.height, tc.ok, err)
+		window, tooSmall := errors.Is(err, ErrVMAFCAMBIWindow), errors.Is(err, ErrVMAFPicturesTooSmall)
+		var ok bool
+		switch tc.want {
+		case probeScores:
+			ok = err == nil
+		case probeLibVMAF:
+			ok = err != nil && !window && !tooSmall
+		case probeWindow:
+			ok = window && !tooSmall
+		case probeSpEEDSmall:
+			ok = tooSmall && !window
+		case probeNotWindow:
+			ok = !window
+			if ok && err != nil {
+				t.Logf("%s %+v at %dx%d: not refused by the window, refused by libvmaf: %v", tc.model, tc.measures, tc.width, tc.height, err)
+			}
+		}
+		if !ok {
+			t.Errorf("%s %+v at %dx%d: expected outcome %d, got %v", tc.model, tc.measures, tc.width, tc.height, tc.want, err)
 		}
 	}
 	// no probe report left behind, crashes included
@@ -605,6 +705,108 @@ func TestVMAFProbeSize(t *testing.T) {
 		t.Fatal(err)
 	} else if len(entries) != 0 {
 		t.Errorf("probe reports left behind: %v", entries)
+	}
+	// the window is refused without starting ffmpeg: with an ffmpeg that does not exist, the
+	// sentinel comes back, where a size the window fits fails to start it
+	defer func(binary string) { FFMPEGBinary = binary }(FFMPEGBinary)
+	FFMPEGBinary = filepath.Join(t.TempDir(), "no-ffmpeg")
+	probe := func(width, height int) error {
+		_, err := VMAFProbe(ctx, VMAFProbeConfig{Model: VMAFModelFHD, ModelCAMBI: true, Measures: original,
+			Width: width, Height: height, ReportDir: dir})
+		return err
+	}
+	if err := probe(1920, 160); !errors.Is(err, ErrVMAFCAMBIWindow) {
+		t.Errorf("1920x160 without ffmpeg: want ErrVMAFCAMBIWindow, got %v", err)
+	}
+	if err := probe(1864, 160); err == nil || errors.Is(err, ErrVMAFCAMBIWindow) || !strings.Contains(err.Error(), "no-ffmpeg") {
+		t.Errorf("1864x160 without ffmpeg: want the failure to start it, got %v", err)
+	}
+	// nor started at all, rather than started and its outcome replaced: an ffmpeg standing in for
+	// the real one leaves a mark when it runs, absent after 1920x160, there after 1864x160 (unix
+	// only: the stand-in is a script)
+	if runtime.GOOS == "windows" {
+		return
+	}
+	standIn := t.TempDir()
+	mark := filepath.Join(standIn, "started")
+	FFMPEGBinary = filepath.Join(standIn, "ffmpeg")
+	if err := os.WriteFile(FFMPEGBinary, []byte(fmt.Sprintf("#!/bin/sh\n: > %q\nexit 1\n", mark)), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := probe(1920, 160); !errors.Is(err, ErrVMAFCAMBIWindow) {
+		t.Errorf("1920x160 with a stand-in ffmpeg: want ErrVMAFCAMBIWindow, got %v", err)
+	}
+	if _, err := os.Stat(mark); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("1920x160: ffmpeg was started (%v)", err)
+	}
+	if err := probe(1864, 160); err == nil || errors.Is(err, ErrVMAFCAMBIWindow) {
+		t.Errorf("1864x160 with a stand-in ffmpeg failing: want its failure, got %v", err)
+	}
+	if _, err := os.Stat(mark); err != nil {
+		t.Errorf("1864x160: the stand-in ffmpeg left no mark, so its absence proves nothing (%v)", err)
+	}
+}
+
+// speedTooSmallOutput is the error output of a real probe (vmaf_v1.0.16_5d0h at 320x180, ffmpeg 9.1
+// with libvmaf 3.2.1 on darwin/arm64), which then died of SIGBUS: libvmaf's line, without a newline.
+const speedTooSmallOutput = "libvmaf ERROR SpEED: image too small, operating width or height is 0"
+
+// TestVMAFTooSmallLine holds the detection of libvmaf's line to error outputs: one of a probe that
+// crashed after it, one of a probe refused by CAMBI without it (vmaf_v1.0.16_3d0h at 16x16, same
+// build), and one built from the real line among other lines, as a run ending successfully would
+// print it. A fake ffmpeg then prints the line, writes a complete report and exits successfully:
+// the probe fails all the same, and succeeds without the line (unix only: the fake is a script).
+func TestVMAFTooSmallLine(t *testing.T) {
+	const speedLine = "libvmaf ERROR SpEED: image too small, operating width or height is 0"
+	for _, tc := range []struct {
+		name, output, line string
+	}{
+		{"crashed after the line", speedTooSmallOutput, speedLine},
+		{"refused by CAMBI", "libvmaf ERROR vmaf_predict_score_at_index(): no feature 'cambi_hrs_1080_cmxv_17_vlt_0.06' at index 0\n" +
+			"[Parsed_libvmaf_2 @ 0x74c9400d80] problem getting pooled vmaf score.", ""},
+		{"successful run", "[Parsed_libvmaf_2 @ 0x74c9400d80] some other line\n" + speedLine + "\n[out#0/null @ 0x74c9400e00] another one\n", speedLine},
+	} {
+		if got := vmafTooSmallLine(tc.output); got != tc.line {
+			t.Errorf("%s: want %q, got %q", tc.name, tc.line, got)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake ffmpeg is a shell script")
+	}
+	dir := t.TempDir()
+	report := filepath.Join(dir, "complete.json")
+	if err := os.WriteFile(report, []byte(`{"version": "3.2.0", "frames": [`+
+		`{"frameNum": 0, "metrics": {"vmaf": 100.0}}, {"frameNum": 1, "metrics": {"vmaf": 100.0}}], `+
+		`"pooled_metrics": {"vmaf": {"min": 100.0, "max": 100.0, "mean": 100.0, "harmonic_mean": 100.0}}, "aggregate_metrics": {}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fake := func(name, stderr string) string {
+		path := filepath.Join(dir, name)
+		script := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in *log_path=*) p=$(printf '%%s' \"$a\" | sed 's/.*log_path=\\(.*\\):n_threads=.*/\\1/');; esac; done\n"+
+			"cp %q \"$p\" || exit 9\nprintf '%%s' %q >&2\nexit 0\n", report, stderr)
+		if err := os.WriteFile(path, []byte(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	defer func(binary string) { FFMPEGBinary = binary }(FFMPEGBinary)
+	reports := t.TempDir()
+	probe := func() error {
+		_, err := VMAFProbe(context.Background(), VMAFProbeConfig{Model: VMAFModelPhone, ModelCAMBI: true,
+			Measures: VMAFMeasures{Original: true}, Width: 320, Height: 180, ReportDir: reports})
+		return err
+	}
+	FFMPEGBinary = fake("ffmpeg-quiet", "")
+	if err := probe(); err != nil {
+		t.Fatalf("the fake ffmpeg's report should pass the probe without the line: %v", err)
+	}
+	FFMPEGBinary = fake("ffmpeg-too-small", speedLine)
+	err := probe()
+	if !errors.Is(err, ErrVMAFPicturesTooSmall) || errors.Is(err, ErrVMAFCAMBIWindow) {
+		t.Fatalf("want ErrVMAFPicturesTooSmall from a successful run printing the line, got %v", err)
+	}
+	if !strings.Contains(err.Error(), speedLine) || !strings.Contains(err.Error(), string(VMAFModelPhone)) {
+		t.Errorf("the error should quote libvmaf's line and name the model: %v", err)
 	}
 }
 
@@ -778,6 +980,88 @@ func TestVMAFCompute(t *testing.T) {
 	v0 := compute(VMAFModelV0FHD, false, VMAFMeasures{Fidelity: true, Original: true})
 	if got := round(v0.Pooled.Fidelity.HarmonicMean); got != 99.26 || v0.Pooled.Original != v0.Pooled.Fidelity {
 		t.Errorf("v0: want 99.26 for both scores, got %+v and %+v", v0.Pooled.Fidelity, v0.Pooled.Original)
+	}
+}
+
+// TestVMAFComputeCAMBIWindow runs the real thing on two files of 1920x160 pictures, which CAMBI's
+// window does not fit (see cambiWindow): a pass computing CAMBI is refused before libvmaf runs, no
+// report written, where a v0 model's score alone, computing none, is not refused by the window.
+// Either input is held to the window: with one of 1864x160, which it fits, the other is refused
+// all the same, named in the error, where ffmpeg would refuse inputs of different sizes itself.
+func TestVMAFComputeCAMBIWindow(t *testing.T) {
+	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	ctx := context.Background()
+	dir := t.TempDir()
+	clip := func(name, size string) string {
+		path := filepath.Join(dir, name)
+		if output, err := exec.CommandContext(ctx, FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i",
+			"testsrc2=size="+size+":rate=24", "-frames:v", "2", "-pix_fmt", "yuv420p", "-c:v", "ffv1", path).CombinedOutput(); err != nil {
+			t.Fatalf("failed to generate %s: %s\n%s", name, err, output)
+		}
+		return path
+	}
+	wideReference, wideDistorted := clip("reference.mkv", "1920x160"), clip("distorted.mkv", "1920x160")
+	fitting := clip("fitting.mkv", "1864x160")
+	reportPath := filepath.Join(dir, "report.json")
+	reference, distorted := wideReference, wideDistorted
+	compute := func(model VMAFModel, modelCAMBI bool, measures VMAFMeasures) error {
+		_, err := VMAFCompute(ctx, VMAFComputeConfig{
+			ReferencePath:  reference,
+			DistortedPath:  distorted,
+			InputFrameRate: "24",
+			NbFrames:       2,
+			ReportPath:     reportPath,
+			Model:          model,
+			ModelCAMBI:     modelCAMBI,
+			Measures:       measures,
+		})
+		if errors.Is(err, ErrVMAFModelUnavailable) {
+			t.Skipf("the libvmaf of %s does not know %s: %s", FFMPEGBinary, model, err)
+		}
+		return err
+	}
+	for _, tc := range []struct {
+		model      VMAFModel
+		modelCAMBI bool
+		measures   VMAFMeasures
+	}{
+		{VMAFModelFHD, true, VMAFMeasures{Fidelity: true}},
+		{VMAFModelFHD, true, VMAFMeasures{Fidelity: true, Original: true, Banding: true}},
+		{VMAFModelV0FHD, false, VMAFMeasures{Fidelity: true, Banding: true}},
+	} {
+		if err := compute(tc.model, tc.modelCAMBI, tc.measures); !errors.Is(err, ErrVMAFCAMBIWindow) {
+			t.Errorf("%s %+v: want ErrVMAFCAMBIWindow, got %v", tc.model, tc.measures, err)
+		}
+		if _, err := os.Stat(reportPath); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s %+v: a report was written (%v)", tc.model, tc.measures, err)
+		}
+	}
+	if err := compute(VMAFModelV0FHD, false, VMAFMeasures{Fidelity: true}); errors.Is(err, ErrVMAFCAMBIWindow) {
+		t.Errorf("%s alone computes no CAMBI and should not be refused by the window: %v", VMAFModelV0FHD, err)
+	} else if err != nil {
+		t.Logf("%s alone at 1920x160: not refused by the window, refused by libvmaf: %v", VMAFModelV0FHD, err)
+	}
+	os.Remove(reportPath)
+	// one input of each size: the one the window does not fit is refused, whichever it is
+	for _, tc := range []struct {
+		name                 string
+		reference, distorted string
+	}{
+		{"the reference", wideReference, fitting},
+		{"the distorted video", fitting, wideDistorted},
+	} {
+		reference, distorted = tc.reference, tc.distorted
+		err := compute(VMAFModelFHD, true, VMAFMeasures{Fidelity: true})
+		if !errors.Is(err, ErrVMAFCAMBIWindow) || !strings.HasPrefix(err.Error(), tc.name+": ") {
+			t.Errorf("%s of 1920x160, the other input of 1864x160: want ErrVMAFCAMBIWindow naming it, got %v", tc.name, err)
+		}
+		if _, err := os.Stat(reportPath); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s of 1920x160: a report was written (%v)", tc.name, err)
+		}
 	}
 }
 

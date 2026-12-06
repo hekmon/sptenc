@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -163,6 +164,108 @@ func TestSetupVMAF(t *testing.T) {
 			if strings.Contains(out.String(), saysNot) {
 				t.Errorf("%s: unexpected %q in:\n%s", tc.name, saysNot, out.String())
 			}
+		}
+	}
+}
+
+// TestPicturesCAMBIWindowRefused runs encode and vmaf for real on a 1920x160 source, pictures
+// CAMBI's window does not fit (see ffmpeg.VMAFProbeConfig): both stop at the check of the picture
+// size, with a fatal error naming the size, encode before its master is written (no master nor
+// segment in its temporary directory, kept by --debug) and vmaf before any VMAF pass (the error the
+// check's, not the pass's, the distorted file not counted, no report). The error of the check wraps
+// the probe's, starts with it, and says what a run computing no CAMBI is.
+func TestPicturesCAMBIWindowRefused(t *testing.T) {
+	encodeTools(t)
+	work := t.TempDir()
+	clip := filepath.Join(work, "wide.mkv")
+	if output, err := exec.CommandContext(t.Context(), ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=1920x160:rate=24", "-frames:v", "24", "-pix_fmt", "yuv420p", "-c:v", "ffv1", clip).CombinedOutput(); err != nil {
+		t.Fatalf("failed to make the clip: %s\n%s", err, output)
+	}
+	// what the picture size check adds to the probe's refusal of a score pass
+	const checkHint = "A run computing no CAMBI is not refused"
+	// the command's temporary directory, alone in its own
+	workingDir := func(base, log string) string {
+		t.Helper()
+		dirs, err := filepath.Glob(filepath.Join(base, "sptenc-*"))
+		if err != nil || len(dirs) != 1 {
+			t.Fatalf("expected the temporary directory of the command in %s, got %v (%v)\n%s", base, dirs, err, log)
+		}
+		return dirs[0]
+	}
+	// encode
+	encodeTmp := t.TempDir()
+	output := filepath.Join(work, "output.mkv")
+	log, err := runSptenc(t, []string{sptencBrightnessScorerEnv + "=1"}, "--"+debugFlagName, "encode",
+		"--"+encoderFlagName, string(ffmpeg.HEVCEncoderLibx265), "--"+statsCacheDirFlagName, filepath.Join(work, "cache"),
+		"--"+cacheProfileFlagName, "test", "--"+tmpDirFlagName, encodeTmp, clip, output)
+	if err == nil || !strings.Contains(log, "at 1920x160") || !strings.Contains(log, ffmpeg.ErrVMAFCAMBIWindow.Error()) {
+		t.Errorf("encode: want a failure naming 1920x160 and CAMBI's window, got %v\n%s", err, log)
+	}
+	entries, err := os.ReadDir(workingDir(encodeTmp, log))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".mkv") {
+			t.Errorf("encode wrote %s before refusing the source", entry.Name())
+		}
+	}
+	if _, err := os.Stat(output); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("encode wrote its output (%v)", err)
+	}
+	if !strings.Contains(log, checkHint) {
+		t.Errorf("encode: want the error of the picture size check (%q), got\n%s", checkHint, log)
+	}
+	// vmaf, the source as both files: refused by the check, not by its VMAF pass (which refuses
+	// such pictures too, with an error of its own), the distorted file not even counted
+	vmafTmp := t.TempDir()
+	log, err = runSptenc(t, nil, "--"+debugFlagName, "vmaf", "--"+tmpDirFlagName, vmafTmp, clip, clip)
+	if err == nil || !strings.Contains(log, "at 1920x160") || !strings.Contains(log, ffmpeg.ErrVMAFCAMBIWindow.Error()) {
+		t.Errorf("vmaf: want a failure naming 1920x160 and CAMBI's window, got %v\n%s", err, log)
+	}
+	if !strings.Contains(log, checkHint) {
+		t.Errorf("vmaf: want the error of the picture size check (%q), got\n%s", checkHint, log)
+	}
+	for _, later := range []string{"Counting the frames of the distorted file", "Computing VMAF...", "failed to compute VMAF"} {
+		if strings.Contains(log, later) {
+			t.Errorf("vmaf: %q printed, the check should have stopped it before\n%s", later, log)
+		}
+	}
+	if reports, err := filepath.Glob(filepath.Join(workingDir(vmafTmp, log), "*.json")); err != nil || len(reports) != 0 {
+		t.Errorf("vmaf wrote a report before refusing the source: %v (%v)", reports, err)
+	}
+	// the error of the check, as the commands get it: the refusal of the score pass of a model
+	// feeding on CAMBI, and of the banding pass of a v0 model with the CAMBI gate on, each starting
+	// with the window's refusal, which is sptenc's and not libvmaf's
+	gate, err := core.NewCAMBIChecker(1, core.CAMBIOffValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		setup vmafSetup
+		hint  string
+	}{
+		{vmafSetup{model: ffmpeg.VMAFModelFHD, modelCAMBI: true, score: ffmpeg.VMAFScoreFidelity}, "--" + vmafModelFlagName},
+		{vmafSetup{model: ffmpeg.VMAFModelV0FHD, score: ffmpeg.VMAFScoreFidelity, cambi: gate, reportBanding: true},
+			"--" + cambiMeanFlagName + " -1"},
+	} {
+		var checkErr error
+		cmd := &cli.Command{
+			Name:  "test",
+			Flags: []cli.Flag{&cli.StringFlag{Name: tmpDirFlagName, Value: t.TempDir()}},
+			Action: func(ctx context.Context, cmd *cli.Command) error {
+				checkErr = checkVMAFPictures(ctx, cmd, tc.setup, &ffmpeg.FFProbeBinaryStream{Width: 1920, Height: 160})
+				return nil
+			},
+		}
+		if err := cmd.Run(t.Context(), []string{"test"}); err != nil {
+			t.Fatal(err)
+		}
+		if !errors.Is(checkErr, ffmpeg.ErrVMAFCAMBIWindow) || !strings.HasPrefix(fmt.Sprint(checkErr), ffmpeg.ErrVMAFCAMBIWindow.Error()) ||
+			!strings.Contains(fmt.Sprint(checkErr), "1920x160") || !strings.Contains(fmt.Sprint(checkErr), tc.hint) {
+			t.Errorf("checkVMAFPictures with %s: want an error starting with ErrVMAFCAMBIWindow, naming 1920x160 and %s, got %v",
+				tc.setup.model, tc.hint, checkErr)
 		}
 	}
 }

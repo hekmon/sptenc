@@ -278,6 +278,13 @@ type vmafPass struct {
 	measures   VMAFMeasures
 }
 
+// computesCAMBI reports whether libvmaf computes CAMBI in the pass: the model feeds on it (its
+// fidelity score included, the clip applying to what CAMBI computed), or the banding is measured.
+// A model without CAMBI computes none for its score.
+func (p vmafPass) computesCAMBI() bool {
+	return p.modelCAMBI || p.measures.Banding
+}
+
 // validate refuses a pass measuring nothing, and a model name that can not be handed to libvmaf.
 func (p vmafPass) validate() error {
 	if !p.measures.Fidelity && !p.measures.Original && !p.measures.Banding {
@@ -341,6 +348,98 @@ func (p vmafPass) filter(reportPath string, threads int) string {
 }
 
 /*
+ * Picture sizes
+ */
+
+// ErrVMAFCAMBIWindow is returned by VMAFProbe and VMAFCompute, before ffmpeg is started, for a pass
+// computing CAMBI on pictures its window does not fit (see cambiWindow).
+var ErrVMAFCAMBIWindow = errors.New("libvmaf's banding measure (CAMBI) can not take pictures of this size")
+
+// ErrVMAFPicturesTooSmall is returned by VMAFProbe when libvmaf says the pictures are too small for
+// a feature of the model (see vmafTooSmallMarker), whatever ffmpeg's exit status and its report.
+var ErrVMAFPicturesTooSmall = errors.New("the pictures are too small for the features of the VMAF model")
+
+// cambiWindow tells whether CAMBI's window fits pictures of width×height luma samples, with the
+// options every pass of sptenc gives CAMBI: a window of 65 (libvmaf's default), the speed-up of
+// pictures of 1920×1080 samples or more, counted as width times height
+// (cambi_high_res_speedup=1080, the v1.0.16 models' and bandingFeature's), no working size set. It
+// returns the window, the picture at CAMBI's last scale, and whether the window fits it.
+//
+// # WHY
+//
+// CAMBI works at 5 scales, each halving the picture (rounding up), the first one already halved
+// with the speed-up, with a window growing with the width plus the height of the picture. When half
+// the window is larger than the height of the picture at the last scale, libvmaf 3.2.1 processes
+// rows before row 0: it reads and writes before its buffers, and counts rows that are not in the
+// picture into its histograms (calculate_c_values in libvmaf/src/feature/cambi.c, its loops
+// bounded by the window and not by the height). When it is larger than the width, the accesses stay
+// in the buffers but columns that are not in the picture are counted. Either way the banding
+// measured is not the one CAMBI defines, and what libvmaf does depends on its build (on
+// darwin/arm64, 1920x160 crashed 3 times in 260 runs and wrote a complete report otherwise): a
+// probe can not tell, the picture size can. Reported upstream (Netflix/vmaf issue 1628), unfixed in
+// a release. This copies the arithmetic of libvmaf v3.2.1's cambi.c: adjust_window_size (lines
+// 411-423) once the speed-up is kept or dropped (516-535), the half window (pad_size, 1114), the
+// scales (1279-1289) and the loops of calculate_c_values (1128-1177), where half the window equal
+// to a side stays in the picture. The computation is libvmaf's, in integers: the speed-up halves
+// the window before it is made odd.
+//
+// Pictures libvmaf refuses itself (under 216 samples on both sides, a window of 67 or more) are
+// not told apart: the rule says nothing of them, and libvmaf's refusal reaches the probe as its
+// own error.
+func cambiWindow(width, height int) (window, lastWidth, lastHeight int, fits bool) {
+	const (
+		cambiWindowSize    = 65          // DEFAULT_CAMBI_WINDOW_SIZE, cambi.c:42
+		cambiSpeedupPixels = 1920 * 1080 // CAMBI_HIGH_RES_SPEEDUP_THRESHOLD_1080p, cambi.c:61
+		cambiScales        = 5           // NUM_SCALES, cambi.c:72
+	)
+	speedup := width*height >= cambiSpeedupPixels
+	window = cambiWindowSize * (width + height) / 375 >> 4
+	if speedup {
+		window = (window + 1) >> 1
+	}
+	window |= 1
+	pad := window >> 1
+	lastWidth, lastHeight = width, height
+	for scale := range cambiScales {
+		if scale > 0 || speedup {
+			lastWidth, lastHeight = (lastWidth+1)>>1, (lastHeight+1)>>1
+		}
+	}
+	fits = pad <= lastWidth && pad <= lastHeight
+	return
+}
+
+// cambiWindowError returns the error of a pass computing CAMBI on pictures of width×height its
+// window does not fit, wrapping ErrVMAFCAMBIWindow, nil when it fits.
+func cambiWindowError(width, height int) error {
+	window, lastWidth, lastHeight, fits := cambiWindow(width, height)
+	if fits {
+		return nil
+	}
+	return fmt.Errorf("%w: at %dx%d, half its window (%d of %d pixels) reaches past the %dx%d picture of its last scale, "+
+		"where libvmaf reads samples outside the picture (before its buffers when the picture is too short). "+
+		"sptenc refuses such pictures to every pass measuring the banding or loading a model that feeds on CAMBI",
+		ErrVMAFCAMBIWindow, width, height, window>>1, window, lastWidth, lastHeight)
+}
+
+// vmafTooSmallMarker starts the line libvmaf prints when a picture is too small for SpEED, the
+// chroma feature of the v1 models (libvmaf/src/feature/speed.c): libvmaf 3.2.1 then ignores its own
+// error and reads outside the picture, ffmpeg crashing or not depending on the build. The line is
+// libvmaf's word that the pictures are too small, whatever happens next.
+const vmafTooSmallMarker = "SpEED: image too small"
+
+// vmafTooSmallLine returns the line of ffmpeg's error output holding vmafTooSmallMarker, empty
+// when there is none.
+func vmafTooSmallLine(output string) string {
+	for line := range strings.Lines(output) {
+		if strings.Contains(line, vmafTooSmallMarker) {
+			return strings.TrimSpace(line)
+		}
+	}
+	return ""
+}
+
+/*
  * Probe
  */
 
@@ -380,16 +479,25 @@ type VMAFProbeConfig struct {
 	Model      VMAFModel    // Model to load.
 	ModelCAMBI bool         // Whether the model feeds on CAMBI (see VMAFCAMBIProbe).
 	Measures   VMAFMeasures // What the pass measures: the probe runs the very pass a run uses.
-	// Size of the probe pictures, 1920x1080 when zero. Below a minimum size libvmaf crashes, or
-	// writes no report, or a report without some of the metrics asked for, ffmpeg exiting
-	// successfully, and that minimum depends on the model, on the aspect ratio and on the pass,
-	// which a fixed floor can not follow. Measured with libvmaf f85a8536 (a September 2026 build):
-	// the 1080p and 4K models of VMAFModels score 216x160 but not 1920x160 nor 3840x180, the phone
-	// models need 480x270 and the 4K at 3 picture heights ones 568x320 at 16:9. CAMBI, in the
-	// models and in the banding feature alike, measures nothing when the width and the height are
-	// both under 216 pixels (libvmaf's src/feature/cambi.c): a v0 model scores 215x160, but the
-	// banding feature beside it reports nothing. Probing with the size of the source and the
-	// passes of the run tells for sure, whatever the model and the libvmaf version.
+	// Size of the probe pictures, 1920x1080 when zero. libvmaf's minimum depends on the model, on
+	// the aspect ratio and on the pass, which a fixed floor can not follow: probing with the size of
+	// the source and the passes of the run tells, whatever the model and the libvmaf version, where
+	// libvmaf refuses a size itself. CAMBI, in the models and in the banding feature alike, refuses
+	// pictures under 216 pixels on both sides, and a window of 67 pixels or more (libvmaf's
+	// src/feature/cambi.c): ffmpeg exits successfully, with no report or a report without the
+	// metric, which the probe turns into an error (a v0 model scores 215x160, the banding feature
+	// beside it reports nothing). Two cases are not refusals, and what libvmaf 3.2.1 does there
+	// depends on its build (a crash, or a complete report: see BENCHMARKS.md, Minimum picture
+	// sizes), so the probe refuses them itself:
+	//   - a pass computing CAMBI on pictures its window does not fit (see cambiWindow): refused
+	//     with ErrVMAFCAMBIWindow before ffmpeg is started (1920x160 with the v1 models or the
+	//     banding feature, where 1864x160 fits);
+	//   - pictures too small for SpEED, the chroma feature of the v1 models, which libvmaf says
+	//     before it reads outside them (see vmafTooSmallMarker): refused with
+	//     ErrVMAFPicturesTooSmall, whatever ffmpeg's exit status and report (216x159 with the 1080p
+	//     and 4K models of VMAFModels, 472x265 with the phone ones, 564x317 with the 4K at 3 picture
+	//     heights ones). Where libvmaf does not print its line, the probe judges by ffmpeg's exit
+	//     status and the report.
 	Width, Height int
 	ReportDir     string           // Directory the JSON report of the probe is written to (and removed from).
 	Debug         func(msg string) // Optional debug logger.
@@ -400,7 +508,9 @@ type VMAFProbeConfig struct {
 // ffmpeg itself (no file needed), scored against themselves. Success is a report on disk holding
 // every metric of the pass for every frame: the exit code of ffmpeg is not to be trusted,
 // libvmaf errors have been seen leaving it at zero with no report written, or an incomplete one.
-// A model libvmaf does not know is reported with ErrVMAFModelUnavailable.
+// A model libvmaf does not know is reported with ErrVMAFModelUnavailable, pictures CAMBI's window
+// does not fit with ErrVMAFCAMBIWindow, and pictures libvmaf says are too small with
+// ErrVMAFPicturesTooSmall (see VMAFProbeConfig.Width).
 func VMAFProbe(ctx context.Context, config VMAFProbeConfig) (libvmafVersion string, err error) {
 	pass := vmafPass{model: config.Model, modelCAMBI: config.ModelCAMBI, measures: config.Measures}
 	if err = pass.validate(); err != nil {
@@ -408,6 +518,12 @@ func VMAFProbe(ctx context.Context, config VMAFProbeConfig) (libvmafVersion stri
 	}
 	if config.Width == 0 || config.Height == 0 {
 		config.Width, config.Height = vmafProbeWidth, vmafProbeHeight
+	}
+	// what libvmaf does with such pictures depends on its build: refused without running it
+	if pass.computesCAMBI() {
+		if err = cambiWindowError(config.Width, config.Height); err != nil {
+			return
+		}
 	}
 	report, err := runVMAFProbe(ctx, vmafProbePictures(config.Width, config.Height), pass, config.ReportDir, config.Debug)
 	if err != nil {
@@ -516,6 +632,15 @@ func runVMAFProbe(ctx context.Context, pictures string, pass vmafPass, reportDir
 	output := strings.TrimSpace(stderr.String())
 	if strings.Contains(output, vmafModelUnavailableMarker) {
 		err = fmt.Errorf("%w: %s", ErrVMAFModelUnavailable, output)
+		return
+	}
+	// libvmaf's word, before ffmpeg's exit status and the report: past that line, both are those of
+	// reads outside the pictures (see vmafTooSmallMarker)
+	if line := vmafTooSmallLine(output); line != "" {
+		err = fmt.Errorf("%w %s: libvmaf says %q", ErrVMAFPicturesTooSmall, pass.model, line)
+		if runErr != nil {
+			err = fmt.Errorf("%w (%s: %w)", err, FFMPEGBinary, runErr)
+		}
 		return
 	}
 	if runErr != nil {
@@ -706,6 +831,23 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 	}
 	// The videos of the inputs, as a software decode gives them
 	distortedVideo, referenceVideo := probeVideoStream(ctx, config.DistortedPath), probeVideoStream(ctx, config.ReferencePath)
+	// Pictures CAMBI's window does not fit are refused before libvmaf runs on them (see cambiWindow),
+	// on either input: ffmpeg refuses inputs of different sizes itself. An input whose size can not
+	// be read is left to ffmpeg.
+	if pass.computesCAMBI() {
+		for _, input := range []struct {
+			name  string
+			video *FFProbeBinaryStream
+		}{{"distorted video", distortedVideo}, {"reference", referenceVideo}} {
+			if input.video == nil || input.video.Width <= 0 || input.video.Height <= 0 {
+				continue
+			}
+			if err = cambiWindowError(input.video.Width, input.video.Height); err != nil {
+				err = fmt.Errorf("the %s: %w", input.name, err)
+				return
+			}
+		}
+	}
 	// Hardware-accelerated decoding, when requested and when the codec allows it, the pictures handed
 	// back in the pixel format of a software decode (see softwarePixelFormat)
 	distortedHW := HWDecoderConfig{}
