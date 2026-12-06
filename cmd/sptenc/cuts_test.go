@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,16 @@ func brightnessScorer(window []byte) []float32 {
 		out[j] = float32(float64(sum) / float64(len(frame)) / 255)
 	}
 	return out
+}
+
+// inProcessNetwork runs the network as transnetv2.Detect runs it in this process, scorer standing
+// for it: what the tests calling pipeline.DetectScenesTransNetV2 themselves give it to run the
+// network with.
+func inProcessNetwork(scorer transnetv2.Scorer) func(ctx context.Context, config transnetv2.DetectConfig) ([]float32, error) {
+	return func(ctx context.Context, config transnetv2.DetectConfig) ([]float32, error) {
+		config.Scorer = scorer
+		return transnetv2.Detect(ctx, config)
+	}
 }
 
 // cutsClip writes an FFV1 clip of n frames at 24 fps, 320x180 (a size libvmaf scores): dark ones (a
@@ -166,7 +177,7 @@ func TestEveryCutKept(t *testing.T) {
 	// the cuts and their scores, by the detection itself: where it places a cut is tested with the
 	// detection (pipeline's tests), the commands must cut where it does
 	all, err := pipeline.DetectScenesTransNetV2(t.Context(), pipeline.TransNetV2ScenesConfig{Path: clip,
-		Threshold: pipeline.SceneThresholdDefault, FrameRate: "24", Scorer: brightnessScorer})
+		Threshold: pipeline.SceneThresholdDefault, FrameRate: "24", RunNetwork: inProcessNetwork(brightnessScorer)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,8 +288,9 @@ func TestOneFrameEdgeSegments(t *testing.T) {
 // ffmpeg (DEBUG: Feed frames with: …, from inside pipeline.DetectScenesTransNetV2): the line is
 // printed before the detection starts, not once it returned. That order is the one of the writes:
 // the output is a pipe, where liveprogress writes each line as it is given, unbuffered, stdout and
-// stderr being one pipe. The network is replaced by brightnessScorer: the line says which code the
-// network runs on in the process, whatever scores the frames.
+// stderr being one pipe. The network is replaced by brightnessScorer in the child process running
+// it: the line is printed by sptenc, which starts that child from its own executable in its own
+// environment, whatever scores the frames.
 func TestDetectionSaysItsKernel(t *testing.T) {
 	clip := cutsClip(t, 24, map[int]byte{11: 255})
 	line := "\t" + kernelSentence(transnetv2.Kernel())

@@ -24,30 +24,36 @@ type TransNetV2ScenesConfig struct {
 	// HWDecoder decodes the frames fed to the network (the decoders incompatible with the codec
 	// of the input are ignored by ffmpeg.FeedFrames: software decode).
 	HWDecoder ffmpeg.HWDecoderConfig
-	// Scorer computes the probabilities of each window of frames: nil for the network with its
-	// embedded weights, the only scorer outside tests (see transnetv2.DetectConfig.Scorer).
-	Scorer transnetv2.Scorer
+	// RunNetwork runs the network on the frames of the feed it is given and returns their
+	// probabilities, as transnetv2.Detect does: sptenc gives it the function running the network
+	// in a child process of its own (cmd/sptenc), tests transnetv2.Detect itself with a scorer of
+	// their own. It must not be nil: a default running the network in this process would run it
+	// at the priority of the caller without a word, where the child runs at the idle level.
+	RunNetwork func(ctx context.Context, config transnetv2.DetectConfig) ([]float32, error)
 	// Reporting
 	Debug        func(msg string)
 	RuntimeError func(err error) // non fatal errors
 	// FramesFedReport is given the number of frames fed to the network so far (see
 	// ffmpeg.FeedFramesConfig.FramesReport), ProbabilitiesReport the number of probabilities
-	// computed so far (see transnetv2.DetectConfig.ProgressReport). The network works on windows
-	// of frames: the probabilities trail the frames fed by up to 75 frames, and only they tell how
-	// much of the detection is done. Both are called on the goroutine of the call, while it runs.
+	// computed so far (see transnetv2.DetectConfig.ProgressReport, given to RunNetwork). The
+	// network works on windows of frames, so the probabilities trail the frames fed, and only they
+	// tell how much of the detection is done. Each is called by one goroutine at a time, never
+	// after the call returned: the feed's for FramesFedReport, the one RunNetwork reports on for
+	// ProbabilitiesReport.
 	FramesFedReport     func(frames int)
 	ProbabilitiesReport func(probabilities int)
 }
 
 // DetectScenesTransNetV2 detects the scenes of a file with TransNetV2: every frame of its first
-// video stream is decoded and scaled by ffmpeg (ffmpeg.FeedFrames) into the network
-// (transnetv2.Detect), whose probabilities are turned into cuts (transnetv2.Cuts). It returns the
+// video stream is decoded and scaled by ffmpeg (ffmpeg.FeedFrames) into the network, run by
+// config.RunNetwork, whose probabilities are turned into cuts (transnetv2.Cuts). It returns the
 // scenes whose score reaches config.Threshold, every one of them, ordered, each with Frame the
 // index (from 0) of the first frame of the new scene, Start the time of that frame from the first
 // frame, and Score. encode and split cut at every one: no minimum segment length, no merge.
 //
-// It fails when the feed does (ffmpeg, a picture change mid-stream refused, see ffmpeg.FeedFrames)
-// and when ctx is done, with the cause of each.
+// It fails without config.RunNetwork, before ffmpeg is started, when the feed does (ffmpeg, a
+// picture change mid-stream refused, see ffmpeg.FeedFrames), when the network does, and when ctx
+// is done, with the cause of each.
 //
 // # WHY THE FRAME INDEX IS THE ONE OF THE FEED
 //
@@ -78,6 +84,10 @@ func DetectScenesTransNetV2(ctx context.Context, config TransNetV2ScenesConfig) 
 	if _, err = core.FramesDuration(0, config.FrameRate); err != nil {
 		return
 	}
+	if config.RunNetwork == nil {
+		err = errors.New("the RunNetwork function cannot be nil")
+		return
+	}
 	feed := func(ctx context.Context, frames io.Writer) (int, error) {
 		return ffmpeg.FeedFrames(ctx, ffmpeg.FeedFramesConfig{
 			Path:            config.Path,
@@ -97,9 +107,8 @@ func DetectScenesTransNetV2(ctx context.Context, config TransNetV2ScenesConfig) 
 		})
 	}
 	// Detect
-	probabilities, err := transnetv2.Detect(ctx, transnetv2.DetectConfig{
+	probabilities, err := config.RunNetwork(ctx, transnetv2.DetectConfig{
 		Feed:           feed,
-		Scorer:         config.Scorer,
 		ProgressReport: config.ProbabilitiesReport,
 	})
 	if err != nil {

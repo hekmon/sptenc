@@ -1,8 +1,10 @@
-// Package transnetv2 runs TransNetV2, a neural network finding shot boundaries, inside sptenc: its
+// Package transnetv2 runs TransNetV2, a neural network finding shot boundaries, for sptenc: its
 // forward pass in Go (network.go), its matrix products in assembly where the architecture has a
 // kernel (see THE ASSEMBLY KERNELS), the windows it is run on (Detect), its weights embedded in the
-// binary (weights.go), and the probabilities turned into cuts (Cuts).
-// pipeline.DetectScenesTransNetV2 is its caller, feeding it the frames ffmpeg decodes.
+// binary (weights.go), and the probabilities turned into cuts (Cuts). sptenc runs Detect in a
+// child process of its own (the transnetv2-probabilities command of cmd/sptenc), fed the frames
+// ffmpeg decodes through its standard input; the package is a library, and how a program runs it
+// is that program's business.
 //
 // The network is the one of seedvr2x's transnetv2_pytorch.py, TransNetV2's official PyTorch port
 // (soCzech/TransNetV2, inference-pytorch), built with its defaults, of which only the single-frame

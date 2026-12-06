@@ -24,8 +24,13 @@ const (
 )
 
 var (
-	// ProcessPriority will be applied to all commands ran by the ffmpeg package
-	ProcessPriority = processpriority.BelowNormal
+	// ProcessPriority is asked for every long run of the ffmpeg package (the encodes, the master,
+	// the VMAF passes, the frames of the scene detection...): the idle level, the one of every heavy
+	// process sptenc starts (the network of the scene detection and mkvpropedit included), so that
+	// the machine stays responsive. A process at that level asking for a higher one is refused
+	// without privileges: sptenc run under nice 19 would see every call fail if it asked for nice 5,
+	// where asking for 19 is no rise.
+	ProcessPriority = processpriority.Idle
 	// NbThreadsToUse is the number of CPU threads to use when auto threading can not be used
 	NbThreadsToUse = runtime.NumCPU()
 )

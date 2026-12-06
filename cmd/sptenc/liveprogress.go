@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -246,10 +247,10 @@ func liveSegmentsMasters(ctx context.Context, segments, masters []string, durati
 	return
 }
 
-// sceneScorer computes the probabilities of each window of frames the scene detection scores: nil
-// for TransNetV2's network with its embedded weights, the only scorer outside tests, which give
-// the commands, run for real, a scorer telling which frame each probability belongs to (see
-// pipeline.TransNetV2ScenesConfig.Scorer).
+// sceneScorer computes the probabilities of each window of frames the scene detection scores, in
+// the child process running the network (probabilitiesCommand, the only reader): nil for
+// TransNetV2's network with its embedded weights, the only scorer outside tests, which give the
+// child, run for real, a scorer telling which frame each probability belongs to.
 var sceneScorer transnetv2.Scorer
 
 // liveDetectScenes detects the scenes of a file at the threshold given, with a progress bar (see
@@ -259,15 +260,23 @@ var sceneScorer transnetv2.Scorer
 // computed from. The frames are converted to RGB as each declares, an RGB source not converted at
 // all: the matrix an RGB source is converted to YUV with is the master's and the final VMAF's
 // business, not the detection's. Before the detection starts, it prints which code computes the
-// network (kernelSentence), once per call.
+// network (kernelSentence), once per call: this process's, the child running the network being
+// this very executable in the same environment.
+//
+// The network runs in a child process, this executable started again (os.Executable, not a
+// lookup in the PATH) as probabilitiesCommand, at the idle priority (see runNetworkInChild): there
+// is no other way, a failure to start it fails the detection.
 //
 // # WHAT THE BAR SHOWS
 //
 // The work is done when the network has given a probability for every frame, so the bar follows
-// the probabilities computed, against the frames the source is expected to hold (its duration at
-// its frame rate: the exact count is only known once decoded). The frames fed are shown next to
-// them: the network works on windows of frames, and the probabilities trail the frames fed by up
-// to 75 frames (see transnetv2.Detect), so the two differ during the run and meet at its end.
+// the probabilities received from the child, against the frames the source is expected to hold
+// (its duration at its frame rate: the exact count is only known once decoded). The frames fed,
+// the frames ffmpeg decoded and the feed wrote to the relay towards the child, are shown next to
+// them: the
+// network works on windows of frames, and the probabilities trail the frames fed by the frames
+// waiting in the relay, the pipes and the child (see runNetworkInChild), so the two differ during
+// the run and meet at its end.
 func liveDetectScenes(ctx context.Context, path string, threshold float64, totalDuration time.Duration,
 	frameRate string, debug bool, decoder ffmpeg.HWDecoderConfig) (scenes []ffmpeg.Scene, err error) {
 	// which code computes the network, before it starts: where there is no assembly kernel, what
@@ -295,21 +304,27 @@ func liveDetectScenes(ctx context.Context, path string, threshold float64, total
 		}),
 	)
 	defer liveprogress.RemoveBar(bar)
-	// Execute scene detection
+	// Execute scene detection, the network in a child process: this very executable
+	executable, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("finding the sptenc executable to run TransNetV2 with: %w", err)
+	}
+	debugReport := func(s string) {
+		if debug {
+			fmt.Fprintf(liveprogress.Bypass(), "DEBUG: %s\n", s)
+		}
+	}
+	runtimeError := func(err error) {
+		fmt.Fprintf(liveprogress.Bypass(), "ERROR: %s\n", err)
+	}
 	return pipeline.DetectScenesTransNetV2(ctx, pipeline.TransNetV2ScenesConfig{
-		Path:      path,
-		Threshold: threshold,
-		FrameRate: frameRate,
-		HWDecoder: decoder,
-		Scorer:    sceneScorer,
-		Debug: func(s string) {
-			if debug {
-				fmt.Fprintf(liveprogress.Bypass(), "DEBUG: %s\n", s)
-			}
-		},
-		RuntimeError: func(err error) {
-			fmt.Fprintf(liveprogress.Bypass(), "ERROR: %s\n", err)
-		},
+		Path:            path,
+		Threshold:       threshold,
+		FrameRate:       frameRate,
+		HWDecoder:       decoder,
+		RunNetwork:      childNetworkRunner(executable, runtimeError, debugReport),
+		Debug:           debugReport,
+		RuntimeError:    runtimeError,
 		FramesFedReport: func(frames int) { fed.Store(int64(frames)) },
 		ProbabilitiesReport: func(probabilities int) {
 			scored.Store(int64(probabilities))

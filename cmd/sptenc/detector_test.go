@@ -25,7 +25,7 @@ func TestNewSceneCuts(t *testing.T) {
 }
 
 // TestNoDetectorPathFlag: --transnetv2-path, the path of the helper TransNetV2 ran in before it
-// ran inside sptenc, is an unknown flag, for sptenc and for a command.
+// was built into sptenc, is an unknown flag, for sptenc and for a command.
 func TestNoDetectorPathFlag(t *testing.T) {
 	for _, args := range [][]string{
 		{"sptenc", "--transnetv2-path", "/x", "check"},
@@ -59,7 +59,8 @@ func pathWithFFmpegOnly(t *testing.T) string {
 }
 
 // TestDetectionNeedsNoExecutable runs split --list-scenes for real, the network included, with
-// nothing in the PATH but ffmpeg and ffprobe: the detection looks up no executable of its own, and
+// nothing in the PATH but ffmpeg and ffprobe: the detection looks up no executable of its own in
+// the PATH (the child running the network is sptenc's own executable, found by os.Executable), and
 // neither does the start-up check of split (its Before, its Action replaced), where TransNetV2 used
 // to need its helper. Then the start-up of encode, given a file, the other command detecting
 // scenes, run for real in a process of its own (sptencBeforeEnv), mkvpropedit added to the PATH as
@@ -141,7 +142,7 @@ func TestDetectionNeedsNoExecutable(t *testing.T) {
 }
 
 // TestCheckListsNoDetector runs check for real: it lists no scene detector helper, TransNetV2
-// running inside sptenc. Its tables are printed whatever tools are there.
+// being built into sptenc. Its tables are printed whatever tools are there.
 func TestCheckListsNoDetector(t *testing.T) {
 	description := strings.ToLower(checkCommand.Description)
 	if strings.Contains(description, "transnetv2") || strings.Contains(description, "helper") {

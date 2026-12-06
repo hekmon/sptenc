@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hekmon/sptenc/transnetv2"
 
@@ -35,7 +38,96 @@ const beforeOnlyPassed = "start-up passed, action not run"
 // clip made of flat bright frames among dark ones then fall where the test put them.
 const sptencBrightnessScorerEnv = "SPTENC_TEST_BRIGHTNESS_SCORER"
 
+// sptencBlockingScorerEnv makes the child process of a detection (probabilitiesCommand) score
+// with a scorer that never returns from its first window: the child then neither ends nor writes,
+// and only a kill ends it.
+const sptencBlockingScorerEnv = "SPTENC_TEST_BLOCKING_SCORER"
+
+// sptencChildFaultEnv makes the child process of a detection misbehave, as its value says:
+//   - childFaultExit3: on its first window, it writes childFaultLine to its standard error and
+//     ends with status 3;
+//   - childFaultExit0: on its first window, it ends with status 0;
+//   - childFaultExtraBytes: once done, it writes 3 bytes more to its standard output;
+//   - childFaultOneShort: it holds back the last probability it writes.
+//
+// The last two score as sptencBrightnessScorerEnv says, the network otherwise.
+const sptencChildFaultEnv = "SPTENC_TEST_CHILD_FAULT"
+
+const (
+	childFaultExit3      = "exit-3"
+	childFaultExit0      = "exit-0"
+	childFaultExtraBytes = "extra-bytes"
+	childFaultOneShort   = "one-short"
+	// childFaultLine is what the child of childFaultExit3 writes to its standard error.
+	childFaultLine = "the child of the test fails on purpose"
+)
+
+// sleepForever is a scorer that never returns. It sleeps, not waits on a channel: with every
+// goroutine of the process waiting, the runtime would end it as a deadlock.
+func sleepForever([]byte) []float32 {
+	time.Sleep(math.MaxInt64)
+	return nil
+}
+
+// runChild runs main as the child process of a detection, the test binary started by
+// runNetworkInChild with probabilitiesCommandName as its first argument: the markers of the scorer
+// and of the faults applied, never the tests. It does not return.
+func runChild() {
+	if os.Getenv(sptencBrightnessScorerEnv) != "" {
+		sceneScorer = brightnessScorer
+	}
+	if os.Getenv(sptencBlockingScorerEnv) != "" {
+		sceneScorer = sleepForever
+	}
+	var heldBack chan struct{}
+	stdout := os.Stdout
+	switch os.Getenv(sptencChildFaultEnv) {
+	case childFaultExit3:
+		sceneScorer = func([]byte) []float32 {
+			fmt.Fprintln(os.Stderr, childFaultLine)
+			os.Exit(3)
+			return nil
+		}
+	case childFaultExit0:
+		sceneScorer = func([]byte) []float32 {
+			os.Exit(0)
+			return nil
+		}
+	case childFaultOneShort:
+		// the child writes into a pipe, copied to the real standard output but for its last 4 bytes
+		r, w, err := os.Pipe()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		os.Stdout = w
+		heldBack = make(chan struct{})
+		go func() {
+			defer close(heldBack)
+			data, _ := io.ReadAll(r)
+			_, _ = stdout.Write(data[:max(0, len(data)-4)])
+		}()
+	}
+	main() // returns once the command succeeded, exits otherwise
+	switch os.Getenv(sptencChildFaultEnv) {
+	case childFaultExtraBytes:
+		_, _ = stdout.Write([]byte{1, 2, 3})
+	case childFaultOneShort:
+		os.Stdout.Close()
+		<-heldBack
+	}
+	os.Exit(0)
+}
+
+// TestMain runs, by the first argument or the environment of the test binary, the child process
+// of a detection (runChild), sptenc itself (sptencMainEnv), the start-up of a command
+// (sptencBeforeEnv), or the tests. The child comes first, whatever the environment: a detection
+// run by a test starts the test binary itself (os.Executable), which must run the child command
+// and never the tests, again and again.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == probabilitiesCommandName {
+		runChild()
+	}
 	if os.Getenv(sptencMainEnv) != "" {
 		if os.Getenv(sptencBrightnessScorerEnv) != "" {
 			sceneScorer = brightnessScorer

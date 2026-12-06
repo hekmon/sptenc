@@ -29,7 +29,7 @@ var fallbackTests = map[string][]string{
 	".": {
 		"TestProbabilitiesSHA256", "TestProbabilitiesSHA256AtEveryThreadCount", "TestProbabilitiesSHA256WithoutFusion",
 		"TestParityWithTorch", "TestSameBitsWhateverTheThreads", "TestNoArchitectureMath",
-		"TestWindowing", "TestBoundedMemory", "TestDetectFailures", "TestDetectCancel",
+		"TestWindowing", "TestNewProbabilities", "TestBoundedMemory", "TestDetectFailures", "TestDetectCancel",
 		"TestWeightsEmbedded", "TestWeightsLoading", "TestNetworkLeavesNothing", "TestKernelReported",
 	},
 	"../pipeline": {"TestDetectScenesTransNetV2Failures", "TestDetectScenesTransNetV2Cancel"},

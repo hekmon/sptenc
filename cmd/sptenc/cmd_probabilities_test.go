@@ -1,0 +1,320 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"hash/fnv"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"testing/iotest"
+	"time"
+
+	"github.com/hekmon/sptenc/transnetv2"
+)
+
+// windowHashScorer stands for the network where the bits matter: its output at each position of
+// the window is a hash of the whole window mixed with the position, so a frame read at a wrong
+// offset, a window more or less, or a probability of another position changes what is kept.
+func windowHashScorer(window []byte) []float32 {
+	h := fnv.New64a()
+	_, _ = h.Write(window)
+	base := h.Sum64()
+	out := make([]float32, transnetv2.Window)
+	for j := range out {
+		x := base ^ uint64(j+1)*0x9e3779b97f4a7c15
+		x ^= x >> 31
+		x *= 0xbf58476d1ce4e5b9
+		x ^= x >> 29
+		out[j] = float32(x>>40) / (1 << 24) // 24 bits: exact in a float32
+	}
+	return out
+}
+
+// testFrames returns n frames of a test source, each different from every other, and of a
+// brightness of its own (brightnessScorer gives each frame another probability).
+func testFrames(n int) []byte {
+	frames := make([]byte, n*transnetv2.FrameSize)
+	for i := range n {
+		frame := frames[i*transnetv2.FrameSize : (i+1)*transnetv2.FrameSize]
+		binary.LittleEndian.PutUint32(frame, uint32(i))
+		for j := 4; j < len(frame); j++ {
+			frame[j] = byte(i*7 + j*13)
+		}
+		frame[4] = byte(i % 251) // the brightness varies with the frame
+	}
+	return frames
+}
+
+// inProcessProbabilities returns what transnetv2.Detect returns in this process for frames,
+// written whole, with scorer.
+func inProcessProbabilities(t *testing.T, frames []byte, scorer transnetv2.Scorer) ([]float32, error) {
+	t.Helper()
+	return transnetv2.Detect(t.Context(), transnetv2.DetectConfig{Scorer: scorer,
+		Feed: func(ctx context.Context, w io.Writer) (int, error) {
+			if len(frames) > 0 {
+				if _, err := w.Write(frames); err != nil {
+					return 0, err
+				}
+			}
+			return len(frames) / transnetv2.FrameSize, nil
+		}})
+}
+
+// probabilityStream returns the bytes of the probability stream of probabilities: each float32 as
+// its 4 bytes of IEEE 754 in little-endian order.
+func probabilityStream(probabilities []float32) []byte {
+	var stream []byte
+	for _, p := range probabilities {
+		stream = binary.LittleEndian.AppendUint32(stream, math.Float32bits(p))
+	}
+	return stream
+}
+
+// readSizes are the reads the input of the child loop is given in: 1 byte, 1,000 bytes, and as
+// many as the loop asks for.
+var readSizes = []struct {
+	name   string
+	reader func(data []byte) io.Reader
+}{
+	{"1 byte", func(data []byte) io.Reader { return iotest.OneByteReader(bytes.NewReader(data)) }},
+	{"1,000 bytes", func(data []byte) io.Reader { return &chunkReader{data: data, size: 1000} }},
+	{"whole", func(data []byte) io.Reader { return bytes.NewReader(data) }},
+}
+
+// chunkReader gives its data in reads of size bytes at most.
+type chunkReader struct {
+	data []byte
+	size int
+}
+
+func (r *chunkReader) Read(p []byte) (int, error) {
+	if len(r.data) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p[:min(len(p), r.size)], r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+// TestChildProbabilities: for inputs of 1 to 1,000 frames around the windows' boundaries, given in
+// reads of 1 byte, of 1,000 bytes or whole, the child loop writes exactly the probability stream of
+// what transnetv2.Detect returns in this process for those frames with the same scorer, and
+// returns nil.
+func TestChildProbabilities(t *testing.T) {
+	for _, n := range []int{1, 2, 49, 50, 51, 99, 100, 101, 150, 250, 1000} {
+		frames := testFrames(n)
+		want, err := inProcessProbabilities(t, frames, windowHashScorer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, size := range readSizes {
+			var out bytes.Buffer
+			if err := childProbabilities(t.Context(), size.reader(frames), &out, windowHashScorer); err != nil {
+				t.Fatalf("%d frames in reads of %s: %s", n, size.name, err)
+			}
+			if !bytes.Equal(out.Bytes(), probabilityStream(want)) {
+				t.Errorf("%d frames in reads of %s: %d bytes written, not bit for bit the %d of the probabilities in this process",
+					n, size.name, out.Len(), 4*len(want))
+			}
+		}
+	}
+}
+
+// TestChildWritesEachWindow: when the scorer is called for window k, the probabilities of every
+// window before it have been written (the writer's Write returned for them).
+func TestChildWritesEachWindow(t *testing.T) {
+	const n = 1000
+	frames := testFrames(n)
+	want, err := inProcessProbabilities(t, frames, windowHashScorer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	calls := 0
+	scorer := func(window []byte) []float32 {
+		if before := probabilityStream(want[:min(50*calls, n)]); !bytes.Equal(out.Bytes(), before) {
+			t.Errorf("window %d scored with %d bytes written, the %d of the windows before it expected", calls, out.Len(), len(before))
+		}
+		calls++
+		return windowHashScorer(window)
+	}
+	if err := childProbabilities(t.Context(), bytes.NewReader(frames), &out, scorer); err != nil {
+		t.Fatal(err)
+	}
+	if calls != (n+49)/50 {
+		t.Errorf("%d windows scored, %d expected", calls, (n+49)/50)
+	}
+}
+
+// failingWriter fails every Write with err.
+type failingWriter struct{ err error }
+
+func (w failingWriter) Write(p []byte) (int, error) { return 0, w.err }
+
+// TestChildFailures: the child loop fails on what transnetv2.Detect fails on, and on a failed
+// write, scoring no window after the one in progress.
+func TestChildFailures(t *testing.T) {
+	t.Run("partial frame", func(t *testing.T) {
+		frames := testFrames(120)
+		err := childProbabilities(t.Context(), bytes.NewReader(append(frames, 1, 2, 3, 4, 5)), io.Discard, windowHashScorer)
+		if want := "wrote 466565 bytes"; err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("expected an error naming the bytes (%q), got %v", want, err)
+		}
+	})
+	frames := testFrames(1000)
+	t.Run("failed write", func(t *testing.T) {
+		errWrite := errors.New("the parent is gone")
+		for _, size := range readSizes {
+			calls := 0
+			scorer := func(window []byte) []float32 {
+				calls++
+				return windowHashScorer(window)
+			}
+			err := childProbabilities(t.Context(), size.reader(frames), failingWriter{errWrite}, scorer)
+			if !errors.Is(err, errWrite) {
+				t.Errorf("reads of %s: expected the writer's error, got %v", size.name, err)
+			}
+			if calls != 1 {
+				t.Errorf("reads of %s: the scorer was called %d times, once expected", size.name, calls)
+			}
+		}
+	})
+	t.Run("cancel", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		calls := 0
+		scorer := func(window []byte) []float32 {
+			calls++
+			cancel()
+			return windowHashScorer(window)
+		}
+		err := childProbabilities(ctx, bytes.NewReader(frames), io.Discard, scorer)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("expected the cancellation, got %v", err)
+		}
+		if calls != 1 {
+			t.Errorf("the scorer was called %d times, once expected", calls)
+		}
+	})
+	t.Run("empty input", func(t *testing.T) {
+		want, wantErr := inProcessProbabilities(t, nil, windowHashScorer)
+		var out bytes.Buffer
+		err := childProbabilities(t.Context(), bytes.NewReader(nil), &out, windowHashScorer)
+		if (err == nil) != (wantErr == nil) || (err != nil && err.Error() != wantErr.Error()) {
+			t.Errorf("expected %v, as in this process, got %v", wantErr, err)
+		}
+		if !bytes.Equal(out.Bytes(), probabilityStream(want)) {
+			t.Errorf("%d bytes written, %d in this process", out.Len(), 4*len(want))
+		}
+	})
+}
+
+// withoutMarkers returns the environment of the test without any variable of the markers of the
+// test binary (SPTENC_TEST_…).
+func withoutMarkers() (env []string) {
+	for _, variable := range os.Environ() {
+		if !strings.HasPrefix(variable, "SPTENC_TEST_") {
+			env = append(env, variable)
+		}
+	}
+	return
+}
+
+// runChildCommand runs the test binary as the child command, with args after the command's name,
+// env as its environment, its standard input a pipe kept open until it ended, and returns its
+// standard output, its standard error and the error of its run. It fails the test when the child
+// does not end within 30 seconds by itself.
+func runChildCommand(t *testing.T, env []string, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, executable, append([]string{probabilitiesCommandName}, args...)...)
+	cmd.Env = env
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &outBuf, &errBuf
+	stdin, pipeErr := cmd.StdinPipe()
+	if pipeErr != nil {
+		t.Fatal(pipeErr)
+	}
+	defer stdin.Close()
+	err = cmd.Run()
+	if ctx.Err() != nil {
+		t.Fatalf("%v: did not end within 30 s, its standard input open", args)
+	}
+	return outBuf.String(), errBuf.String(), err
+}
+
+// TestChildRefusesAnotherIdentity: run for real with a wrong identity, none, or two arguments, the
+// child command fails at once (its standard input still open, nothing read), writes nothing to its
+// standard output, and says on its standard error that the executable is not the one that
+// started the detection.
+func TestChildRefusesAnotherIdentity(t *testing.T) {
+	for _, args := range [][]string{{"another version|another SHA-256"}, {}, {processIdentity(), processIdentity()}} {
+		stdout, stderr, err := runChildCommand(t, os.Environ(), args...)
+		if exitErr := (*exec.ExitError)(nil); !errors.As(err, &exitErr) || exitErr.ExitCode() == 0 {
+			t.Errorf("%q: expected a status other than 0, got %v", args, err)
+		}
+		if stdout != "" {
+			t.Errorf("%q: %d bytes on the standard output", args, len(stdout))
+		}
+		if !strings.Contains(stderr, "the sptenc executable is not the one that started the detection") {
+			t.Errorf("%q: the refusal is missing from the standard error:\n%s", args, stderr)
+		}
+	}
+}
+
+// TestChildRunsTheCommandNotTheTests: the test binary run as the child command, without any marker
+// in its environment, runs the command (it refuses a wrong identity) and not its tests: none of
+// their output.
+func TestChildRunsTheCommandNotTheTests(t *testing.T) {
+	stdout, stderr, err := runChildCommand(t, withoutMarkers(), "another version|another SHA-256")
+	if err == nil || !strings.Contains(stderr, "the sptenc executable is not the one that started the detection") {
+		t.Errorf("expected the refusal of the command, got %v:\n%s%s", err, stdout, stderr)
+	}
+	for _, testOutput := range []string{"PASS", "FAIL", "=== RUN", "--- ", "testing: "} {
+		if strings.Contains(stdout+stderr, testOutput) {
+			t.Errorf("the tests ran (%q in the output):\n%s%s", testOutput, stdout, stderr)
+		}
+	}
+}
+
+// TestChildGivesTheNetworksBits: the child command run for real, as runNetworkInChild starts it,
+// the network included, given the frames of the committed fixture of transnetv2, writes the
+// probability stream of what transnetv2.Detect returns for them in this process with the network,
+// bit for bit, and nothing else, and ends with status 0.
+func TestChildGivesTheNetworksBits(t *testing.T) {
+	fixture, err := os.ReadFile("../../transnetv2/testdata/fixture.rgb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := inProcessProbabilities(t, fixture, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), executable, probabilitiesCommandName, processIdentity())
+	cmd.Env = withoutMarkers()
+	cmd.Stdin = bytes.NewReader(fixture)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("%s\n%s", err, stderr.String())
+	}
+	if !bytes.Equal(stdout, probabilityStream(want)) {
+		t.Errorf("%d bytes on the standard output, not the %d of the network's probabilities in this process", len(stdout), 4*len(want))
+	}
+}

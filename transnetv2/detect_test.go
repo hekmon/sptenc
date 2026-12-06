@@ -216,3 +216,68 @@ func TestDetectCancel(t *testing.T) {
 		cancel()
 	}
 }
+
+// goroutineID returns the number of the goroutine calling it, from the header of its stack.
+func goroutineID() string {
+	buf := make([]byte, 64)
+	buf = buf[:runtime.Stack(buf, false)]
+	id, _, _ := strings.Cut(strings.TrimPrefix(string(buf), "goroutine "), " ")
+	return id
+}
+
+// TestNewProbabilities: for every length from 1 to 250 frames and for 1,000, written one frame per
+// write or in writes of 1,000 bytes, with hashScorer, NewProbabilities is given each window's
+// probabilities, never none, before the progress report of that window and on its goroutine (the
+// count reported is at each call the number of probabilities given so far), and what it was
+// given, in order, is bit for bit what Detect returns. It is not called once Detect returned.
+func TestNewProbabilities(t *testing.T) {
+	lengths := []int{1000}
+	for n := 1; n <= 250; n++ {
+		lengths = append(lengths, n)
+	}
+	for _, n := range lengths {
+		frames := testFrames(n)
+		for _, chunk := range []int{FrameSize, 1000} {
+			var given []float32
+			var calls, reports int
+			returned := false
+			lastGoroutine := ""
+			config := DetectConfig{Feed: feedOf(frames, chunk), Scorer: hashScorer,
+				NewProbabilities: func(probabilities []float32) {
+					calls++
+					if returned {
+						t.Errorf("%d frames in writes of %d bytes: NewProbabilities called after Detect returned", n, chunk)
+					}
+					if len(probabilities) == 0 {
+						t.Errorf("%d frames in writes of %d bytes: NewProbabilities given no probability", n, chunk)
+					}
+					given = append(given, probabilities...)
+					lastGoroutine = goroutineID()
+				},
+				ProgressReport: func(count int) {
+					reports++
+					if count != len(given) || reports != calls {
+						t.Errorf("%d frames in writes of %d bytes: report %d gives %d probabilities, %d given in %d calls",
+							n, chunk, reports, count, len(given), calls)
+					}
+					if id := goroutineID(); id != lastGoroutine {
+						t.Errorf("%d frames in writes of %d bytes: reported on goroutine %s, the probabilities given on %s",
+							n, chunk, id, lastGoroutine)
+					}
+				}}
+			got, err := Detect(t.Context(), config)
+			returned = true
+			if err != nil {
+				t.Fatalf("%d frames in writes of %d bytes: %s", n, chunk, err)
+			}
+			if len(given) != len(got) || calls != (n+49)/50 {
+				t.Fatalf("%d frames in writes of %d bytes: %d probabilities given in %d calls, %d returned", n, chunk, len(given), calls, len(got))
+			}
+			for i := range got {
+				if math.Float32bits(given[i]) != math.Float32bits(got[i]) {
+					t.Fatalf("%d frames in writes of %d bytes, frame %d: %v given, %v returned", n, chunk, i, given[i], got[i])
+				}
+			}
+		}
+	}
+}

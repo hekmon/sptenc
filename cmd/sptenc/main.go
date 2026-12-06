@@ -162,6 +162,8 @@ func rootCommand() *cli.Command {
 			remuxCommand,
 			vmafCommand,
 			cacheCommand,
+			// hidden: run by sptenc itself, for the scene detection
+			probabilitiesCommand,
 		},
 	}
 }

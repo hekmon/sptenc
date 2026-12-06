@@ -257,7 +257,7 @@ func (w *feedFramesStoppingWriter) Write(p []byte) (int, error) {
 
 // TestFeedFramesStop stops for real the feed of a long clip, the writer failing on its fifth frame,
 // the context cancelled on the third one, and the context cancelled while the writer stalls (the
-// reader of a helper which stopped reading): each call returns promptly with its cause (the
+// reader of a child process which stopped reading): each call returns promptly with its cause (the
 // writer's error, context.Canceled), nothing is written after it, the ffmpeg process is gone
 // (reaped: ps does not know it anymore, not even as a zombie) and no goroutine is left. Skipped
 // without pgrep and ps.

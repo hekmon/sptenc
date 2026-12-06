@@ -38,6 +38,16 @@ func brightnessScorer(window []byte) []float32 {
 	return out
 }
 
+// inProcess runs the network as transnetv2.Detect runs it in this process, scorer standing for
+// it: what DetectScenesTransNetV2 is given to run the network with, in the tests of the feed, the
+// cuts and the threshold.
+func inProcess(scorer transnetv2.Scorer) func(ctx context.Context, config transnetv2.DetectConfig) ([]float32, error) {
+	return func(ctx context.Context, config transnetv2.DetectConfig) ([]float32, error) {
+		config.Scorer = scorer
+		return transnetv2.Detect(ctx, config)
+	}
+}
+
 // markersClip writes an FFV1 clip of n grey frames at 24 fps, 64x36: dark ones (a pattern of
 // each scene, under 50 of 255, far below the floor once fed) and, at the indexes of markers, a
 // flat frame of the level given. A marker is the last frame of its shot, as TransNetV2 scores it:
@@ -112,7 +122,7 @@ func TestDetectScenesTransNetV2(t *testing.T) {
 			Path:                path,
 			Threshold:           threshold,
 			FrameRate:           "24",
-			Scorer:              brightnessScorer,
+			RunNetwork:          inProcess(brightnessScorer),
 			RuntimeError:        func(err error) { t.Errorf("unexpected runtime error: %s", err) },
 			FramesFedReport:     func(frames int) { fed.Store(int64(frames)) },
 			ProbabilitiesReport: func(probabilities int) { scored.Store(int64(probabilities)) },
@@ -171,6 +181,27 @@ func TestDetectScenesTransNetV2(t *testing.T) {
 	}
 }
 
+// TestDetectScenesTransNetV2NeedsRunNetwork: without RunNetwork, the detection fails naming the
+// field before ffmpeg is started: the feed, which reports its command line to Debug before it
+// starts ffmpeg, never ran (nothing reported, on any callback), and nothing ran the network in
+// this process instead.
+func TestDetectScenesTransNetV2NeedsRunNetwork(t *testing.T) {
+	var reported []string
+	scenes, err := DetectScenesTransNetV2(t.Context(), TransNetV2ScenesConfig{
+		Path: filepath.Join(t.TempDir(), "clip.mkv"), Threshold: 0.5, FrameRate: "24",
+		Debug:               func(msg string) { reported = append(reported, "debug: "+msg) },
+		RuntimeError:        func(err error) { reported = append(reported, "runtime error: "+err.Error()) },
+		FramesFedReport:     func(frames int) { reported = append(reported, fmt.Sprintf("%d frames fed", frames)) },
+		ProbabilitiesReport: func(n int) { reported = append(reported, fmt.Sprintf("%d probabilities", n)) },
+	})
+	if err == nil || !strings.Contains(err.Error(), "RunNetwork") {
+		t.Errorf("expected an error naming RunNetwork, got %v (scenes %+v)", err, scenes)
+	}
+	if len(reported) > 0 {
+		t.Errorf("the detection went on without RunNetwork:\n%s", strings.Join(reported, "\n"))
+	}
+}
+
 // TestDetectScenesTransNetV2Failures: a feed failure and a refused mid-stream change fail the
 // detection with their cause, and the inputs are checked.
 func TestDetectScenesTransNetV2Failures(t *testing.T) {
@@ -183,7 +214,7 @@ func TestDetectScenesTransNetV2Failures(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := DetectScenesTransNetV2(t.Context(), TransNetV2ScenesConfig{Path: path, Threshold: 0.5, FrameRate: "24",
-			Scorer: brightnessScorer})
+			RunNetwork: inProcess(brightnessScorer)})
 		if err == nil || !strings.Contains(err.Error(), "frames feed failed after 0 frames") ||
 			!strings.Contains(err.Error(), "error during "+ffmpeg.FFMPEGBinary+" execution") {
 			t.Errorf("expected ffmpeg's failure, got %v", err)
@@ -210,7 +241,7 @@ func TestDetectScenesTransNetV2Failures(t *testing.T) {
 			t.Fatalf("failed to make %s: %s\n%s", path, err, output)
 		}
 		scenes, err := DetectScenesTransNetV2(t.Context(), TransNetV2ScenesConfig{Path: path, Threshold: 0.5, FrameRate: "24",
-			Scorer: brightnessScorer})
+			RunNetwork: inProcess(brightnessScorer)})
 		if err == nil {
 			t.Errorf("expected an error, got the scenes %+v", scenes)
 		} else if !strings.Contains(err.Error(), "changes its picture size or pixel format mid-stream (320x240 to 160x120)") {
@@ -290,7 +321,7 @@ func TestDetectScenesTransNetV2Cancel(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := DetectScenesTransNetV2(ctx, TransNetV2ScenesConfig{Path: path, Threshold: 0.5, FrameRate: "24", Scorer: scorer,
+		_, err := DetectScenesTransNetV2(ctx, TransNetV2ScenesConfig{Path: path, Threshold: 0.5, FrameRate: "24", RunNetwork: inProcess(scorer),
 			RuntimeError: func(err error) { t.Errorf("unexpected runtime error: %s", err) }})
 		done <- err
 	}()
@@ -413,7 +444,7 @@ func runFFmpeg(t *testing.T, args ...string) {
 func detectBrightness(t *testing.T, path string) ([]int, error) {
 	t.Helper()
 	scenes, err := DetectScenesTransNetV2(t.Context(), TransNetV2ScenesConfig{Path: path, Threshold: transnetv2.ProbabilityFloor,
-		FrameRate: "24", Scorer: brightnessScorer, RuntimeError: func(err error) { t.Errorf("unexpected runtime error: %s", err) }})
+		FrameRate: "24", RunNetwork: inProcess(brightnessScorer), RuntimeError: func(err error) { t.Errorf("unexpected runtime error: %s", err) }})
 	return scenesFramesOf(scenes), err
 }
 
@@ -567,7 +598,7 @@ func TestDetectScenesTransNetV2RGB(t *testing.T) {
 		return make([]float32, transnetv2.Window)
 	}
 	if _, err := DetectScenesTransNetV2(t.Context(), TransNetV2ScenesConfig{Path: path, Threshold: transnetv2.ProbabilityFloor,
-		FrameRate: "24", Scorer: recorder}); err != nil {
+		FrameRate: "24", RunNetwork: inProcess(recorder)}); err != nil {
 		t.Fatal(err)
 	}
 	if len(fed) < len(source) {

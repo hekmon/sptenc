@@ -17,7 +17,8 @@ const (
 
 // Feed writes the frames of a source to frames, in order, each FrameSize bytes of RGB24 at
 // FrameWidth x FrameHeight, and returns the number of frames written (a thin wrapper of
-// ffmpeg.FeedFrames). It must stop when ctx is done, and give up when a write fails.
+// ffmpeg.FeedFrames, or of the standard input of sptenc's child process running the network). It
+// must stop when ctx is done, and give up when a write fails.
 type Feed func(ctx context.Context, frames io.Writer) (int, error)
 
 // Scorer computes the probabilities of one window: window holds Window frames of FrameSize bytes,
@@ -36,6 +37,14 @@ type DetectConfig struct {
 	// the goroutine writing the frames (the feed's) or, for the last windows, Detect's own, never
 	// after Detect returned.
 	ProgressReport func(probabilities int)
+	// NewProbabilities, when not nil, is given the probabilities each window adds, never none, as
+	// soon as the window is computed: on the goroutine and before the call of ProgressReport of the
+	// same window, never after Detect returned. Given in order, they make the probabilities Detect
+	// returns when it succeeds, bit for bit; when it fails, it has been given those of the windows
+	// computed. The slice is Detect's: the callee must neither keep it nor change it. It lets a
+	// program pass the probabilities on while the frames still come, where Detect returns them all
+	// at its end.
+	NewProbabilities func(probabilities []float32)
 }
 
 // Detect runs TransNetV2 on the frames of config.Feed and returns one probability per frame, in
@@ -50,7 +59,10 @@ type DetectConfig struct {
 // on how the windows are grouped.
 //
 // The windows run as the frames come, inside the writes of the feed (see WHY THE WINDOWS RUN AS
-// THE FRAMES COME), the last ones once the feed is done. It fails:
+// THE FRAMES COME), the last ones once the feed is done. The probabilities of each window are
+// given to config.NewProbabilities as soon as it is computed, when it is set: a program can then
+// pass them on while the frames still come, as sptenc's child process writes them to sptenc.
+// It fails:
 //   - when ctx is done: the window in progress, if any, is awaited, no other one runs, and the
 //     error is the cancellation (errors.Is ctx's cause);
 //   - when the feed fails: the error wraps the feed's;
@@ -63,8 +75,10 @@ type DetectConfig struct {
 // no later window: only the frames of the next window are kept, 100 at most, and at most 75 frames
 // wait for their probability. Reading every frame first would hold the whole source, 672 MB for a
 // 2-hour film at 24 fps (172,800 frames of 3,888 bytes). Running a window inside the write that
-// brings its last frame holds the feed while it runs: ffmpeg waits instead of decoding frames
-// nothing reads yet.
+// brings its last frame holds the feed while it runs: a feed decoding the frames itself waits
+// instead of decoding frames nothing reads yet. sptenc does not hold ffmpeg so: its feed writes to
+// the standard input of the child process running Detect, through a queue of its own (see the
+// relay of cmd/sptenc), which takes ffmpeg's frames while a window is scored.
 func Detect(ctx context.Context, config DetectConfig) (probabilities []float32, err error) {
 	if config.Feed == nil {
 		return nil, errors.New("the frames feed cannot be nil")
@@ -81,6 +95,7 @@ func Detect(ctx context.Context, config DetectConfig) (probabilities []float32, 
 		ctx:    ctx,
 		score:  score,
 		report: config.ProgressReport,
+		added:  config.NewProbabilities,
 		held:   make([]byte, 0, Window*FrameSize),
 		window: make([]byte, Window*FrameSize),
 	}
@@ -111,6 +126,7 @@ type windower struct {
 	ctx    context.Context
 	score  Scorer
 	report func(probabilities int)
+	added  func(probabilities []float32)
 	// partial holds the bytes of a frame not complete yet, when a write ends inside one
 	partial []byte
 	// held holds the frames from first on, the first frame the next window reads (received - first
@@ -198,12 +214,17 @@ func (w *windower) run() error {
 		return w.err
 	}
 	kept := min(windowStep, w.received-windowStep*k)
+	before := len(w.probabilities)
 	w.probabilities = append(w.probabilities, scored[windowPad:windowPad+kept]...)
 	w.windows++
 	if keepFrom := min(windowStep*w.windows-windowPad, w.received); keepFrom > w.first {
 		drop := keepFrom - w.first
 		w.held = w.held[:copy(w.held, w.held[drop*FrameSize:])]
 		w.first = keepFrom
+	}
+	if w.added != nil {
+		// capped: an append of the callee can not write into the probabilities of later windows
+		w.added(w.probabilities[before:len(w.probabilities):len(w.probabilities)])
 	}
 	if w.report != nil {
 		w.report(len(w.probabilities))
