@@ -205,8 +205,12 @@ var splitCommand = &cli.Command{
 		if err != nil {
 			return fmt.Errorf("failed to detect scenes: %w", err)
 		}
-		fmt.Fprintf(bypass, "\tDetected %d scenes in %s\n",
-			1+len(scenes), time.Since(start).Round(time.Second),
+		scenesNoun := "scenes"
+		if len(scenes) == 0 {
+			scenesNoun = "scene"
+		}
+		fmt.Fprintf(bypass, "\tDetected %d %s in %s\n",
+			1+len(scenes), scenesNoun, time.Since(start).Round(time.Second),
 		)
 		printSceneStats(bypass, scenes, duration, stats.VideoTrack())
 
@@ -229,8 +233,8 @@ var splitCommand = &cli.Command{
 		if err = liveSplitScenes(ctx, inputFilePath, outputDir, duration, scenes, cmd.Bool(debugFlagName)); err != nil {
 			return fmt.Errorf("failed to split scenes: %w", err)
 		}
-		fmt.Fprintf(bypass, "\tSplit %d scenes in %s\n",
-			1+len(scenes), time.Since(start).Round(time.Second),
+		fmt.Fprintf(bypass, "\tSplit %d %s in %s\n",
+			1+len(scenes), scenesNoun, time.Since(start).Round(time.Second),
 		)
 
 		return
@@ -241,9 +245,6 @@ var splitCommand = &cli.Command{
 // user judge whether the current threshold produces sensible boundaries.
 func printSceneStats(bypass io.Writer, scenes []ffmpeg.Scene, totalDuration time.Duration, videoTrack *ffmpeg.FFProbeBinaryStream) {
 	n := len(scenes) + 1
-	if n == 0 {
-		return
-	}
 
 	durations := make([]time.Duration, 0, n)
 	if len(scenes) == 0 {
@@ -256,7 +257,6 @@ func printSceneStats(bypass io.Writer, scenes []ffmpeg.Scene, totalDuration time
 		durations = append(durations, totalDuration-scenes[len(scenes)-1].Start)
 	}
 
-	var sum time.Duration
 	minDur := durations[0]
 	maxDur := durations[0]
 	short1s := 0
@@ -268,7 +268,6 @@ func printSceneStats(bypass io.Writer, scenes []ffmpeg.Scene, totalDuration time
 	}
 
 	for _, d := range durations {
-		sum += d
 		if d < minDur {
 			minDur = d
 		}
@@ -288,6 +287,10 @@ func printSceneStats(bypass io.Writer, scenes []ffmpeg.Scene, totalDuration time
 		durationsFloat[i] = float64(d)
 	}
 	meanF, stddevF := stat.MeanStdDev(durationsFloat, nil)
+	if len(durations) == 1 {
+		// the sample deviation divides by n-1: a single scene would print it as not a number
+		stddevF = 0
+	}
 	mean := time.Duration(meanF)
 	stddev := time.Duration(stddevF)
 
@@ -297,11 +300,15 @@ func printSceneStats(bypass io.Writer, scenes []ffmpeg.Scene, totalDuration time
 	fmt.Fprintf(&statsOut, "    Range: %s–%s", minDur.Round(time.Millisecond), maxDur.Round(time.Millisecond))
 	if frameRate > 0 {
 		minFrames := int(math.Round(float64(minDur) * frameRate / float64(time.Second)))
-		fmt.Fprintf(&statsOut, " (shortest: %d frames)", minFrames)
+		frames := "frames"
+		if minFrames == 1 {
+			frames = "frame"
+		}
+		fmt.Fprintf(&statsOut, " (shortest: %d %s)", minFrames, frames)
 	}
 	fmt.Fprintln(&statsOut)
 	if shortHalf > 0 || short1s > 0 {
-		fmt.Fprintf(&statsOut, "    Short scenes: %d ≤ 0.5s, %d ≤ 1s\n", shortHalf, short1s)
+		fmt.Fprintf(&statsOut, "    Short scenes: %d < 0.5s, %d < 1s\n", shortHalf, short1s)
 	}
 	fmt.Fprint(bypass, statsOut.String())
 }
@@ -362,7 +369,12 @@ func printScenesList(bypass io.Writer, scenes []ffmpeg.Scene, totalDuration time
 	var out strings.Builder
 	out.WriteString("\nScenes:\n")
 	out.WriteString(buff.String())
-	fmt.Fprintf(&out, "%d scene(s), %d boundary(ies)\n", 1+len(scenes), len(scenes))
+	// at least one boundary here, so at least two scenes
+	boundariesNoun := "boundaries"
+	if len(scenes) == 1 {
+		boundariesNoun = "boundary"
+	}
+	fmt.Fprintf(&out, "%d scenes, %d %s\n", 1+len(scenes), len(scenes), boundariesNoun)
 	fmt.Fprintf(&out, "Reuse a scene with encode or split: %s keeps scene 2 and the stronger ones (the score itself: the threshold is compared with the score as printed)\n",
 		reuseThresholdFlag(scenes[0].Score))
 	fmt.Fprint(bypass, out.String())

@@ -113,7 +113,11 @@ func liveCountFrames(ctx context.Context, path string, codec ffmpeg.CodecName, d
 		liveprogress.WithAppendPercent(liveprogress.BaseStyle()),
 		liveprogress.WithAppendTimeRemaining(liveprogress.BaseStyle()),
 		liveprogress.WithAppendDecorator(func(bar *liveprogress.Bar) string {
-			return fmt.Sprintf(" left | %d frames | speed: %sx", currentStats.CurrentFrame, formatSpeed(currentStats.Speed))
+			framesNoun := "frames"
+			if currentStats.CurrentFrame == 1 {
+				framesNoun = "frame"
+			}
+			return fmt.Sprintf(" left | %d %s | speed: %sx", currentStats.CurrentFrame, framesNoun, formatSpeed(currentStats.Speed))
 		}),
 	)
 	defer liveprogress.RemoveBar(bar)
@@ -154,7 +158,11 @@ func liveFFV1Master(ctx context.Context, inputFilePath, finalFile string, nbFram
 		liveprogress.WithAppendPercent(liveprogress.BaseStyle()),
 		liveprogress.WithAppendTimeRemaining(liveprogress.BaseStyle()),
 		liveprogress.WithAppendDecorator(func(bar *liveprogress.Bar) string {
-			return fmt.Sprintf(" left | %d/%d frames", bar.Current(), bar.Total())
+			framesNoun := "frames"
+			if bar.Total() == 1 {
+				framesNoun = "frame"
+			}
+			return fmt.Sprintf(" left | %d/%d %s", bar.Current(), bar.Total(), framesNoun)
 		}),
 	)
 	defer liveprogress.RemoveBar(encodeBar)
@@ -299,7 +307,11 @@ func liveDetectScenes(ctx context.Context, path string, threshold float64, total
 		liveprogress.WithAppendPercent(liveprogress.BaseStyle()),
 		liveprogress.WithAppendTimeRemaining(liveprogress.BaseStyle()),
 		liveprogress.WithAppendDecorator(func(bar *liveprogress.Bar) string {
-			return fmt.Sprintf(" left | %d frames fed | %d scored", fed.Load(), scored.Load())
+			framesNoun := "frames"
+			if fed.Load() == 1 {
+				framesNoun = "frame"
+			}
+			return fmt.Sprintf(" left | %d %s fed | %d scored", fed.Load(), framesNoun, scored.Load())
 		}),
 	)
 	defer liveprogress.RemoveBar(bar)
@@ -523,8 +535,12 @@ func (to *LiveQPSearch) Start(totalSegments int, globalDuration time.Duration) {
 			to.globalAccess.Lock()
 			done, size := to.globalNbSegmentsDone, to.globalAllSegmentSize
 			to.globalAccess.Unlock()
-			return fmt.Sprintf(" left | %d/%d segments | %s",
-				done, totalSegments, size,
+			segmentsNoun := "segments"
+			if totalSegments == 1 {
+				segmentsNoun = "segment"
+			}
+			return fmt.Sprintf(" left | %d/%d %s | %s",
+				done, totalSegments, segmentsNoun, size,
 			)
 		}),
 	)
@@ -652,8 +668,15 @@ func (to *LiveQPSearch) OnSegmentCAMBICandidateDone(workerID, qpCandidate int, p
 // segmentDoneLine returns the line logged for a finished segment: the QP kept, and when the CAMBI
 // stage lowered it, the QP of the VMAF search and the QPs its walk tried.
 func segmentDoneLine(segmentIndex int, segment core.SegmentResult, workerID, concurrency int) string {
-	line := fmt.Sprintf("\tSegment %d: QP %d selected for this segment of %d frames (%d attempts)",
-		segmentIndex+1, segment.QP, segment.Frames, segment.Attempts)
+	framesNoun, attemptsNoun := "frames", "attempts"
+	if segment.Frames == 1 {
+		framesNoun = "frame"
+	}
+	if segment.Attempts == 1 {
+		attemptsNoun = "attempt"
+	}
+	line := fmt.Sprintf("\tSegment %d: QP %d selected for this segment of %d %s (%d %s)",
+		segmentIndex+1, segment.QP, segment.Frames, framesNoun, segment.Attempts, attemptsNoun)
 	if segment.QP < segment.VMAFQP {
 		walk := make([]string, len(segment.CAMBIWalk))
 		for i, qp := range segment.CAMBIWalk {
@@ -751,7 +774,11 @@ func (to *LiveQPSearch) OnSegmentAnalysisStart(workerID int, duration time.Durat
 		}),
 		liveprogress.WithAppendPercent(liveprogress.BaseStyle()),
 		liveprogress.WithAppendDecorator(func(bar *liveprogress.Bar) string {
-			return fmt.Sprintf(" | %d frames", to.analysisFrames[workerID].Load())
+			framesNoun := "frames"
+			if to.analysisFrames[workerID].Load() == 1 {
+				framesNoun = "frame"
+			}
+			return fmt.Sprintf(" | %d %s", to.analysisFrames[workerID].Load(), framesNoun)
 		}),
 	)
 }
@@ -789,7 +816,11 @@ func (to *LiveQPSearch) OnSegmentEncodeStart(workerID, totalFrames int) {
 		liveprogress.WithAppendPercent(liveprogress.BaseStyle()),
 		// liveprogress.WithAppendTimeRemaining(liveprogress.BaseStyle()),
 		liveprogress.WithAppendDecorator(func(bar *liveprogress.Bar) string {
-			return fmt.Sprintf(" | %d/%d frames", bar.Current(), bar.Total())
+			framesNoun := "frames"
+			if bar.Total() == 1 {
+				framesNoun = "frame"
+			}
+			return fmt.Sprintf(" | %d/%d %s", bar.Current(), bar.Total(), framesNoun)
 		}),
 	)
 }
@@ -824,7 +855,11 @@ func (to *LiveQPSearch) OnSegmentVMAFStart(workerID, totalFrames int) {
 		}),
 		liveprogress.WithAppendPercent(liveprogress.BaseStyle()),
 		liveprogress.WithAppendDecorator(func(bar *liveprogress.Bar) string {
-			return fmt.Sprintf(" | %d/%d frames", bar.Current(), bar.Total())
+			framesNoun := "frames"
+			if bar.Total() == 1 {
+				framesNoun = "frame"
+			}
+			return fmt.Sprintf(" | %d/%d %s", bar.Current(), bar.Total(), framesNoun)
 		}),
 	)
 }
@@ -893,7 +928,11 @@ func liveVMAF(ctx context.Context, config ffmpeg.VMAFComputeConfig, totalFrames 
 		liveprogress.WithAppendPercent(liveprogress.BaseStyle()),
 		liveprogress.WithAppendTimeRemaining(liveprogress.BaseStyle()),
 		liveprogress.WithAppendDecorator(func(bar *liveprogress.Bar) string {
-			return fmt.Sprintf(" left | %d/%d frames", bar.Current(), bar.Total())
+			framesNoun := "frames"
+			if bar.Total() == 1 {
+				framesNoun = "frame"
+			}
+			return fmt.Sprintf(" left | %d/%d %s", bar.Current(), bar.Total(), framesNoun)
 		}),
 	}
 	if totalFrames > 0 {
@@ -950,7 +989,11 @@ func liveConcat(ctx context.Context, workingDir, outputFile string, segments []s
 		liveprogress.WithAppendPercent(liveprogress.BaseStyle()),
 		liveprogress.WithAppendTimeRemaining(liveprogress.BaseStyle()),
 		liveprogress.WithAppendDecorator(func(bar *liveprogress.Bar) string {
-			return fmt.Sprintf(" left | %d/%d frames", bar.Current(), bar.Total())
+			framesNoun := "frames"
+			if bar.Total() == 1 {
+				framesNoun = "frame"
+			}
+			return fmt.Sprintf(" left | %d/%d %s", bar.Current(), bar.Total(), framesNoun)
 		}),
 	)
 	defer liveprogress.RemoveBar(concatBar)

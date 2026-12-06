@@ -356,8 +356,12 @@ var encodeCommand = &cli.Command{
 				videoStream.RFrameRate, cmd.Bool(debugFlagName), decoderCfg); err != nil {
 				return fmt.Errorf("failed to detect scenes: %w", err)
 			}
-			fmt.Fprintf(bypass, "\tDetected %d scenes in %s\n",
-				1+len(scenes), time.Since(start).Round(time.Second),
+			scenesNoun := "scenes"
+			if len(scenes) == 0 {
+				scenesNoun = "scene"
+			}
+			fmt.Fprintf(bypass, "\tDetected %d %s in %s\n",
+				1+len(scenes), scenesNoun, time.Since(start).Round(time.Second),
 			)
 			sceneCuts = newSceneCuts(threshold)
 			// The master, written cut into its segments: see createMasterSegments
@@ -388,7 +392,11 @@ var encodeCommand = &cli.Command{
 				err = fmt.Errorf("No segment files found in input directory")
 				return
 			}
-			fmt.Fprintf(bypass, "Found %d segments in directory\n", len(segmentsPaths))
+			segmentsNoun := "segments"
+			if len(segmentsPaths) == 1 {
+				segmentsNoun = "segment"
+			}
+			fmt.Fprintf(bypass, "Found %d %s in directory\n", len(segmentsPaths), segmentsNoun)
 			// get stream infos (from first segment)
 			if sourceStats, err = getStreamsInfos(ctx, segmentsPaths[0], cmd.Bool(debugFlagName)); err != nil {
 				err = fmt.Errorf("Failed to probe segment file: %w", err)
@@ -535,8 +543,15 @@ var encodeCommand = &cli.Command{
 			fmt.Fprintf(bypass, "DEBUG: Frame counts - source: %d, encoded: %d\n", sourceFrames, encodedFrames)
 		}
 		if sourceFrames != encodedFrames {
-			err = fmt.Errorf("frame count mismatch: source has %d frames but encoded output has %d frames. This will cause VMAF misalignment",
-				sourceFrames, encodedFrames)
+			sourceNoun, encodedNoun := "frames", "frames"
+			if sourceFrames == 1 {
+				sourceNoun = "frame"
+			}
+			if encodedFrames == 1 {
+				encodedNoun = "frame"
+			}
+			err = fmt.Errorf("frame count mismatch: source has %d %s but encoded output has %d %s. This will cause VMAF misalignment",
+				sourceFrames, sourceNoun, encodedFrames, encodedNoun)
 			return
 		}
 		duration = time.Since(start)
@@ -710,8 +725,31 @@ func processSegments(ctx context.Context, segmentsPaths []string, workingDir str
 		strconv.FormatFloat(segmentQPmean, 'f', -1, 64), strconv.FormatFloat(segmentQPstddev, 'f', -1, 64),
 	)
 	fmt.Fprintf(bypass, "\tWeighted global QP is %s.\n", strconv.FormatFloat(results.GlobalWeightedQP, 'f', -1, 64))
-	fmt.Fprintf(bypass, "\t%d encoding attempts (for a total of %d encoded frames) were necessary to encode %d segments (containing %d frames) to their optimal QP.\n",
-		results.TotalNbAttempts, results.TotalEncodedFrames, len(segmentsPaths), results.TotalSegmentsFrames,
+	segmentsNoun := "segments"
+	if len(segmentsPaths) == 1 {
+		segmentsNoun = "segment"
+	}
+	attemptsNoun, encodedFramesNoun, segmentsFramesNoun := "attempts", "frames", "frames"
+	if results.TotalNbAttempts == 1 {
+		attemptsNoun = "attempt"
+	}
+	if results.TotalEncodedFrames == 1 {
+		encodedFramesNoun = "frame"
+	}
+	if results.TotalSegmentsFrames == 1 {
+		segmentsFramesNoun = "frame"
+	}
+	// the verb follows the attempts, the possessive the segments
+	verb, possessive := "were", "their"
+	if results.TotalNbAttempts == 1 {
+		verb = "was"
+	}
+	if len(segmentsPaths) == 1 {
+		possessive = "its"
+	}
+	fmt.Fprintf(bypass, "\t%d encoding %s (for a total of %d encoded %s) %s necessary to encode %d %s (containing %d %s) to %s optimal QP.\n",
+		results.TotalNbAttempts, attemptsNoun, results.TotalEncodedFrames, encodedFramesNoun, verb, len(segmentsPaths), segmentsNoun,
+		results.TotalSegmentsFrames, segmentsFramesNoun, possessive,
 	)
 	fmt.Fprintf(bypass, "\tAttempts ratio: x%s\n", strconv.FormatFloat(float64(results.TotalNbAttempts)/float64(len(segmentsPaths)), 'f', -1, 64))
 	fmt.Fprintf(bypass, "\tEncoded frames ratio: x%s\n", strconv.FormatFloat(float64(results.TotalEncodedFrames)/float64(results.TotalSegmentsFrames), 'f', -1, 64))

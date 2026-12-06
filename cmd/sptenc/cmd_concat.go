@@ -219,15 +219,23 @@ var concatCommand = &cli.Command{
 			}
 			totalDuration += segmentsDurations[i]
 			if cmd.Bool(debugFlagName) {
-				fmt.Fprintf(bypass, "DEBUG: %s %d frames at %s fps, %s (%s), container declares %s\n",
-					shellescape.Quote(path), videoStream.NbReadPackets, fileFrameRate,
+				framesNoun := "frames"
+				if videoStream.NbReadPackets == 1 {
+					framesNoun = "frame"
+				}
+				fmt.Fprintf(bypass, "DEBUG: %s %d %s at %s fps, %s (%s), container declares %s\n",
+					shellescape.Quote(path), videoStream.NbReadPackets, framesNoun, fileFrameRate,
 					segmentsDurations[i], cunits.ImportInBytes(float64(fileInfo.Size())),
 					stats.Format.Duration,
 				)
 			}
 		}
-		fmt.Fprintf(bypass, "\t%d video files with a total duration of %s and a total size of %s\n",
-			len(segmentsPaths), totalDuration.Round(time.Millisecond), cunits.ImportInBytes(float64(totalSize)),
+		filesNoun := "files"
+		if len(segmentsPaths) == 1 {
+			filesNoun = "file"
+		}
+		fmt.Fprintf(bypass, "\t%d video %s with a total duration of %s and a total size of %s\n",
+			len(segmentsPaths), filesNoun, totalDuration.Round(time.Millisecond), cunits.ImportInBytes(float64(totalSize)),
 		)
 		// The video timestamps are snapped to the frame grid when the files allow it
 		frameRate, whyNotSnapped := concatSnapFrameRate(segmentsPaths, segmentsStats, originalFrameRate)
@@ -255,8 +263,8 @@ var concatCommand = &cli.Command{
 		} else {
 			outputSizeStr = fmt.Sprintf(" (%s)", cunits.ImportInBytes(float64(outputSize)))
 		}
-		fmt.Fprintf(bypass, "\tConcatenated %d files into %s%s in %s\n",
-			len(segmentsPaths), shellescape.Quote(outputPath), outputSizeStr, duration.Round(time.Second),
+		fmt.Fprintf(bypass, "\tConcatenated %d %s into %s%s in %s\n",
+			len(segmentsPaths), filesNoun, shellescape.Quote(outputPath), outputSizeStr, duration.Round(time.Second),
 		)
 
 		return

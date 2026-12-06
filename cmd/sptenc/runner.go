@@ -222,20 +222,30 @@ func runNetworkInChild(ctx context.Context, executable string, runtimeError func
 			debug("TransNetV2 process: " + strings.TrimRight(line, "\r\n"))
 		}
 	}
+	framesNoun, probabilitiesNoun, bytesNoun := "frames", "probabilities", "bytes"
+	if frames == 1 {
+		framesNoun = "frame"
+	}
+	if len(probabilities) == 1 {
+		probabilitiesNoun = "probability"
+	}
+	if trailing == 1 {
+		bytesNoun = "byte"
+	}
 	switch {
 	case ctx.Err() != nil:
-		return nil, fmt.Errorf("TransNetV2 detection interrupted after %d frames fed: %w", frames, context.Cause(ctx))
+		return nil, fmt.Errorf("TransNetV2 detection interrupted after %d %s fed: %w", frames, framesNoun, context.Cause(ctx))
 	case byItself && (state == nil || !state.Success()):
 		return nil, fmt.Errorf("the TransNetV2 process failed: %w\n%s", waitErr, stderr.lastLines())
 	case !byItself:
-		return nil, fmt.Errorf("frames feed failed after %d frames: %w", frames, feedErr)
+		return nil, fmt.Errorf("frames feed failed after %d %s: %w", frames, framesNoun, feedErr)
 	case feedErr != nil || childGone || closeErr != nil:
-		return nil, fmt.Errorf("the TransNetV2 process ended before the end of the frames (%d frames fed)", frames)
+		return nil, fmt.Errorf("the TransNetV2 process ended before the end of the frames (%d %s fed)", frames, framesNoun)
 	case readErr != nil:
 		return nil, fmt.Errorf("reading the probabilities of the TransNetV2 process: %w", readErr)
 	case trailing != 0 || len(probabilities) != frames:
-		return nil, fmt.Errorf("the TransNetV2 process wrote %d probabilities and %d bytes more for %d frames fed",
-			len(probabilities), trailing, frames)
+		return nil, fmt.Errorf("the TransNetV2 process wrote %d %s and %d %s more for %d %s fed",
+			len(probabilities), probabilitiesNoun, trailing, bytesNoun, frames, framesNoun)
 	}
 	return probabilities, nil
 }

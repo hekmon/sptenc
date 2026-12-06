@@ -181,8 +181,12 @@ var vmafCommand = &cli.Command{
 		if err != nil {
 			return fmt.Errorf("failed to probe reference file: %w", err)
 		}
-		fmt.Fprintf(bypass, "\tCounted %d %s frames in %s\n",
-			videoStream.NbReadFrames, videoStream.CodecName, time.Since(start).Round(time.Second),
+		referenceNoun := "frames"
+		if videoStream.NbReadFrames == 1 {
+			referenceNoun = "frame"
+		}
+		fmt.Fprintf(bypass, "\tCounted %d %s %s in %s\n",
+			videoStream.NbReadFrames, videoStream.CodecName, referenceNoun, time.Since(start).Round(time.Second),
 		)
 		if !videoStream.IsConstantFrameRate() {
 			return fmt.Errorf("variable frame rate (VFR) content is not supported: reference frames last from %s to %s while it declares a constant frame rate (%s fps)",
@@ -200,8 +204,12 @@ var vmafCommand = &cli.Command{
 		if err != nil {
 			return fmt.Errorf("failed to probe distorted file: %w", err)
 		}
-		fmt.Fprintf(bypass, "\tCounted %d %s frames in %s\n",
-			distVideoStream.NbReadFrames, distVideoStream.CodecName, time.Since(start).Round(time.Second),
+		distortedNoun := "frames"
+		if distVideoStream.NbReadFrames == 1 {
+			distortedNoun = "frame"
+		}
+		fmt.Fprintf(bypass, "\tCounted %d %s %s in %s\n",
+			distVideoStream.NbReadFrames, distVideoStream.CodecName, distortedNoun, time.Since(start).Round(time.Second),
 		)
 		if !distVideoStream.IsConstantFrameRate() {
 			return fmt.Errorf("variable frame rate (VFR) content is not supported: distorted frames last from %s to %s while it declares a constant frame rate (%s fps)",
@@ -212,7 +220,14 @@ var vmafCommand = &cli.Command{
 		refFrames := videoStream.NbReadFrames
 		distFrames := distVideoStream.NbReadFrames
 		if refFrames != 0 && distFrames != 0 && refFrames != distFrames {
-			return fmt.Errorf("frame count mismatch: reference has %d frames, distorted has %d frames", refFrames, distFrames)
+			refNoun, distNoun := "frames", "frames"
+			if refFrames == 1 {
+				refNoun = "frame"
+			}
+			if distFrames == 1 {
+				distNoun = "frame"
+			}
+			return fmt.Errorf("frame count mismatch: reference has %d %s, distorted has %d %s", refFrames, refNoun, distFrames, distNoun)
 		}
 
 		// Validate frame rates match (the reference's -r is forced on both inputs). They are

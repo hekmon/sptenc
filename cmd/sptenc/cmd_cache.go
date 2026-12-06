@@ -172,7 +172,11 @@ var cacheDeleteCommand = &cli.Command{
 			fmt.Printf("Deleted %d cache %s.\n", deleted, pluralize(deleted, "entry", "entries"))
 		}
 		if failed > 0 {
-			return fmt.Errorf("failed to delete %d of %d cache entries", failed, len(toDelete))
+			entriesNoun := "entries"
+			if len(toDelete) == 1 {
+				entriesNoun = "entry"
+			}
+			return fmt.Errorf("failed to delete %d of %d cache %s", failed, len(toDelete), entriesNoun)
 		}
 		return nil
 	},

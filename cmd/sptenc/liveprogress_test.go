@@ -65,6 +65,11 @@ func TestSegmentDoneLine(t *testing.T) {
 		// a CAMBI best effort keeping the QP of the VMAF search: the warning tells, not this line
 		{core.SegmentResult{QP: 13, VMAFQP: 13, Frames: 575, Attempts: 16, CAMBIWalk: []int{12, 11, 10}}, 3,
 			"\tSegment 5: QP 13 selected for this segment of 575 frames (16 attempts) [worker #2]"},
+		// a segment of one frame, found in one attempt: each noun follows its own count
+		{core.SegmentResult{QP: 30, VMAFQP: 30, Frames: 1, Attempts: 1}, 1,
+			"\tSegment 5: QP 30 selected for this segment of 1 frame (1 attempt)"},
+		{core.SegmentResult{QP: 30, VMAFQP: 30, Frames: 1, Attempts: 3}, 1,
+			"\tSegment 5: QP 30 selected for this segment of 1 frame (3 attempts)"},
 	} {
 		if got := segmentDoneLine(4, tc.segment, 2, tc.concurrency); got != tc.want {
 			t.Errorf("want %q, got %q", tc.want, got)

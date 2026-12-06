@@ -278,7 +278,11 @@ func createMasterSegments(ctx context.Context, inputFilePath, outputDir string, 
 //     are kept as they are.
 func writeSegmentsMasters(ctx context.Context, segmentsPaths []string, durations []time.Duration, outputDir string,
 	rgbToYUV ffmpeg.YUVMatrix, debug bool) (masters []string, err error) {
-	fmt.Fprintf(liveprogress.Bypass(), "Writing the 4:2:0 masters of the %d segments...\n", len(segmentsPaths))
+	mastersNoun, segmentsNoun := "masters", "segments"
+	if len(segmentsPaths) == 1 {
+		mastersNoun, segmentsNoun = "master", "segment"
+	}
+	fmt.Fprintf(liveprogress.Bypass(), "Writing the 4:2:0 %s of the %d %s...\n", mastersNoun, len(segmentsPaths), segmentsNoun)
 	start := time.Now()
 	masters = make([]string, len(segmentsPaths))
 	for i := range segmentsPaths {
@@ -313,8 +317,12 @@ func countMasterFrames(ctx context.Context, inputFilePath string, debug bool, de
 		return
 	}
 	totalFrames = videoInfos.NbReadFrames
-	fmt.Fprintf(liveprogress.Bypass(), "\tCounted %d %s frames in %s\n",
-		totalFrames, videoInfos.CodecName, time.Since(start).Round(time.Second),
+	framesNoun := "frames"
+	if totalFrames == 1 {
+		framesNoun = "frame"
+	}
+	fmt.Fprintf(liveprogress.Bypass(), "\tCounted %d %s %s in %s\n",
+		totalFrames, videoInfos.CodecName, framesNoun, time.Since(start).Round(time.Second),
 	)
 	// The frame rates declared by the source have been checked already (checkSourceVideo), but
 	// they can not be trusted with every container: now that every frame has been read, check
