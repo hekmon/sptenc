@@ -4,9 +4,11 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -56,7 +58,7 @@ func TestChildTimeout(t *testing.T) {
 }
 
 // shortModeSkips are the tests that skip in short mode, by the path of their file from the module
-// root, with the message they skip with: the two reruns of the package's tests in a process of
+// root, with the message they skip with: the three reruns of the package's tests in a process of
 // their own. A skip anywhere else would silently take its test out of every short run.
 var shortModeSkips = map[string]struct{ file, message string }{
 	"TestFallback": {
@@ -67,18 +69,22 @@ var shortModeSkips = map[string]struct{ file, message string }{
 		"transnetv2/kernel_amd64_test.go",
 		"short mode: the tests with AVX2 masked are not run; run without -short",
 	},
+	"TestWithoutAVX512": {
+		"transnetv2/kernel_amd64_test.go",
+		"short mode: the tests with AVX-512 masked are not run; run without -short",
+	},
 }
 
 // TestShortModeOnlyInTheReruns reads every .go file of the directories of the module's packages
 // (go list ./... from the module root), whatever its build constraints, but for the names starting
 // with "." or "_", which the go tool leaves out, and requires: the package testing imported under
-// its own name only; its function Short named exactly twice, each time as the whole condition of
-// an if statement without init nor else that is the first statement of the body of one of
-// shortModeSkips, in its file, whose block is the one call of Skip on the function's *testing.T
-// parameter with the message of shortModeSkips as a string literal; and the name of the flag of
-// short mode in no string literal (a test could set it or read it). It reads the syntax: GOFLAGS
-// holding the flag, or a test skipping on another signal, is outside it. Needs the go command in
-// the PATH.
+// its own name only; its function Short named exactly once per test of shortModeSkips (three times),
+// each time as the whole condition of an if statement without init nor else that is the first
+// statement of the body of one of shortModeSkips, in its file, whose block is the one call of Skip
+// on the function's *testing.T parameter with the message of shortModeSkips as a string literal;
+// and the name of the flag of short mode in no string literal (a test could set it or read it). It
+// reads the syntax: GOFLAGS holding the flag, or a test skipping on another signal, is outside it.
+// Needs the go command in the PATH.
 func TestShortModeOnlyInTheReruns(t *testing.T) {
 	goCmd, err := exec.LookPath("go")
 	if err != nil {
@@ -175,7 +181,7 @@ func TestShortModeOnlyInTheReruns(t *testing.T) {
 	}
 	for _, sel := range occurrences {
 		if _, ok := allowed[sel]; !ok {
-			t.Errorf("%s: testing.%s outside the first statement of %s and %s", fset.Position(sel.Pos()), short, "TestFallback", "TestWithoutAVX2")
+			t.Errorf("%s: testing.%s outside the first statement of %s", fset.Position(sel.Pos()), short, strings.Join(slices.Sorted(maps.Keys(shortModeSkips)), ", "))
 		}
 	}
 	if len(occurrences) != len(shortModeSkips) {

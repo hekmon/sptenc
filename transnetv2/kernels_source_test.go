@@ -47,6 +47,115 @@ var encodedInstructions = []encodedInstruction{{
 	},
 }}
 
+// avx512Kernel is the AVX-512 kernel: its file, and the function whose text avx512Mnemonics holds.
+const (
+	avx512KernelFile     = "kernel_avx512_amd64.s"
+	avx512KernelFunction = "kernelAVX512"
+)
+
+// avx512Mnemonics are the vector instructions the AVX-512 kernel may use, each with the CPU feature
+// its 512-bit form needs, all of AVX512F, the foundation every CPU with AVX-512 has: multiply, add,
+// moves, broadcasts, inserts and extracts, unpacks, shuffles and permutes, which move bits, and the
+// zeroing of a register by an exclusive or of its integers. Not listed, among others: VXORPS,
+// VINSERTF32X8, VEXTRACTF32X8 and VBROADCASTF32X8, which need AVX512DQ on ZMM registers; the aligned
+// moves, the kernel being given no alignment; every fused multiply-add.
+var avx512Mnemonics = map[string]string{
+	"VMOVUPS":         "AVX512F",
+	"VBROADCASTSS":    "AVX512F",
+	"VBROADCASTF32X4": "AVX512F",
+	"VINSERTF32X4":    "AVX512F",
+	"VEXTRACTF32X4":   "AVX512F",
+	"VINSERTF64X4":    "AVX512F",
+	"VEXTRACTF64X4":   "AVX512F",
+	"VMULPS":          "AVX512F",
+	"VADDPS":          "AVX512F",
+	"VPXORD":          "AVX512F",
+	"VPXORQ":          "AVX512F",
+	"VUNPCKLPS":       "AVX512F",
+	"VUNPCKHPS":       "AVX512F",
+	"VUNPCKLPD":       "AVX512F",
+	"VUNPCKHPD":       "AVX512F",
+	"VSHUFPS":         "AVX512F",
+	"VSHUFF32X4":      "AVX512F",
+	"VPERMPS":         "AVX512F",
+	"VPERMILPS":       "AVX512F",
+	"VPERMT2PS":       "AVX512F",
+	"VPERMI2PS":       "AVX512F",
+}
+
+// avx512OtherMnemonics are the other instructions the AVX-512 kernel may use: general-purpose
+// instructions on addresses and counters, jumps, VZEROUPPER and RET.
+var avx512OtherMnemonics = []string{
+	"MOVQ", "LEAQ", "ADDQ", "SUBQ", "SHLQ", "SHRQ", "XORQ", "TESTQ", "CMPQ", "DECQ", "INCQ",
+	"JMP", "JZ", "JNZ", "JE", "JNE", "VZEROUPPER", "RET",
+}
+
+// maskRegister matches an operand naming an opmask register, K0 to K7.
+var maskRegister = regexp.MustCompile(`(^|[^A-Za-z0-9_])K[0-7]($|[^A-Za-z0-9_])`)
+
+// checkAVX512KernelText checks the text of the AVX-512 kernel in its source, from its TEXT line to
+// the next one or the end of the file: no line holding a ; (one statement a line), no BYTE, WORD,
+// LONG or QUAD directive, and every instruction (a line that is not empty, a label alone, a comment
+// or the TEXT line) one of avx512Mnemonics or avx512OtherMnemonics, its mnemonic without a suffix
+// (no embedded rounding, no suppressed exceptions, no zeroing) and no operand a mask register (no
+// merging). It returns the number of instructions read.
+func checkAVX512KernelText(t *testing.T) int {
+	t.Helper()
+	for mnemonic, feature := range avx512Mnemonics {
+		if feature != "AVX512F" {
+			t.Errorf("avx512Mnemonics: %s listed with %s, not AVX512F", mnemonic, feature)
+		}
+	}
+	raw, err := os.ReadFile(avx512KernelFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := regexp.MustCompile(`^TEXT\s+·(\w+)\(SB\)`)
+	label := regexp.MustCompile(`^\w+:`)
+	directive := regexp.MustCompile(`\b(BYTE|WORD|LONG|QUAD)\b`)
+	inside, found, instructions := false, false, 0
+	for n, line := range strings.Split(string(raw), "\n") {
+		where := fmt.Sprintf("%s:%d", avx512KernelFile, n+1)
+		if m := text.FindStringSubmatch(line); m != nil {
+			inside = m[1] == avx512KernelFunction
+			found = found || inside
+			continue
+		}
+		if !inside {
+			continue
+		}
+		if strings.Contains(line, ";") {
+			t.Errorf("%s: a ; in the kernel's text, one statement a line: %s", where, strings.TrimSpace(line))
+		}
+		code, _, _ := strings.Cut(line, "//")
+		code = strings.TrimSpace(code)
+		if directive.MatchString(code) {
+			t.Errorf("%s: an encoded instruction in the kernel's text: %s", where, code)
+			continue
+		}
+		if l := label.FindString(code); l != "" {
+			code = strings.TrimSpace(code[len(l):])
+		}
+		if code == "" {
+			continue
+		}
+		instructions++
+		mnemonic, operands, _ := strings.Cut(code, " ")
+		switch {
+		case strings.Contains(mnemonic, "."):
+			t.Errorf("%s: %s carries a suffix: %s", where, mnemonic, code)
+		case maskRegister.MatchString(operands):
+			t.Errorf("%s: a mask register operand: %s", where, code)
+		case avx512Mnemonics[mnemonic] == "" && !slices.Contains(avx512OtherMnemonics, mnemonic):
+			t.Errorf("%s: %s is not an instruction the AVX-512 kernel may use: %s", where, mnemonic, code)
+		}
+	}
+	if !found {
+		t.Errorf("%s: no TEXT line of %s", avx512KernelFile, avx512KernelFunction)
+	}
+	return instructions
+}
+
 // kernelSources returns the assembly files of the package for an architecture, and the functions
 // each defines (TEXT ·name(SB)).
 func kernelSources(t *testing.T, goarch string) map[string][]string {
@@ -75,8 +184,12 @@ func kernelSources(t *testing.T, goarch string) map[string][]string {
 // TestKernelsNotFused: (a) the kernels of the build of the tests, built again and disassembled by
 // go tool objdump, hold no fused multiply-add instruction; (b) every instruction a kernel's source writes as
 // an encoded WORD or BYTE is one of encodedInstructions, and the comment after it names the
-// instruction it encodes. The order of the terms of each output is held by TestKernelEqualsGo and by
-// the SHA-256 of the fixture's probabilities. Needs the go command in the PATH for (a).
+// instruction it encodes; (c) the text of the AVX-512 kernel uses only the instructions of AVX512F
+// listed in avx512Mnemonics, general-purpose ones, jumps, VZEROUPPER and RET, without a suffix nor a
+// mask register, one statement a line (checkAVX512KernelText), and on amd64 no instruction of a
+// kernel is left undecoded by the disassembler, which would hide it from (a). The order of the terms
+// of each output is held by TestKernelEqualsGo and by the SHA-256 of the fixture's probabilities.
+// Needs the go command in the PATH for (a).
 func TestKernelsNotFused(t *testing.T) {
 	// (b) the encoded instructions of every kernel source, whatever the architecture
 	files, err := filepath.Glob("*.s")
@@ -138,6 +251,9 @@ func TestKernelsNotFused(t *testing.T) {
 	}
 	t.Logf("%d encoded instructions read in %d assembly files", words, len(files))
 
+	// (c) the instructions of the AVX-512 kernel, whatever the architecture
+	t.Logf("%s: %d instructions of %s read", avx512KernelFile, checkAVX512KernelText(t), avx512KernelFunction)
+
 	// (a) the disassembly of the kernels of this build
 	sources := kernelSources(t, runtime.GOARCH)
 	if len(sources) == 0 {
@@ -177,6 +293,10 @@ func TestKernelsNotFused(t *testing.T) {
 				instructions++
 				text := fields[len(fields)-1]
 				goSyntax, gnuSyntax, _ := strings.Cut(text, "//")
+				if runtime.GOARCH == "amd64" && strings.TrimSpace(goSyntax) == "?" {
+					t.Errorf("%s: an instruction of %s the disassembler does not decode: %s", file, symbol, strings.TrimSpace(line))
+					continue
+				}
 				for _, syntax := range []string{goSyntax, gnuSyntax} {
 					if mnemonic := strings.Fields(syntax); len(mnemonic) > 0 && fusedMnemonic.MatchString(mnemonic[0]) {
 						t.Errorf("%s: a fused multiply-add in %s: %s", file, symbol, strings.TrimSpace(line))

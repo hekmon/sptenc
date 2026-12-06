@@ -26,15 +26,16 @@
 // Every matrix product of the network goes through kernel (gemm.go): 95% of the CPU time of a
 // detection in Go alone on an Apple M4 Max (CPU profile of BenchmarkDetect, BENCHMARKS.md,
 // TransNetV2's speed: the spatial convolutions 87%, the temporal ones 10%). Their whole groups of 4
-// panels are computed by kernelNEON (kernel_arm64.s) on arm64, and by kernelAVX2 (kernel_amd64.s) on
-// an amd64 CPU that has AVX2, as golang.org/x/sys/cpu reports it; the rest, and every product on the
+// panels are computed by kernelNEON (kernel_arm64.s) on arm64; on amd64 by kernelAVX512
+// (kernel_avx512_amd64.s) on a CPU that has AVX2 and AVX512F, else by kernelAVX2 (kernel_amd64.s)
+// on a CPU that has AVX2, as golang.org/x/sys/cpu reports them; the rest, and every product on the
 // architectures without a kernel and on an amd64 CPU without AVX2, by kernelGo, their Go reference.
 // The kernel is chosen once, when the package initialises; built with the tag transnetv2_nokernels,
 // the package compiles no kernel and runs kernelGo everywhere, which is how the tests run the Go
-// code on a machine that has a kernel. Kernel tells which code computes the products in the process,
-// read from that choice: the name of the kernel (NEON, AVX2), or why the Go code computes them alone
-// (this CPU has no AVX2, or no assembly kernel for the architecture in this build). sptenc prints it
-// in --version and before every detection.
+// code on a machine that has a kernel. Kernel tells which code computes the products in the
+// process, read from that choice: the name of the kernel (NEON, AVX512, AVX2), or why the Go code
+// computes them alone (this CPU has no AVX2, or no assembly kernel for the architecture in this
+// build). sptenc prints it in --version and before every detection.
 //
 // Each kernel gives the bits of kernelGo: it is vectorised across outputs, never inside a sum, each
 // output keeping one accumulator starting at +0 and its terms in the order of kernelGo, each
@@ -43,17 +44,22 @@
 // every size and offset), TestKernelEqualsGoOnAnyPanelCount (the dispatching kernel against
 // kernelGo over 0 to 9 panels, its inputs left as they were), TestKernelStaysInsideItsSlices and
 // TestKernelReadsInsideItsPages (no access outside the slices given), TestKernelsNotFused (no fused
-// instruction in the disassembly or among the encoded ones), TestKernelChosenOnce,
-// TestKernelReported and TestKernelReportCases (what Kernel says, in both builds), TestWithoutAVX2
-// (on amd64, the bits and what Kernel says with AVX2 masked by GODEBUG=cpu.avx2=off), and
+// instruction in the disassembly or among the encoded ones, no instruction left undecoded on amd64,
+// and the AVX-512 kernel written with listed AVX512F instructions alone, without rounding override
+// nor mask), TestKernelChosenOnce, TestKernelReported and TestKernelReportCases (what Kernel says,
+// in both builds), TestWithoutAVX2 (on amd64, the bits and what Kernel says with AVX2 masked by
+// GODEBUG=cpu.avx2=off), TestWithoutAVX512 (on an amd64 CPU with AVX-512, the bits, what Kernel
+// says and the AVX2 kernel against kernelGo with AVX512F masked by GODEBUG=cpu.avx512f=off), and
 // TestFallback, which runs the tests of the bits, of the windows, of the weights and of the
 // failures in the build tagged transnetv2_nokernels: the probabilities of the fixture are the
 // committed bits with a kernel and without. Where they ran: the NEON kernel on darwin/arm64 and on
-// linux/arm64 (there without the tests starting the go command or reading the source); the AVX2
-// kernel on linux/amd64 and on windows/amd64 (there without the tests starting the go command or
-// reading the source, nor the pages test). windows/arm64 builds its kernel, not run there; the Go
-// code without AVX2 has run on a CPU that has it, the feature masked, not on a CPU lacking it. The
-// speed of each kernel is in BENCHMARKS.md (TransNetV2's speed).
+// linux/arm64 (there without the tests starting the go command or reading the source); the AVX-512
+// kernel on linux/amd64 alone; the AVX2 kernel on linux/amd64 and on windows/amd64 (there without
+// the tests starting the go command or reading the source, nor the pages test), on a CPU that has
+// AVX-512, which runs it with AVX512F masked since the AVX-512 kernel exists. windows/arm64 builds
+// its kernel, and windows/amd64 the AVX-512 one, not run there; the Go code without AVX2 has run on
+// a CPU that has it, the feature masked, not on a CPU lacking it. The speed of each kernel is in
+// BENCHMARKS.md (TransNetV2's speed).
 //
 // # WHY EVERY PRODUCT IS ROUNDED BEFORE IT IS ADDED
 //

@@ -658,7 +658,7 @@ Before the per-shot runs above, the episode of [Setup](#setup) was compared by s
 
 ## TransNetV2's speed
 
-The network's matrix products run in NEON assembly on arm64, in AVX2 assembly on amd64 CPUs with AVX2, and in Go elsewhere (see [TransNetV2](MANUAL.md#transnetv2)). What that changes was measured on an Apple M4 Max for the NEON kernel and on an AMD Ryzen 9 9950X3D for the AVX2 kernel.
+The network's matrix products run in NEON assembly on arm64, in AVX-512 assembly on amd64 CPUs with AVX2 and AVX512F, in AVX2 assembly on amd64 CPUs with AVX2 alone, and in Go elsewhere (see [TransNetV2](MANUAL.md#transnetv2)). What that changes was measured on an Apple M4 Max for the NEON kernel and on an AMD Ryzen 9 9950X3D for the AVX2 and the AVX-512 kernels.
 
 ### NEON, Apple M4 Max
 
@@ -709,3 +709,26 @@ PyTorch's probabilities here are not the committed PyTorch ones, made on the M4 
 With the kernel the detection ran 11.8 times as fast on all cores (704.4 against 59.83 frames/s) and 15.0 times at one core (55.24 against 3.671), the medians farther apart than either set's spread. At one thread, PyTorch ran 78.00 frames/s and ONNX Runtime 99.34. In real time, across the two sessions' clocks, the AVX2 kernel ran 714.4 frames/s on all cores where PyTorch ran 444.6 to 445.3, and 56.02 at one core where PyTorch's single thread ran 79.54 to 79.67.
 
 Layouts of the kernel tried on this machine, each against the kept one in 3 alternated runs on all cores, without the checks of the method above: the accumulators of the NEON kernel's layout (the 4 columns of two rows of a panel in each vector, each column of `a` spread by two `VPERMPS`) ran 600.7 to 605.0 frames/s where the kept layout (the 4 rows of two panels for one column) ran 667.8 to 716.2; the kept layout with its loop unrolled over two terms ran 713.6 to 724.3 frames/s against 700.8 to 718.0, and 62.28 against 62.20 at one core (one run each): no gain beyond the runs' spread, not kept. Those binaries were built with Go 1.26.5, before the module moved to Go 1.27. The trial ran in another session than the table's, which differs from it in the toolchain (Go 1.26.5 against 1.27.4), in the number of runs (3 on all cores and one at one core, against 5 and 3), in the checks of other processes (none, against those of the method above) and in the clock (no ratio of its clock to real time was measured, where the table's session and the references' have theirs). Its one-core run of the kept layout, 62.20 frames/s, is 12.6% above the table's 55.24 for the same kernel; that difference was not investigated. The table's figures are the ones the ratios above and the other documents rest on.
+
+### AVX-512, AMD Ryzen 9 9950X3D
+
+Measured on 2026-12-06:
+
+- **Machine:** the Ryzen 9 9950X3D of the AVX2 measurements above (Zen 5, whose data paths are 512 bits wide), under WSL2, Go 1.27.4 (linux/amd64, `GOAMD64` v1), normal priority. The AVX-512 kernel has run on this machine alone, under WSL2.
+- **What is timed:** `BenchmarkDetect`, as for the M4 Max above.
+- **Method:** one test binary, built from the tree holding the AVX-512 kernel, run as it is (the AVX-512 kernel, `Kernel()` answering `AVX512`) and with `GODEBUG=cpu.avx512f=off` (the AVX2 kernel, `Kernel()` answering `AVX2`, as `TestWithoutAVX512` checks); one warm-up run of each discarded, then 5 runs of each, alternated, on all cores, and 3 of each at one core (`GOMAXPROCS=1`). `ps -eo pcpu,pid,comm` just before and just after each run, a run with another process above 50% of one CPU at either point to be discarded: none was, the highest other process at 0.5%. Nothing else was run during the timed runs (09:30 to 09:45 local time). The Go code alone was not measured again: its figures are those of the AVX2 table above.
+- **The clock:** the figures are those the benchmark printed, with the monotonic clock. The `date` command around each run gave the same durations, 12 to 17 ms longer (the start of the process): under WSL2 it reads the same Linux clock, and does not correct it. Its ratio to real time was not measured in this session; in the sessions of the AVX2 measurements it ran 1.42% to 2.14% fast. The ratios between the two kernels, measured in the same session, do not depend on it.
+- **Bits:** the committed ones with the AVX-512 kernel (`TestProbabilitiesSHA256`, `TestProbabilitiesSHA256AtEveryThreadCount`, `TestParityWithTorch`) and with the AVX2 kernel (the same tests, run with AVX512F masked by `TestWithoutAVX512`).
+
+| Engine | Frames/s, all cores (median of 5) | max − min | Frames/s, one core (median of 3) | max − min | Bits of the fixture's probabilities |
+|---|---|---|---|---|---|
+| Go code with the AVX-512 kernel | 794.3 | 11.0 | 73.16 | 0.10 | the committed ones |
+| Go code with the AVX2 kernel (AVX512F masked) | 728.8 | 16.7 | 63.80 | 0.27 | the committed ones |
+
+Runs, in order: all cores, the AVX-512 kernel 787.2, 796.3, 798.2, 788.9, 794.3, the AVX2 kernel 728.8, 738.5, 729.0, 721.8, 725.0; one core, the AVX-512 kernel 73.23, 73.16, 73.13, the AVX2 kernel 64.06, 63.79, 63.80. The warm-up runs, discarded: 788.0 and 720.7 on all cores, 73.64 and 63.92 at one core. Durations by `date`, all cores: 3.774 to 3.827 s a run with the AVX-512 kernel, 4.078 to 4.172 s with the AVX2 kernel; one core, 40.983 to 41.039 s and 46.842 to 47.040 s.
+
+With the AVX-512 kernel the detection ran 1.09 times as fast as with the AVX2 kernel on all cores (794.3 against 728.8 frames/s) and 1.15 times at one core (73.16 against 63.80), the medians farther apart than either set's spread. The AVX2 kernel ran 728.8 frames/s on all cores here and 704.4 in the table above, 63.80 at one core here and 55.24 there: another session, another binary (the Go code around the kernel unchanged), and at one core the thread may land on either of the CPU's two groups of cores, which alternating the runs does not control; those differences were not investigated. The figures of each table are compared within it.
+
+The layout timed is the first one written (each 16-lane accumulator holding the 4 rows of the 4 panels of a group for one column). Before the table, a gate of 3 alternated runs on all cores with a binary built before the tests and comments of this change were finished, the kernel's source the same, under the same checks, gave 788.4, 781.0, 802.6 frames/s against 728.3, 741.3, 733.0 with AVX512F masked (warm-ups 796.7 and 727.0, discarded). Other layouts (the 4 columns of a panel in each vector, two groups per iteration, the broadcasts of `pb` from memory or from a register) were not tried.
+
+The speed is this CPU's alone. A CPU that executes 512-bit instructions as two halves (Zen 4) or lowers its frequency under them (some Intel generations) is not measured: the AVX-512 kernel may be no faster there than the AVX2 kernel, or slower.
