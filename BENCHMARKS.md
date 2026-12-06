@@ -10,11 +10,13 @@ The measurements behind the quality, banding, search time, file size and disk sp
 6. [VideoToolbox](#videotoolbox)
 7. [Banding](#banding)
 8. [Synthetic clips](#synthetic-clips)
-9. [Minimum picture sizes](#minimum-picture-sizes)
-10. [Scene detectors per shot](#scene-detectors-per-shot)
-11. [TransNetV2's speed](#transnetv2s-speed)
-12. [TransNetV2's threads](#transnetv2s-threads)
-13. [TransNetV2's input frames](#transnetv2s-input-frames)
+9. [Segments of one frame](#segments-of-one-frame)
+10. [Minimum picture sizes](#minimum-picture-sizes)
+11. [Scene detectors per shot](#scene-detectors-per-shot)
+12. [TransNetV2's speed](#transnetv2s-speed)
+13. [TransNetV2's threads](#transnetv2s-threads)
+14. [TransNetV2's input frames](#transnetv2s-input-frames)
+15. [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs)
 
 ## Setup
 
@@ -334,6 +336,41 @@ CAMBI rates the dark gradient 6.65 and its 8-bit-like steps 22.48: 15.83 added. 
 - posterized to N levels: `lum='64+floor(floor((X/12)/S)*S)'` with S = 160/N
 - 8-bit-like steps, 4 codes every 48 pixels, the same slope: `lum='64+4*floor(X/48)'`
 
+## Segments of one frame
+
+A segment can be a single frame, at either end of a source (see [Every cut a segment](MANUAL.md#every-cut-a-segment)). Measured on 2026-12-06, how its own VMAF pass and the final VMAF over the whole output score that frame, on the material of a run of 2026-12-03, run again.
+
+- **Machine:** the Apple M4 Max of [VideoToolbox](#videotoolbox), macOS 27.2.1, ffmpeg 9.1 (Homebrew) with Homebrew's libvmaf 3.2.1, whose reports give their version as 3.2.0. sptenc at commit `18635c8`, with an uncommitted change to the print formats of the search summary of `encode`. Other programs ran on the machine meanwhile: no timing is given.
+- **Source:** synthetic, 1280×720 at 24000/1001 fps, 145 frames in five parts of 1, 48, 48, 47 and 1 frames, a hard cut between each: ffmpeg's `testsrc`, `mandelbrot`, `testsrc2`, `smptehdbars` (with `noise=alls=12:allf=t,hue=H=t`) and `cellauto` (rule 110), encoded by libx264 (`-crf 16 -preset medium`, `yuv420p`, BT.709 primaries, transfer and matrix declared, limited range), with FLAC audio (a 440 Hz sine) starting with the video.
+- **Segments:** the source's FFV1 master (`sptenc master`, a build of 2026-12-03) cut by ffmpeg's segment muxer, stream copy, at frames 1, 49, 97 and 144 (`-segment_frames 1,49,97,144 -reset_timestamps 1`): five segments of 1, 48, 48, 47 and 1 frames, encoded as a pre-split directory.
+- **Runs:** `encode <directory> --encoder <encoder> --original-file <source> --debug` with `libx265`, `libsvtav1` and `hevc_videotoolbox`, one run each, one after the other, at the default profile (fidelity harmonic mean 93, the CAMBI gate at a mean of 1), `vmaf_v1.0.16_3d0h`, a cold cache for each run (an empty cache directory). The same command as on 2026-12-03. All three completed.
+- **Compared:** each frame's fidelity and libvmaf's motion features (`integer_motion2_mmxv_18`, `integer_motion3_mmxv_18`) in the per-frame report of its segment's own pass at the QP kept and in the report of the final VMAF; the output's video packet timestamps, frame by frame, against the source's and the master's.
+
+The two segments of one frame, the QP kept (attempts) and the fidelity of their frame in each pass:
+
+| Encoder | Segment 1, frame 0 | Own pass | Final pass | Segment 5, frame 144 | Own pass | Final pass |
+|---|---|---|---|---|---|---|
+| `libx265` | QP 44 (6) | 95.079846 | 100 | QP 34 (4) | 93.515870 | 100 |
+| `libsvtav1` | QP 63 (3) | 96.794274 | 100 | QP 51 (6) | 93.331870 | 100 |
+| `hevc_videotoolbox` | QP 79 (6) | 94.454136 | 100 | QP 50 (4) | 93.300976 | 100 |
+
+Frames 0 and 144 are the only frames of the 145 whose fidelity differs between the two passes, with each encoder, and the final report gives a maximum of 100 in all three runs. Their own passes found no banding added (a mean and a worst frame of 0). What the reports give of motion, the same with the three encoders:
+- Frame 0: `integer_motion3` 0 in its own pass, 18 in the final pass; `integer_motion2` 0 in both.
+- Frame 144: `integer_motion2` and `integer_motion3` 0 in its own pass, 18 and 18 in the final pass.
+- The first frames of the longer segments (1, 49 and 97): `integer_motion2` 0 in their own pass, 0.872999, 2.743702 and 1.874742 in the final pass; `integer_motion3` the same in both passes, and so is their fidelity, as for every other frame of segments 2 to 4.
+
+Why libvmaf gives these values was not established: its source was not read.
+
+The output of each run held 145 frames (packets and decoded frames), as the source and the master do, its video packet timestamps those of the source and of the master on every frame (0 ms of difference), its video and audio starting at 0.
+
+Against the run of 2026-12-03, for the three encoders: every attempt's VMAF and banding figures, the QPs tried and their order, the CAMBI walks, the QPs kept, the attempt counts and the final report are the same, and so are the fidelity and the motion features of all 145 frames in both passes and the output's timestamps. The video streams of `libx265` and `libsvtav1` are the same bytes. `hevc_videotoolbox`'s has the same size and decodes to the same pictures, in other stream bytes (as in [Two encodes at once](#two-encodes-at-once)).
+
+What they do not settle:
+- One synthetic source, a hard cut on either side of each segment of one frame: no real content, no gradual transition next to such a segment.
+- A pre-split directory only: segments of one frame cut where TransNetV2 finds them in a file were not run.
+- Three encoders: `hevc_nvenc`, `av1_nvenc`, `hevc_vaapi`, `av1_vaapi` and `hevc_d3d12va` were not run on this machine.
+- One libvmaf and one ffmpeg; one run per encoder.
+
 ## Minimum picture sizes
 
 Below a minimum size, libvmaf can not measure a picture, and it does not always say so. Tested with libvmaf 3.2.1 the way sptenc's probe does: two frames of `testsrc2` at that size, in 10 bits, scored against themselves; a size passes when ffmpeg exits successfully with a report holding every metric the pass asks for. The sizes on each side of the limits found:
@@ -353,7 +390,7 @@ sptenc gates segments, and a segment holding several shots passes on their poole
 
 - **Contents:** a 2014 live-action science-fiction film, an 8-bit 1080p H.264 Blu-ray remux at 24000/1001 fps, 163,248 frames (113 min), not one of the two contents of [Setup](#setup), of which an action stretch was encoded; and the anime episode of [Setup](#setup), encoded whole.
 - **Machine:** the Apple M4 Max of [VideoToolbox](#videotoolbox), ffmpeg 9.1 with libvmaf 3.2.0. Every run was launched at the lowest priority (nice 19).
-- **TransNetV2** ran through a Python stand-in: the PyTorch detector of the seedvr2x project, on the CPU, in the separate helper process sptenc ran TransNetV2 in at the time. sptenc now runs TransNetV2 itself, a network in Go held to PyTorch's probabilities by its tests (see [TransNetV2](MANUAL.md#transnetv2)); these runs were not repeated with it.
+- **TransNetV2** ran through a Python stand-in: the PyTorch detector of the seedvr2x project, on the CPU, in the separate helper process sptenc ran TransNetV2 in at the time. sptenc now runs TransNetV2 itself, a network in Go held to PyTorch's probabilities by its tests (see [TransNetV2](MANUAL.md#transnetv2)), which makes PyTorch's cuts at 0.3 and at 0.5 on the frames of the whole film and of the episode (see [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs)); these runs were not repeated with it.
 
 ### The whole film, detection only
 
@@ -832,3 +869,51 @@ With the codes written, the default is 2 codes at most from the colours the code
 **`full_chroma_int` is not adopted.** It gives the exact ramps, but other bytes than the official extraction's, which the network was validated on: adopting it would need the detection measured again.
 
 Not measured: hardware decoding, 10-bit and full range sources, other ffmpeg versions and builds, another machine (darwin/arm64 included), and the official extraction on a source whose timestamps do not fill the timeline (it leaves ffmpeg free to drop or repeat frames, the feed passes every frame through).
+
+## TransNetV2's probabilities against PyTorch's
+
+The tests hold sptenc's network to the probabilities of the PyTorch model it was ported from on a synthetic fixture (`TestParityWithTorch`, see [TransNetV2](MANUAL.md#transnetv2)). Measured on 2026-12-06, the same comparison on the frames of two whole real contents.
+
+- **Contents:** the anime episode of [Setup](#setup), 37,393 frames, and the whole film of [Scene detectors per shot](#scene-detectors-per-shot), 163,248 frames: 200,641 frames in all.
+- **Frames:** extracted once, on 2026-12-03 (the dates of the files), by the command of `ffmpeg.FeedFrames` without a hardware decoder (`ffmpeg -hide_banner -nostats -loglevel level+warning -reinit_filter 0 -i FILE -map 0:v:0 -fps_mode passthrough -f rawvideo -pix_fmt rgb24 -s 48x27`, run under `nice -n 19`), ffmpeg 9.1 (Homebrew), decoded in software, each content's frame count the one expected. PyTorch's script reads the frames from the file `<content>.rgb` of its working folder; no hash of that file was taken when PyTorch ran, but it was last written before PyTorch's probabilities were (2026-12-03, 15:02 against 15:07 for the episode, 15:07 against 15:24 for the film), and its SHA-256, taken from the same path for sptenc's first run (2026-12-03, 23:11), is that of the copy sptenc's network read on 2026-12-06.
+- **sptenc's network:** `transnetv2.Detect` from commit `18635c8` (the package without uncommitted changes), the embedded weights, fed one frame per write, on its NEON kernel (`Kernel()` answering `NEON`), `GOMAXPROCS` at its default (14), normal priority.
+- **PyTorch:** torch 2.15.0 on the CPU, seedvr2x's `TransNetV2` (`transnetv2_pytorch.py`), the sigmoid of its single-frame head, over the windows of seedvr2x's detector (100 frames every 50, the first and last frames repeated past the ends, positions 25 to 74 kept), 4 windows per forward pass, 10 threads; Python 3.13.18, numpy 2.5.5, safetensors 0.8.0. Its weights file has a SHA-256 beginning and ending as the embedded weights' do; the whole hash was not compared. One run per content, from the measurements of 2026-12-03.
+- **Machine:** the Apple M4 Max of [VideoToolbox](#videotoolbox), macOS 27.2.1, Go 1.27.4 (darwin/arm64). Other programs ran on the machine meanwhile: no timing is given.
+- **Compared:** the 32 bits of each probability, the difference, the probability rounded to 4 decimals, and the cuts `transnetv2.Cuts` makes from each side, kept at a threshold by sptenc's rule (the 4-decimal score at or above it). Frames are numbered from 0. An independent script, reading both files, gave the same counts.
+
+| | Episode | Film |
+|---|---|---|
+| Frames, PyTorch and sptenc | 37,393 and 37,393 | 163,248 and 163,248 |
+| Probabilities whose 32 bits differ | 33,804 (90.40%) | 148,053 (90.69%) |
+| Largest difference | 1.25e-6, frame 31732 (PyTorch 0.662932456, sptenc 0.662931204) | 5.66e-7, frame 138430 (PyTorch 0.465108722, sptenc 0.465109289) |
+| Differences over 1e-6 | 1 | 0 |
+| Mean absolute difference | 3.15e-9 | 3.63e-9 |
+| Frames where PyTorch's probability and sptenc's lie on opposite sides of the floor of 0.3 | 0 | 0 |
+| Cuts at 0.3, PyTorch and sptenc | 491 and 491, on the same frames | 1,884 and 1,884, on the same frames |
+| Cuts at 0.5, PyTorch and sptenc | 418 and 418, on the same frames | 1,684 and 1,684, on the same frames |
+| Probabilities whose 4-decimal rounding differs | 2 | 7 |
+| Of them, scores of cuts | 1 (of 0.5 or more) | 3 (2 of 0.5 or more) |
+
+Every probability whose 4-decimal rounding differs, with its distance to the rounding boundary between the two rounded values:
+
+| Content | Frame | PyTorch | Rounded | sptenc | Rounded | PyTorch − boundary | sptenc − boundary | Score of a cut |
+|---|---|---|---|---|---|---|---|---|
+| Episode | 10406 | 0.860750079 | 0.8608 | 0.8607499 | 0.8607 | +7.92e-8 | −9.97e-8 | the cut on frame 10407 |
+| Episode | 31343 | 0.0152499964 | 0.0152 | 0.0152500039 | 0.0153 | −3.55e-9 | +3.9e-9 | no |
+| Film | 34497 | 0.0232500024 | 0.0233 | 0.0232499577 | 0.0232 | +2.41e-9 | −4.23e-8 | no |
+| Film | 35595 | 0.673549831 | 0.6735 | 0.67355001 | 0.6736 | −1.69e-7 | +9.73e-9 | the cut on frame 35596 |
+| Film | 43809 | 0.486850023 | 0.4869 | 0.486849964 | 0.4868 | +2.33e-8 | −3.63e-8 | the cut on frame 43810 |
+| Film | 106891 | 0.00835000817 | 0.0084 | 0.00834997278 | 0.0083 | +8.17e-9 | −2.72e-8 | no |
+| Film | 107321 | 0.0150499996 | 0.0150 | 0.015050007 | 0.0151 | −4.2e-10 | +7.03e-9 | no |
+| Film | 147132 | 0.0157499891 | 0.0157 | 0.0157500114 | 0.0158 | −1.09e-8 | +1.14e-8 | no |
+| Film | 154517 | 0.896650076 | 0.8967 | 0.896649957 | 0.8966 | +7.59e-8 | −4.33e-8 | the cut on frame 154518 |
+
+PyTorch's probability lies within 1.7e-7 of the boundary in each of the nine: 1.69e-7 for the farthest (film, frame 35595), then 7.92e-8 and 7.59e-8, the other six within 2.4e-8. None of the four scores that differ makes a cut appear or disappear at 0.3 or at 0.5; a threshold set at exactly one of them keeps the cut with one side's probabilities and not with the other's (0.8608 keeps the episode's cut on frame 10407 with PyTorch's, not with sptenc's).
+
+sptenc's probabilities are bit for bit those of a first run of the same comparison, its files dated 2026-12-03 23:19 (episode) and 2026-12-04 00:15 (film), before the NEON kernel was first committed (`a28d8c3`, 2026-12-04): the same SHA-256 on both contents, all 200,641 probabilities. Every figure above is that run's too, but the distances to the boundary, computed only now. The tree that first run was built from was not recorded, nor which code computed its probabilities.
+
+What they do not settle:
+- One machine and the NEON kernel only: the Go code without kernels (`transnetv2_nokernels`), amd64 (its kernels or the Go code) and linux and windows on arm64 were not compared on these frames.
+- PyTorch run once per content, on the CPU of the same machine; whether it gives the same probabilities from one run to the next was checked on the episode only (twice, and 4 windows per forward pass against 1: the same). seedvr2x's revision and how torch was built were not recorded.
+- The frames extracted once, on 2026-12-03, by ffmpeg 9.1 in software: the network is compared on them, not on frames the feed of `18635c8` extracts, nor on frames decoded by a hardware decoder.
+- Two contents, both 8-bit 1080p H.264 Blu-ray remuxes at 24000/1001 fps.
