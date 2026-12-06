@@ -45,7 +45,32 @@ type DetectConfig struct {
 	// program pass the probabilities on while the frames still come, where Detect returns them all
 	// at its end.
 	NewProbabilities func(probabilities []float32)
+	// Threads is the number of goroutines the network computes on, from 0 to MaxThreads: every
+	// forward pass shares its work among that many at most, each with its own scratch buffers. 0
+	// is the process's GOMAXPROCS, read at every forward pass (runtime.GOMAXPROCS(0)). It has no
+	// effect when Scorer is set. The bits of the probabilities do not depend on it: each output is
+	// computed whole by one goroutine, in a fixed order.
+	//
+	// The package does not look at the machine to choose it: the right number depends on what
+	// else runs while the network computes, which only the calling program knows. Measured on one
+	// machine, an AMD Ryzen 9 9950X3D (16 cores, 32 logical CPUs) under WSL2 (BENCHMARKS.md,
+	// TransNetV2's threads): alone, the network ran about 10% faster on every logical CPU than on
+	// one thread per physical core; with ffmpeg decoding the frames beside it, as a feed does, the
+	// whole detection ran about 21% faster on one thread per physical core than on every logical
+	// CPU, the second logical CPU of each core being worth more to the decoder than to the
+	// network. So: one thread per physical core when something else needs the CPU while the
+	// network computes, which is the case of a feed decoding the frames, and 0 otherwise.
+	//
+	// The function Physical of the package github.com/hekmon/sptenc/transnetv2/cores counts the
+	// physical cores the process can use; sptenc's child process gives that count here, unless
+	// the user set GOMAXPROCS.
+	Threads int
 }
+
+// MaxThreads is the largest DetectConfig.Threads: each goroutine of a forward pass holds scratch
+// buffers of its own, about 0.5 MB (computed from the sizes of the network, not measured), which
+// bounds what a caller can make the network allocate.
+const MaxThreads = 1024
 
 // Detect runs TransNetV2 on the frames of config.Feed and returns one probability per frame, in
 // order: each frame's probability of being the last frame of a shot, which Cuts turns into cuts.
@@ -63,6 +88,8 @@ type DetectConfig struct {
 // given to config.NewProbabilities as soon as it is computed, when it is set: a program can then
 // pass them on while the frames still come, as sptenc's child process writes them to sptenc.
 // It fails:
+//   - when config.Threads is below 0 or above MaxThreads, before the network is built and the feed
+//     called, whatever config.Scorer is;
 //   - when ctx is done: the window in progress, if any, is awaited, no other one runs, and the
 //     error is the cancellation (errors.Is ctx's cause);
 //   - when the feed fails: the error wraps the feed's;
@@ -80,14 +107,27 @@ type DetectConfig struct {
 // the standard input of the child process running Detect, through a queue of its own (see the
 // relay of cmd/sptenc), which takes ffmpeg's frames while a window is scored.
 func Detect(ctx context.Context, config DetectConfig) (probabilities []float32, err error) {
+	return detect(ctx, config, nil)
+}
+
+// detect is Detect, built given the network it builds when config.Scorer is nil, if built is not
+// nil, before any frame is fed: the tests read from it what its forward passes did.
+func detect(ctx context.Context, config DetectConfig, built func(*network)) (probabilities []float32, err error) {
 	if config.Feed == nil {
 		return nil, errors.New("the frames feed cannot be nil")
+	}
+	if config.Threads < 0 || config.Threads > MaxThreads {
+		return nil, fmt.Errorf("DetectConfig.Threads is %d, not from 0 to %d", config.Threads, MaxThreads)
 	}
 	score := config.Scorer
 	if score == nil {
 		net, netErr := newNetwork(weights)
 		if netErr != nil {
 			return nil, fmt.Errorf("loading the embedded TransNetV2 weights: %w", netErr)
+		}
+		net.threads = config.Threads
+		if built != nil {
+			built(net)
 		}
 		score = net.forward
 	}

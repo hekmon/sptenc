@@ -8,8 +8,10 @@ import (
 	"io"
 	"math"
 	"os"
+	"strconv"
 
 	"github.com/hekmon/sptenc/transnetv2"
+	"github.com/hekmon/sptenc/transnetv2/cores"
 
 	"github.com/urfave/cli/v3"
 )
@@ -38,8 +40,47 @@ var probabilitiesCommand = &cli.Command{
 			return fmt.Errorf("the sptenc executable is not the one that started the detection: it is %q, given %q",
 				processIdentity(), args)
 		}
-		return childProbabilities(ctx, os.Stdin, os.Stdout, sceneScorer)
+		count, err := cores.Physical()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "TransNetV2 computes on GOMAXPROCS threads, the physical cores not counted: %s\n", err)
+		}
+		return childProbabilities(ctx, os.Stdin, os.Stdout, sceneScorer, networkThreads(os.Getenv("GOMAXPROCS"), count, err))
 	},
+}
+
+// networkThreads returns the number of threads the child gives the network
+// (transnetv2.DetectConfig.Threads), from gomaxprocs, the value of the GOMAXPROCS environment
+// variable (empty when absent), and what cores.Physical returned: 0, the process's GOMAXPROCS, when
+// the variable is set as Go's runtime takes it (a whole number above 0 in decimal, parsed as the
+// runtime parses it), or when the physical cores could not be counted; otherwise the physical
+// cores, lowered to transnetv2.MaxThreads.
+//
+// # WHY ONE THREAD PER PHYSICAL CORE
+//
+// ffmpeg decodes the frames while the network computes, and both need the CPU. Measured on an AMD
+// Ryzen 9 9950X3D (16 cores, 32 logical CPUs) under WSL2, one source decoded by NVDEC (BENCHMARKS.md,
+// TransNetV2's threads): with the child's GOMAXPROCS from 32 down to 8, the detection of its 37,393
+// frames ran at 435 frames per second on 32 threads, 536 on 20, 528 on 16, 460 on 12 (the AVX2
+// kernel); with
+// Threads, 579 on 16 against 472 on 32 (the AVX-512 kernel, medians of 3), the scenes the same.
+// The network alone ran about 10% faster on 32 threads than on 16: the second logical CPU of each
+// core is worth more to ffmpeg than to the network. The rule is one thread per physical core, a
+// rule for any machine, not 20, the best count measured on that machine alone; it is measured on
+// that machine only. What else runs on the CPU (ffmpeg decoding in software, another program) is
+// not looked at.
+//
+// # WHY GOMAXPROCS WINS
+//
+// It is Go's own setting of the number of threads, and the one way left to the user to choose
+// another count, sptenc having no flag for it.
+func networkThreads(gomaxprocs string, physical int, physicalErr error) int {
+	if n, err := strconv.ParseInt(gomaxprocs, 10, 32); err == nil && n > 0 {
+		return 0
+	}
+	if physicalErr != nil {
+		return 0
+	}
+	return min(physical, transnetv2.MaxThreads)
 }
 
 // processIdentity is what tells a sptenc process from another one built from other code or with
@@ -49,7 +90,8 @@ func processIdentity() string {
 }
 
 // childProbabilities is the child loop: it runs transnetv2.Detect on the frames read from frames
-// until their end, with scorer (nil: the network with its embedded weights), and writes to out the
+// until their end, with scorer (nil: the network with its embedded weights) and threads as
+// transnetv2.DetectConfig.Threads (networkThreads), and writes to out the
 // probabilities of each window as soon as the window is computed (transnetv2.DetectConfig's
 // NewProbabilities), each as the 4 bytes of its IEEE 754 float32 in little-endian order, one per
 // frame, in order, and nothing else. It fails when Detect does: a context done (no other window
@@ -68,7 +110,7 @@ func processIdentity() string {
 // The frames are read as Detect takes them, in reads of childReadSize bytes at most: a window runs
 // inside the write bringing its last frame, and the reads stop meanwhile. The frames waiting are
 // then those Detect holds (see transnetv2.Detect) and the bytes of one read.
-func childProbabilities(ctx context.Context, frames io.Reader, out io.Writer, scorer transnetv2.Scorer) error {
+func childProbabilities(ctx context.Context, frames io.Reader, out io.Writer, scorer transnetv2.Scorer, threads int) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	feed := func(ctx context.Context, w io.Writer) (int, error) {
@@ -93,8 +135,9 @@ func childProbabilities(ctx context.Context, frames io.Reader, out io.Writer, sc
 	}
 	var encoded []byte
 	_, err := transnetv2.Detect(ctx, transnetv2.DetectConfig{
-		Feed:   feed,
-		Scorer: scorer,
+		Feed:    feed,
+		Scorer:  scorer,
+		Threads: threads,
 		NewProbabilities: func(probabilities []float32) {
 			encoded = encoded[:0]
 			for _, probability := range probabilities {

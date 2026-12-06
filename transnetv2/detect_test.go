@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -277,6 +278,63 @@ func TestNewProbabilities(t *testing.T) {
 				if math.Float32bits(given[i]) != math.Float32bits(got[i]) {
 					t.Fatalf("%d frames in writes of %d bytes, frame %d: %v given, %v returned", n, chunk, i, given[i], got[i])
 				}
+			}
+		}
+	}
+}
+
+// TestDetectThreads: under a GOMAXPROCS of 2, a detection of 100 frames with the network and
+// Threads at 3, 0 and 1 leaves the network with 3, 2 and 1 scratch buffers, and every call of
+// parallel in its last forward pass given that bound; Threads at -1 and MaxThreads+1 is refused,
+// with the network and with a scorer, the feed not called, the error naming Threads and its value.
+func TestDetectThreads(t *testing.T) {
+	frames := testFrames(100)
+	withGOMAXPROCS(2, func() struct{} {
+		for _, tc := range []struct{ threads, workers int }{{3, 3}, {0, 2}, {1, 1}} {
+			var net *network
+			probabilities, err := detect(t.Context(), DetectConfig{Feed: feedOf(frames, FrameSize), Threads: tc.threads},
+				func(built *network) { net = built })
+			if err != nil {
+				t.Fatalf("Threads %d: %s", tc.threads, err)
+			}
+			if len(probabilities) != 100 || net == nil {
+				t.Fatalf("Threads %d: %d probabilities, network seen: %t", tc.threads, len(probabilities), net != nil)
+			}
+			if len(net.scratch) != tc.workers {
+				t.Errorf("Threads %d under GOMAXPROCS 2: %d scratch buffers, %d expected", tc.threads, len(net.scratch), tc.workers)
+			}
+			if len(net.bounds) == 0 {
+				t.Errorf("Threads %d: no call of parallel recorded", tc.threads)
+			}
+			for i, bound := range net.bounds {
+				if bound != tc.workers {
+					t.Errorf("Threads %d under GOMAXPROCS 2: call %d of parallel given the bound %d, %d expected", tc.threads, i, bound, tc.workers)
+				}
+			}
+			if t.Failed() {
+				// a bound above the scratch buffers of a later case would panic on a goroutine of
+				// parallel, ending the process before these errors are printed
+				t.FailNow()
+			}
+		}
+		return struct{}{}
+	})
+	for _, threads := range []int{-1, MaxThreads + 1} {
+		for _, scorer := range []Scorer{nil, hashScorer} {
+			fed := false
+			feed := func(ctx context.Context, w io.Writer) (int, error) {
+				fed = true
+				return feedOf(frames, FrameSize)(ctx, w)
+			}
+			built := false
+			probabilities, err := detect(t.Context(), DetectConfig{Feed: feed, Scorer: scorer, Threads: threads},
+				func(*network) { built = true })
+			if err == nil || !strings.Contains(err.Error(), "Threads") || !strings.Contains(err.Error(), strconv.Itoa(threads)) {
+				t.Errorf("Threads %d, scorer given: %t: expected an error naming Threads and %d, got %v", threads, scorer != nil, threads, err)
+			}
+			if probabilities != nil || fed || built {
+				t.Errorf("Threads %d, scorer given: %t: probabilities returned: %t, feed called: %t, network built: %t",
+					threads, scorer != nil, probabilities != nil, fed, built)
 			}
 		}
 	}

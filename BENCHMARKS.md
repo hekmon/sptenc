@@ -732,3 +732,53 @@ With the AVX-512 kernel the detection ran 1.09 times as fast as with the AVX2 ke
 The layout timed is the first one written (each 16-lane accumulator holding the 4 rows of the 4 panels of a group for one column). Before the table, a gate of 3 alternated runs on all cores with a binary built before the tests and comments of this change were finished, the kernel's source the same, under the same checks, gave 788.4, 781.0, 802.6 frames/s against 728.3, 741.3, 733.0 with AVX512F masked (warm-ups 796.7 and 727.0, discarded). Other layouts (the 4 columns of a panel in each vector, two groups per iteration, `pb` held in registers instead of broadcast from memory, as the kernel timed does with `VBROADCASTSS`) were not tried.
 
 The speed is this CPU's alone, measured on the AMD Ryzen 9 9950X3D. On other CPUs that have AVX-512 the kernel's speed against the AVX2 kernel is not measured: it may be no faster there than the AVX2 kernel, or slower.
+
+## TransNetV2's threads
+
+sptenc's child process gives the network one thread per physical core (`transnetv2.DetectConfig.Threads` from `cores.Physical`), unless `GOMAXPROCS` is set (see [TransNetV2](MANUAL.md#transnetv2)). Measured on one machine, with one source: on the AMD Ryzen 9 9950X3D of the AVX2 and AVX-512 measurements above (16 cores, 32 logical CPUs, two per core: `lscpu` gives logical CPUs 2k and 2k+1 to core k), under WSL2, Go 1.27.4. The durations are those of the `date` command (or of the benchmark's own clock where said), the machine's clock, which runs about 2% fast against real time on this machine (see the AVX2 measurements above), not corrected: the ratios measured in one session do not depend on it. For the network alone and for the runs with `Threads`, `ps -eo pcpu,pid,comm` listed the busiest processes before and after each run, a run with another process above 50% of one CPU at either point to be discarded: none was, the highest other process at 0.6%; for the detection by the child's `GOMAXPROCS`, the same listing was kept before each run, not checked against that rule. The CPU of a process is the sum of `ps -eLo pid,pcpu` over its threads, sampled 30 s into a run: each thread's CPU time over its life, not over a moment, in percent of one CPU.
+
+**The detection, by the child's `GOMAXPROCS`** (2026-12-06, at the commit running the network in a child process, before it had a number of threads of its own, the AVX2 kernel): `sptenc split -l --nvdec` on the anime episode of [Setup](#setup) (37,393 frames, decoded by NVDEC), the child's `GOMAXPROCS` inherited from sptenc's environment; one warm-up run at the default, then one run at each value from 32 down to 8, then the same values in reverse order. Every run gave 492 scenes.
+
+| Child's `GOMAXPROCS` | Seconds (forward, reverse) | Frames/s (forward, reverse) | Child's CPU (forward, reverse) | ffmpeg's CPU (forward, reverse) |
+|---|---|---|---|---|
+| 32 (the default) | 85.90, 85.62 | 435.31, 436.71 | 1621%, 1600% | 225%, 227% |
+| 28 | 81.75, 81.80 | 457.39, 457.12 | 1670%, 1632% | 254%, 254% |
+| 24 | 76.99, 76.32 | 485.71, 489.94 | 1637%, 1691% | 283%, 284% |
+| 20 | 69.82, 70.04 | 535.55, 533.90 | 1699%, 1652% | 326%, 326% |
+| 16 | 70.86, 70.69 | 527.66, 528.96 | 1447%, 1447% | 328%, 331% |
+| 12 | 81.32, 82.76 | 459.82, 451.81 | 1171%, 1122% | 273%, 269% |
+| 8 | 104.53, 104.42 | 357.70, 358.08 | 768%, 763% | 201%, 199% |
+
+In the same session ffmpeg's feed alone (the command of the detection, decoding and scaling the frames, its output written to `/dev/null`) ran 866.96 frames/s; beside `BenchmarkDetect` looping on all 32 logical CPUs, 233.38; beside it on `GOMAXPROCS=16`, 596.39 (one run each, the benchmark started 5 s before ffmpeg).
+
+**The network alone, by its threads** (2026-12-06, at the commit of the AVX-512 kernel, before the network had a number of threads of its own): `BenchmarkDetect` (3,000 frames, as above), one warm-up run discarded, then 5 rounds of four configurations in order: A, the default `GOMAXPROCS` (32); B, `GOMAXPROCS=16`; C, `GOMAXPROCS=16` with the process pinned to one logical CPU per core (`taskset`, CPUs 0, 2, …, 30); D, the default `GOMAXPROCS` pinned the same way. Run with the AVX-512 kernel, then with `GODEBUG=cpu.avx512f=off` (the AVX2 kernel). Frames per second as the benchmark printed them, its clock; the durations by `date` gave figures about 0.4% lower, in the same order.
+
+| Configuration | AVX-512 kernel, runs | Median | max − min | Median / A | AVX2 kernel, runs | Median | max − min | Median / A |
+|---|---|---|---|---|---|---|---|---|
+| A, 32 threads | 787.3, 788.5, 775.6, 787.0, 785.4 | 787.0 | 12.9 | 1.000 | 724.9, 716.2, 720.8, 735.8, 715.8 | 720.8 | 20.0 | 1.000 |
+| B, `GOMAXPROCS=16` | 720.7, 712.9, 724.4, 713.7, 690.1 | 713.7 | 34.3 | 0.907 | 656.2, 664.5, 644.5, 660.6, 649.5 | 656.2 | 20.0 | 0.910 |
+| C, 16, one per core | 720.8, 712.2, 726.0, 698.8, 712.5 | 712.5 | 27.2 | 0.905 | 651.4, 656.9, 652.8, 657.8, 643.0 | 652.8 | 14.8 | 0.906 |
+| D, 32, pinned to 16 CPUs | 715.7, 704.3, 711.1, 678.2, 705.2 | 705.2 | 37.5 | 0.896 | 646.8, 646.6, 645.8, 651.4, 654.1 | 646.8 | 8.3 | 0.897 |
+
+A was the highest of the four in each of the 5 rounds, with either kernel. One run at each other `GOMAXPROCS`, unpinned: with the AVX-512 kernel 479.0 frames/s at 8, 628.1 at 12, 741.8 at 20, 776.3 at 24, 791.2 at 28; with the AVX2 kernel 436.2, 573.2, 671.1, 697.6, 718.5.
+
+**`Threads` against `GOMAXPROCS`** (2026-12-06, with `Threads`): `BenchmarkDetect` given `Threads` by the environment variable of its test file (`TRANSNETV2_BENCHMARK_THREADS`), the AVX-512 kernel, three configurations: A, `Threads` 0 at the default `GOMAXPROCS` (32); B, `Threads` 16 at the default `GOMAXPROCS`; C, `Threads` 0 with `GOMAXPROCS=16`. One warm-up run of each discarded (804.8, 725.6, 717.8), then 5 rounds of A, B, C. Frames per second as the benchmark printed them; durations by `date`, 3.76 to 3.92 s a run for A, 4.09 to 4.37 s for B, 4.12 to 4.27 s for C.
+
+| Configuration | Runs | Median | max − min | Median / A |
+|---|---|---|---|---|
+| A, `Threads` 0, 32 | 768.3, 779.1, 800.8, 788.8, 793.4 | 788.8 | 32.5 | 1.000 |
+| B, `Threads` 16 | 689.5, 711.0, 710.3, 713.5, 735.5 | 711.0 | 46.0 | 0.901 |
+| C, `GOMAXPROCS=16` | 705.8, 731.3, 717.4, 717.2, 729.1 | 717.4 | 25.5 | 0.909 |
+
+B and C are within each other's spread: 16 goroutines on 32 threads of the runtime ran as 16 threads.
+
+**The detection, before and after** (2026-12-06): `sptenc split -l --nvdec` on the episode, as above, by a binary built from the commit before `Threads` (the child on the default `GOMAXPROCS`, 32) and by one with it (the child on `Threads` 16, `GOMAXPROCS` not set), both with the AVX-512 kernel; one warm-up run of each, then 3 runs of each, alternated. Every run gave 492 scenes, and the outputs, without their first line (live progress disabled) and the line giving the detection's duration, are byte for byte the same (`cmp`), the scores included.
+
+| Binary | Seconds, runs | Median | Frames/s (median) | Child's CPU | ffmpeg's CPU | Child's threads |
+|---|---|---|---|---|---|---|
+| Before, 32 | 79.140, 79.292, 81.687 | 79.292 | 471.6 | 1554% | 242% | 37 |
+| After, 16 | 63.691, 64.575, 65.441 | 64.575 | 579.1 | 1464% | 376% | 23 |
+
+Warm-up runs: 78.624 s and 63.454 s. The CPU and thread counts are those of the first timed run of each; sptenc's own process was at 5.5% and 5.6%. With one thread per physical core the detection took 0.814 times as long (579.1 against 471.6 frames/s, 1.23 times as fast), the medians farther apart than either set's spread.
+
+Read together: alone, the network runs about 10% faster on the 32 logical CPUs than on 16 threads, pinned one per core or not, with either kernel; with ffmpeg decoding beside it, the detection ran 21% faster with the child on 16 threads than on 32 (527.66 against 435.31 frames/s, the AVX2 kernel) and 23% faster with the AVX-512 kernel (579.1 against 471.6): the second logical CPU of each core is worth more to ffmpeg, whose CPU rose from 225% to 328% and from 242% to 376%, than to the network. 20 threads was the best measured on this machine (535.55 frames/s), within 2% of 16. Not measured: a machine without two logical CPUs per core, a source decoded in software (the episode decoded by ffmpeg in software ran 485.35 frames/s with the child on 32 threads, ffmpeg at 778%; not run on 16), another program using the CPU beside the detection.

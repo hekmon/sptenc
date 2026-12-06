@@ -6,6 +6,13 @@
 // ffmpeg decodes through its standard input; the package is a library, and how a program runs it
 // is that program's business.
 //
+// The network computes on the number of goroutines its caller gives (DetectConfig.Threads), the
+// process's GOMAXPROCS by default; the package does not look at the machine to choose it, and the
+// bits do not depend on it. Measured on one machine (BENCHMARKS.md, TransNetV2's threads), one
+// thread per physical core suits a caller running something else on the CPU beside the network,
+// as a feed decoding the frames does, and the default one running the network alone; the package
+// github.com/hekmon/sptenc/transnetv2/cores counts the physical cores.
+//
 // The network is the one of seedvr2x's transnetv2_pytorch.py, TransNetV2's official PyTorch port
 // (soCzech/TransNetV2, inference-pytorch), built with its defaults, of which only the single-frame
 // head (cls_layer1) is computed, through a sigmoid: each frame's probability of being the last

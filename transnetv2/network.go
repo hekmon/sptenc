@@ -57,7 +57,8 @@ type stack struct {
 }
 
 // network is TransNetV2 with its weights and the buffers of one forward pass: it runs one forward
-// pass at a time, itself spread over GOMAXPROCS goroutines.
+// pass at a time, itself spread over its worker count of goroutines at most (threads, or
+// GOMAXPROCS when threads is 0).
 //
 // Tensors are stored channel first, then frame, then pixel: element (c, t, p) of a tensor of T
 // frames of P pixels at (c*T+t)*P + p, so that one channel of one frame is a contiguous row.
@@ -80,8 +81,10 @@ type network struct {
 	lookRows        [][]float32
 	sims            []float32
 	hist            []float32
-	workers         int // the goroutines of the forward pass in progress
+	threads         int // DetectConfig.Threads: the worker count of every forward pass, 0 for GOMAXPROCS
+	workers         int // the worker count of the forward pass in progress
 	scratch         []*scratch
+	bounds          []int // the bound given to parallel by each of its calls in the last forward pass
 	maxTmp, k       int
 }
 
@@ -235,7 +238,11 @@ func (m *network) forward(frames []byte) []float32 {
 	if len(frames) != Window*FrameSize {
 		panic(fmt.Sprintf("transnetv2: a window of %d bytes, not %d frames of %d bytes", len(frames), Window, FrameSize))
 	}
-	m.workers = runtime.GOMAXPROCS(0)
+	m.workers = m.threads
+	if m.workers == 0 {
+		m.workers = runtime.GOMAXPROCS(0)
+	}
+	m.bounds = m.bounds[:0]
 	for len(m.scratch) < m.workers {
 		m.scratch = append(m.scratch, &scratch{
 			pb:     make([]float32, 4*m.k),
@@ -247,7 +254,7 @@ func (m *network) forward(frames []byte) []float32 {
 	}
 	const P = FrameHeight * FrameWidth
 	// inputs.permute([0, 4, 1, 2, 3]).float().div_(255.)
-	parallel(m.workers, Window, func(_, t int) {
+	m.parallel(Window, func(_, t int) {
 		fr := frames[t*FrameSize : (t+1)*FrameSize]
 		for p := range P {
 			for c := range 3 {
@@ -277,7 +284,7 @@ func (m *network) forward(frames []byte) []float32 {
 	// fc1 and ReLU, 256 panels of 4 rows in 32 tasks.
 	const panels = fc1Out / 4
 	const per = 8
-	parallel(m.workers, panels/per, func(worker, i int) {
+	m.parallel(panels/per, func(worker, i int) {
 		sc := m.scratch[worker]
 		gemm(m.fc1, m.feat, m.fc1Out, Window, i*per, (i+1)*per, sc.pb)
 		for r := i * per * 4; r < (i+1)*per*4; r++ {
@@ -298,6 +305,15 @@ func (m *network) forward(frames []byte) []float32 {
 	return probabilities
 }
 
+// parallel runs fn(worker, i) for every i < n with parallel, bounded by the worker count of the
+// forward pass in progress: worker indexes m.scratch, which the pass sized to that count. The bound
+// is recorded in m.bounds.
+func (m *network) parallel(n int, fn func(worker, i int)) {
+	bound := m.workers
+	m.bounds = append(m.bounds, bound)
+	parallel(bound, n, fn)
+}
+
 // stack runs st on in (st.d[0].cin channels of st.h by st.w) into out (4f channels, pooled).
 func (m *network) stack(st *stack, in, out []float32) {
 	h, w := st.h, st.w
@@ -305,7 +321,7 @@ func (m *network) stack(st *stack, in, out []float32) {
 	d1, d2 := &st.d[0], &st.d[1]
 	f := d1.f
 	m.spatial(d1, in, h, w)
-	parallel(m.workers, Window, func(worker, t int) {
+	m.parallel(Window, func(worker, t int) {
 		sc := m.scratch[worker]
 		for c := range 4 * f {
 			sc.tmpRow[c] = m.a1[(c*Window+t)*P : (c*Window+t+1)*P]
@@ -321,7 +337,7 @@ func (m *network) stack(st *stack, in, out []float32) {
 	m.spatial(d2, m.a1, h, w)
 	ph, pw := h/2, w/2
 	P2 := ph * pw
-	parallel(m.workers, Window, func(worker, t int) {
+	m.parallel(Window, func(worker, t int) {
 		sc := m.scratch[worker]
 		for c := range 4 * f {
 			sc.tmpRow[c] = sc.tmp[c*P : (c+1)*P]
@@ -365,7 +381,7 @@ func (m *network) spatial(d *ddcnn, in []float32, h, w int) {
 	blocks := P / 4
 	span := max(1, spatialTaskMadds/(M*K*4))
 	runs := (blocks + span - 1) / span
-	parallel(m.workers, Window*runs, func(worker, task int) {
+	m.parallel(Window*runs, func(worker, task int) {
 		sc := m.scratch[worker]
 		t, run := task/runs, task%runs
 		c := sc.c[:M]
@@ -475,7 +491,7 @@ func (m *network) fcReLU(p packed, bias []float32, out [][]float32) {
 // 512 bins (3 bits per channel), L2-normalized, the similarity of each pair of frames, the lookup,
 // fc and ReLU.
 func (m *network) colorHistograms(frames []byte) {
-	parallel(m.workers, Window, func(_, t int) {
+	m.parallel(Window, func(_, t int) {
 		var counts [512]int32
 		fr := frames[t*FrameSize : (t+1)*FrameSize]
 		for p := 0; p+3 <= len(fr); p += 3 {
@@ -494,7 +510,7 @@ func (m *network) colorHistograms(frames []byte) {
 			h[i] = float32(c) / norm
 		}
 	})
-	parallel(m.workers, Window, func(_, t1 int) {
+	m.parallel(Window, func(_, t1 int) {
 		h1 := m.hist[t1*512 : (t1+1)*512]
 		for t2 := range Window {
 			h2 := m.hist[t2*512 : (t2+1)*512]
@@ -514,7 +530,7 @@ func (m *network) colorHistograms(frames []byte) {
 // each pair of frames, the lookup, fc and ReLU.
 func (m *network) frameSimilarity() {
 	means := m.feat[2*simDim : 2*simDim+448] // borrowed: filled again by the flatten afterwards
-	parallel(m.workers, len(means), func(_, ch int) {
+	m.parallel(len(means), func(_, ch int) {
 		si, c := 0, ch // the stack of mean ch, and its channel there
 		for c >= 4*m.stacks[si].d[0].f {
 			c -= 4 * m.stacks[si].d[0].f
@@ -544,7 +560,7 @@ func (m *network) frameSimilarity() {
 			row[t] /= max(float32(math.Sqrt(norms[t])), normEps)
 		}
 	}
-	parallel(m.workers, Window, func(_, t1 int) {
+	m.parallel(Window, func(_, t1 int) {
 		for t2 := range Window {
 			var s float32
 			for _, row := range m.projOut {

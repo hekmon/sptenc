@@ -89,7 +89,13 @@ func loadReference(t *testing.T) (reference map[int][]float32, torchVersion stri
 // ffmpeg.FeedFrames does.
 func detectFrames(t *testing.T, frames []byte) []float32 {
 	t.Helper()
-	probabilities, err := Detect(t.Context(), DetectConfig{Feed: func(ctx context.Context, w io.Writer) (int, error) {
+	return detectFramesOnThreads(t, frames, 0)
+}
+
+// detectFramesOnThreads is detectFrames with DetectConfig.Threads at threads.
+func detectFramesOnThreads(t *testing.T, frames []byte, threads int) []float32 {
+	t.Helper()
+	probabilities, err := Detect(t.Context(), DetectConfig{Threads: threads, Feed: func(ctx context.Context, w io.Writer) (int, error) {
 		for i := 0; i < len(frames)/FrameSize; i++ {
 			if _, err := w.Write(frames[i*FrameSize : (i+1)*FrameSize]); err != nil {
 				return i, err
@@ -373,6 +379,22 @@ func TestProbabilitiesSHA256AtEveryThreadCount(t *testing.T) {
 	}
 }
 
+// TestProbabilitiesSHA256OnThreads: the probabilities of the full fixture are the committed bits
+// with DetectConfig.Threads at 1, 3 and 16, at the default GOMAXPROCS: the work of a forward pass is
+// shared among that many goroutines, and none may change a bit. It is in none of the lists of the
+// reruns (fallbackTests, withoutAVX2Tests, withoutAVX512Tests): the worker count takes the same
+// path in every build, and the Go code alone at one or three workers would add minutes to them.
+func TestProbabilitiesSHA256OnThreads(t *testing.T) {
+	frames := loadFixture(t)
+	for _, threads := range []int{1, 3, 16} {
+		probabilities := detectFramesOnThreads(t, frames, threads)
+		if got := probabilitiesSHA256(probabilities); got != fixtureProbabilitiesSHA256 {
+			t.Errorf("Threads=%d at GOMAXPROCS=%d: SHA-256 of the probabilities of the full fixture %s, committed %s",
+				threads, runtime.GOMAXPROCS(0), got, fixtureProbabilitiesSHA256)
+		}
+	}
+}
+
 // networkGoroutines returns the stacks of the goroutines running code of this package, by their
 // header ("goroutine 42"), the caller's excepted.
 func networkGoroutines() map[string]string {
@@ -469,11 +491,22 @@ func TestNetworkLeavesNothing(t *testing.T) {
 // benchmarkFrames is the number of frames BenchmarkDetect detects, and counts.
 const benchmarkFrames = 3000
 
+// benchmarkThreadsVariable is the environment variable BenchmarkDetect reads DetectConfig.Threads
+// from, 0 when it is absent or empty.
+const benchmarkThreadsVariable = "TRANSNETV2_BENCHMARK_THREADS"
+
 // BenchmarkDetect runs Detect with the network (the embedded weights, loaded by each Detect) on
 // 3,000 frames, the frames of the fixture repeated in order until there are 3,000, written one
 // frame per write as ffmpeg.FeedFrames does, and reports the frames whose probabilities are
-// produced per second.
+// produced per second. DetectConfig.Threads is read from benchmarkThreadsVariable.
 func BenchmarkDetect(b *testing.B) {
+	threads := 0
+	if text := os.Getenv(benchmarkThreadsVariable); text != "" {
+		var err error
+		if threads, err = strconv.Atoi(text); err != nil {
+			b.Fatalf("%s: %s", benchmarkThreadsVariable, err)
+		}
+	}
 	fixture, err := os.ReadFile(fixturePath)
 	if err != nil {
 		b.Fatal(err)
@@ -495,7 +528,7 @@ func BenchmarkDetect(b *testing.B) {
 		return benchmarkFrames, nil
 	}
 	for b.Loop() {
-		probabilities, err := Detect(b.Context(), DetectConfig{Feed: feed})
+		probabilities, err := Detect(b.Context(), DetectConfig{Feed: feed, Threads: threads})
 		if err != nil {
 			b.Fatal(err)
 		}

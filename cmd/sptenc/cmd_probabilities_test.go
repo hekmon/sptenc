@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -115,7 +116,7 @@ func TestChildProbabilities(t *testing.T) {
 		}
 		for _, size := range readSizes {
 			var out bytes.Buffer
-			if err := childProbabilities(t.Context(), size.reader(frames), &out, windowHashScorer); err != nil {
+			if err := childProbabilities(t.Context(), size.reader(frames), &out, windowHashScorer, 0); err != nil {
 				t.Fatalf("%d frames in reads of %s: %s", n, size.name, err)
 			}
 			if !bytes.Equal(out.Bytes(), probabilityStream(want)) {
@@ -144,7 +145,7 @@ func TestChildWritesEachWindow(t *testing.T) {
 		calls++
 		return windowHashScorer(window)
 	}
-	if err := childProbabilities(t.Context(), bytes.NewReader(frames), &out, scorer); err != nil {
+	if err := childProbabilities(t.Context(), bytes.NewReader(frames), &out, scorer, 0); err != nil {
 		t.Fatal(err)
 	}
 	if calls != (n+49)/50 {
@@ -162,7 +163,7 @@ func (w failingWriter) Write(p []byte) (int, error) { return 0, w.err }
 func TestChildFailures(t *testing.T) {
 	t.Run("partial frame", func(t *testing.T) {
 		frames := testFrames(120)
-		err := childProbabilities(t.Context(), bytes.NewReader(append(frames, 1, 2, 3, 4, 5)), io.Discard, windowHashScorer)
+		err := childProbabilities(t.Context(), bytes.NewReader(append(frames, 1, 2, 3, 4, 5)), io.Discard, windowHashScorer, 0)
 		if want := "wrote 466565 bytes"; err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("expected an error naming the bytes (%q), got %v", want, err)
 		}
@@ -176,7 +177,7 @@ func TestChildFailures(t *testing.T) {
 				calls++
 				return windowHashScorer(window)
 			}
-			err := childProbabilities(t.Context(), size.reader(frames), failingWriter{errWrite}, scorer)
+			err := childProbabilities(t.Context(), size.reader(frames), failingWriter{errWrite}, scorer, 0)
 			if !errors.Is(err, errWrite) {
 				t.Errorf("reads of %s: expected the writer's error, got %v", size.name, err)
 			}
@@ -194,7 +195,7 @@ func TestChildFailures(t *testing.T) {
 			cancel()
 			return windowHashScorer(window)
 		}
-		err := childProbabilities(ctx, bytes.NewReader(frames), io.Discard, scorer)
+		err := childProbabilities(ctx, bytes.NewReader(frames), io.Discard, scorer, 0)
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("expected the cancellation, got %v", err)
 		}
@@ -205,7 +206,7 @@ func TestChildFailures(t *testing.T) {
 	t.Run("empty input", func(t *testing.T) {
 		want, wantErr := inProcessProbabilities(t, nil, windowHashScorer)
 		var out bytes.Buffer
-		err := childProbabilities(t.Context(), bytes.NewReader(nil), &out, windowHashScorer)
+		err := childProbabilities(t.Context(), bytes.NewReader(nil), &out, windowHashScorer, 0)
 		if (err == nil) != (wantErr == nil) || (err != nil && err.Error() != wantErr.Error()) {
 			t.Errorf("expected %v, as in this process, got %v", wantErr, err)
 		}
@@ -316,5 +317,49 @@ func TestChildGivesTheNetworksBits(t *testing.T) {
 	}
 	if !bytes.Equal(stdout, probabilityStream(want)) {
 		t.Errorf("%d bytes on the standard output, not the %d of the network's probabilities in this process", len(stdout), 4*len(want))
+	}
+}
+
+// TestNetworkThreads: the child gives the network 0, its GOMAXPROCS, when GOMAXPROCS is set as Go's
+// runtime takes it or when the physical cores could not be counted, and the physical cores
+// otherwise, lowered to transnetv2.MaxThreads.
+func TestNetworkThreads(t *testing.T) {
+	errCount := errors.New("no /sys")
+	for _, tc := range []struct {
+		gomaxprocs string
+		physical   int
+		err        error
+		want       int
+	}{
+		{"", 16, nil, 16},
+		{"16", 16, nil, 0},
+		{"+4", 16, nil, 0},
+		{"0", 16, nil, 16},
+		{"-2", 16, nil, 16},
+		{"abc", 16, nil, 16},
+		{" 4", 16, nil, 16},
+		{"4 ", 16, nil, 16},
+		{"99999999999", 16, nil, 16},
+		{"", 0, errCount, 0},
+		{"", transnetv2.MaxThreads + 1, nil, transnetv2.MaxThreads},
+		{"", transnetv2.MaxThreads, nil, transnetv2.MaxThreads},
+		{"", 1, nil, 1},
+	} {
+		if got := networkThreads(tc.gomaxprocs, tc.physical, tc.err); got != tc.want {
+			t.Errorf("GOMAXPROCS %q, physical cores %d, error %v: %d threads, %d expected", tc.gomaxprocs, tc.physical, tc.err, got, tc.want)
+		}
+	}
+}
+
+// TestChildGivesItsThreads: the child loop gives Detect the threads it is given: -1, with a scorer,
+// is refused by Detect, naming Threads and the value, and nothing is written.
+func TestChildGivesItsThreads(t *testing.T) {
+	var out bytes.Buffer
+	err := childProbabilities(t.Context(), bytes.NewReader(testFrames(100)), &out, windowHashScorer, -1)
+	if err == nil || !strings.Contains(err.Error(), "Threads") || !strings.Contains(err.Error(), strconv.Itoa(-1)) {
+		t.Errorf("expected Detect's refusal of Threads -1, got %v", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("%d bytes written", out.Len())
 	}
 }
