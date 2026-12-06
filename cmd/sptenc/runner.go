@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -9,8 +11,10 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/hekmon/sptenc/transnetv2"
 
@@ -21,6 +25,10 @@ import (
 // childStderrTail is the most bytes of the child's standard error kept, its last ones: what a
 // failure of the child reports.
 const childStderrTail = 8192
+
+// endMarkSize is the size of the end mark written to the child after the last frame, which the
+// child writes back after its last probability (see runNetworkInChild).
+const endMarkSize = 16
 
 // errChildEnded is the cause given to the feed and to the relay when the child ends.
 var errChildEnded = errors.New("the TransNetV2 process ended")
@@ -44,21 +52,31 @@ func childNetworkRunner(executable string, runtimeError func(err error), debug f
 // never after it returned. config.Scorer and config.NewProbabilities must be nil: the network is
 // the child's, and nothing runs it in this process.
 //
+// The child's standard input is the frames' bytes, then an end mark of endMarkSize bytes drawn at
+// random for this call, then the end of the input; its standard output is 4 bytes per probability,
+// then that end mark written back. The end mark is written only when config.Feed returned without
+// error. The last endMarkSize bytes the child writes are never taken as probabilities nor reported.
+// It returns the probabilities and no error only when the child ended with status 0 and wrote
+// exactly one float32 per frame config.Feed reports followed by this call's end mark.
+//
 // It fails with no probability, the child gone and waited for, and with the first cause that
-// holds, in this order:
+// holds, in this order, read from the child's end as the operating system reports it, the feed's
+// result and the bytes the child wrote:
 //  1. ctx is done (the child is killed at once: nothing it holds is worth waiting for, its window
 //     in progress included);
-//  2. the child ended by itself, without being killed, with a status other than 0 or by a signal:
-//     the error holds its status and the end of its standard error (childStderrTail);
-//  3. config.Feed failed while the child had not ended by itself: the error wraps the feed's, and
-//     the child is killed;
-//  4. the child ended with status 0 before the feed returned or before every byte of the frames
-//     reached it;
-//  5. its standard output is not one float32 per frame config.Feed reports.
+//  2. the child failed by itself: it ended with a status other than 0 or by a signal, and not by
+//     the kill this function asked for (see endedByKill): the error holds its status and the end
+//     of its standard error (childStderrTail);
+//  3. the child stopped early: it ended with status 0, its standard output was read to its end and
+//     does not end with this call's end mark (never written, the feed having failed; not received;
+//     or not written back), whatever config.Feed returned;
+//  4. config.Feed failed: the error wraps the feed's, and the child was killed if it had not ended;
+//  5. its standard output could not be read to its end: the error wraps the read's;
+//  6. the bytes before the end mark are not one float32 per frame config.Feed reports.
 //
-// When executable can not be started, config.Feed is not called. Whenever the child ended with
-// status 0, even if the call then fails for another reason, the lines of its standard error are
-// given to debug.
+// The kill is asked for only when ctx is done or config.Feed failed. When executable can not be
+// started, config.Feed is not called. Whenever the child ended with status 0, even if the call
+// then fails for another reason, the lines of its standard error are given to debug.
 //
 // # WHY A CHILD PROCESS
 //
@@ -68,6 +86,24 @@ func childNetworkRunner(executable string, runtimeError func(err error), debug f
 // and ffmpeg goes on decoding while a window is scored, the relay taking its frames. The child is
 // sptenc's own executable: nothing to ship or find, and the identity check (probabilitiesCommand)
 // refuses a child of another version or other weights.
+//
+// # WHY AN END MARK
+//
+// A child that ends before the end of the frames has not scored them all: the last windows run
+// only once the input has ended. Whether it ended before or after the last frame can not be
+// learned from its end, which this process learns after the fact, on a goroutine of its own: the
+// cause returned then depended on which goroutine ran first, and a child that had written one
+// probability per frame read before ending with status 0 had them returned without error. The end
+// mark turns that order into data: a child can only write back bytes it has read, and it is written
+// after the last frame, so a child answering it had read every frame and ended after them. It is
+// drawn at random for each call so that no child can write it without having read it.
+//
+// # WHY THE KILL COMES BEFORE THE CLOSE
+//
+// When config.Feed failed, the child's input ends without the end mark, on which a sound child
+// fails by itself (childProbabilities). The kill is asked for before the input is closed, so that
+// a sound child is ended by the kill, not by its own failure on an input cut short: the cause is
+// then the feed's, whatever the child would have done with the end of its input.
 //
 // # WHERE THE FRAMES WAIT
 //
@@ -89,8 +125,19 @@ func childNetworkRunner(executable string, runtimeError func(err error), debug f
 // # WHY THE CHILD IS KILLED ON A CANCEL
 //
 // The child holds nothing worth saving: waiting for its window would only make the user wait.
-// The kill is recorded, so that a child ending by itself (its status, its standard error) is told
-// apart from a child this function ended.
+//
+// # LIMITS
+//
+// On Windows a kill ends the child with exit status 1, the status sptenc's child ends with on
+// every failure of its own: there, a child that failed by itself once the kill was asked for is
+// taken as killed, and the cause is the feed's failure or the cancellation. A child ended by a
+// kill signal that is not this function's (the system's memory killer) once the kill was asked
+// for is taken as killed too. Whether the kill is asked for, and how soon the feed is stopped when
+// the child is gone, still depend on when the goroutine waiting for the child learns of its end:
+// the cause returned does not, but in those two cases. The end mark shows that the child read
+// every frame and ended after them, not that its numbers are right. That a sound child whose kill
+// was asked for before its input was closed is ended by the kill rests on the operating system:
+// the tests run it on Linux alone.
 func runNetworkInChild(ctx context.Context, executable string, runtimeError func(err error), debug func(msg string),
 	config transnetv2.DetectConfig) (probabilities []float32, err error) {
 	switch {
@@ -136,7 +183,11 @@ func runNetworkInChild(ctx context.Context, executable string, runtimeError func
 	if prioErr := processpriority.Set(cmd.Process.Pid, processpriority.Idle); prioErr != nil && runtimeError != nil {
 		runtimeError(fmt.Errorf("Failed to lower sptenc process priority: %w", prioErr))
 	}
-	// The end of the child: whether it ended by itself is whether it ended before its kill was asked
+	// The end mark of this call, written after the last frame and read back last
+	mark := make([]byte, endMarkSize)
+	_, _ = rand.Read(mark) // crypto/rand.Read returns no error: it crashes the program rather than return one
+	// The end of the child, learned by the goroutine waiting for it: the relay and the feed stop
+	// when it comes
 	relayCtx, stopRelay := context.WithCancelCause(ctx)
 	defer stopRelay(nil)
 	feedCtx, stopFeed := context.WithCancelCause(ctx)
@@ -155,6 +206,9 @@ func runNetworkInChild(ctx context.Context, executable string, runtimeError func
 	var waitErr error
 	go func() {
 		defer close(exited)
+		if testHookBeforeWait != nil {
+			testHookBeforeWait(cmd.Process.Pid)
+		}
 		waitErr = cmd.Wait()
 		mu.Lock()
 		ended = true
@@ -172,10 +226,12 @@ func runNetworkInChild(ctx context.Context, executable string, runtimeError func
 		case <-exited:
 		}
 	}()
-	// The probabilities, read as they come
+	// The probabilities, read as they come but for the last endMarkSize bytes read, which are the
+	// end mark once the output has ended
 	read := make(chan struct{})
 	var readErr error
 	var trailing int
+	marked := false
 	go func() {
 		defer close(read)
 		defer stdoutRead.Close()
@@ -184,7 +240,7 @@ func runNetworkInChild(ctx context.Context, executable string, runtimeError func
 		for {
 			n, err := stdoutRead.Read(buf)
 			data := append(pending, buf[:n]...)
-			whole := len(data) / 4 * 4
+			whole := max(0, len(data)-endMarkSize) / 4 * 4
 			for i := 0; i < whole; i += 4 {
 				probabilities = append(probabilities, math.Float32frombits(binary.LittleEndian.Uint32(data[i:])))
 			}
@@ -196,25 +252,32 @@ func runNetworkInChild(ctx context.Context, executable string, runtimeError func
 				if !errors.Is(err, io.EOF) {
 					readErr = err
 				}
-				trailing = len(pending)
+				if len(pending) >= endMarkSize {
+					marked = bytes.Equal(pending[len(pending)-endMarkSize:], mark)
+					trailing = len(pending) - endMarkSize
+				}
 				return
 			}
 		}
 	}()
-	// The frames
+	// The frames, then the end mark, or the kill when the feed failed
 	r := newRelay(relayCtx, stdinWrite)
 	frames, feedErr := config.Feed(feedCtx, r)
-	// the relay gave up or was stopped: the child stopped reading or ended (or ctx is done)
-	childGone := r.failure() != nil || relayCtx.Err() != nil
-	if feedErr != nil && !childGone {
+	if feedErr != nil {
 		kill()
+	} else {
+		// a failed write is the child gone or ctx done: the child's end and output tell which
+		_, _ = r.Write(mark)
 	}
-	closeErr := r.Close()
+	if testHookBeforeClose != nil {
+		testHookBeforeClose()
+	}
+	_ = r.Close() // a failure is the child gone or ctx done, which its end and output tell
 	<-exited
 	<-read
 	<-watched
 	mu.Lock()
-	byItself := !killed
+	byKill := killed && cmd.ProcessState != nil && endedByKill(cmd.ProcessState)
 	mu.Unlock()
 	state := cmd.ProcessState
 	if debug != nil && state != nil && state.Success() {
@@ -235,12 +298,12 @@ func runNetworkInChild(ctx context.Context, executable string, runtimeError func
 	switch {
 	case ctx.Err() != nil:
 		return nil, fmt.Errorf("TransNetV2 detection interrupted after %d %s fed: %w", frames, framesNoun, context.Cause(ctx))
-	case byItself && (state == nil || !state.Success()):
+	case !byKill && (state == nil || !state.Success()):
 		return nil, fmt.Errorf("the TransNetV2 process failed: %w\n%s", waitErr, stderr.lastLines())
-	case !byItself:
-		return nil, fmt.Errorf("frames feed failed after %d %s: %w", frames, framesNoun, feedErr)
-	case feedErr != nil || childGone || closeErr != nil:
+	case state.Success() && readErr == nil && !marked:
 		return nil, fmt.Errorf("the TransNetV2 process ended before the end of the frames (%d %s fed)", frames, framesNoun)
+	case feedErr != nil:
+		return nil, fmt.Errorf("frames feed failed after %d %s: %w", frames, framesNoun, feedErr)
 	case readErr != nil:
 		return nil, fmt.Errorf("reading the probabilities of the TransNetV2 process: %w", readErr)
 	case trailing != 0 || len(probabilities) != frames:
@@ -249,6 +312,26 @@ func runNetworkInChild(ctx context.Context, executable string, runtimeError func
 	}
 	return probabilities, nil
 }
+
+// endedByKill reports whether state is the end a kill gives the child: on Unix the signal
+// os.Process.Kill sends; on Windows exit status 1, the code os.Process.Kill gives TerminateProcess,
+// which no status tells from a child ending with 1 by itself.
+func endedByKill(state *os.ProcessState) bool {
+	if runtime.GOOS == "windows" {
+		return state.ExitCode() == 1
+	}
+	status, ok := state.Sys().(syscall.WaitStatus)
+	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
+}
+
+// Hooks of the tests forcing the order of the runner's goroutines, nil otherwise:
+// testHookBeforeWait runs on the goroutine waiting for the child, before it waits; testHookBeforeClose
+// runs once the runner has written the end mark or asked for the kill, before it closes the child's
+// input.
+var (
+	testHookBeforeWait  func(pid int)
+	testHookBeforeClose func()
+)
 
 // tailWriter keeps the last max bytes written to it.
 type tailWriter struct {

@@ -94,9 +94,14 @@ func processIdentity() string {
 // transnetv2.DetectConfig.Threads (networkThreads), and writes to out the
 // probabilities of each window as soon as the window is computed (transnetv2.DetectConfig's
 // NewProbabilities), each as the 4 bytes of its IEEE 754 float32 in little-endian order, one per
-// frame, in order, and nothing else. It fails when Detect does: a context done (no other window
-// is scored, the error wraps its cause), bytes ending inside a frame (the error names the bytes),
-// a read error. A failed write to out cancels the detection, the error wrapping the writer's.
+// frame, in order, then, once Detect has returned without error, the end mark, and nothing else.
+// The end mark is the last endMarkSize bytes of its input, whatever they are: every byte before
+// them is the frames, and they are written back as they were read (runNetworkInChild compares
+// them with the ones it wrote). An input of endMarkSize bytes is no frame and its end mark. It
+// fails, writing no end mark, when Detect does: a context done (no other window is scored, the
+// error wraps its cause), bytes ending inside a frame (the error names the bytes), a read error;
+// and when its input ends with fewer than endMarkSize bytes in all, an empty one included. A failed
+// write to out cancels the detection, the error wrapping the writer's.
 //
 // Before it reads anything it writes one line to diagnostics, "TransNetV2 computes on N threads"
 // ("thread" when N is 1): N is threads, or runtime.GOMAXPROCS(0) when threads is 0, the workers
@@ -110,11 +115,20 @@ func processIdentity() string {
 // where written at the end they would only tell it is done. A window's probabilities are written
 // before the next window is scored, so they reach the reader while the network works on.
 //
+// # WHY THE END MARK IS WRITTEN BACK LAST
+//
+// It tells the process reading out that this loop read its input to the end and wrote every
+// probability before ending: a child ending earlier, with status 0 or not, can not write back
+// bytes it has not read. An input ending without one is cut short: the last windows run only once
+// the input has ended, and they would score frames that may not be the last ones.
+//
 // # WHERE THE FRAMES WAIT
 //
 // The frames are read as Detect takes them, in reads of childReadSize bytes at most: a window runs
-// inside the write bringing its last frame, and the reads stop meanwhile. The frames waiting are
-// then those Detect holds (see transnetv2.Detect) and the bytes of one read.
+// inside the write bringing its last frame, and the reads stop meanwhile. The last endMarkSize
+// bytes read are held back until the next read, since they may be the end mark: a window runs
+// when the read after the one bringing its last frame comes. The frames waiting are then those
+// Detect holds (see transnetv2.Detect), the bytes of one read and endMarkSize bytes more.
 func childProbabilities(ctx context.Context, frames io.Reader, out, diagnostics io.Writer, scorer transnetv2.Scorer, threads int) error {
 	workers := threads
 	if workers == 0 {
@@ -127,19 +141,33 @@ func childProbabilities(ctx context.Context, frames io.Reader, out, diagnostics 
 	fmt.Fprintf(diagnostics, "TransNetV2 computes on %d %s\n", workers, unit)
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	var mark []byte
 	feed := func(ctx context.Context, w io.Writer) (int, error) {
-		buf := make([]byte, childReadSize)
+		// buf holds the bytes held back, kept at its start, then those of the next read
+		buf := make([]byte, endMarkSize+childReadSize)
 		var copied int64
+		kept := 0
 		for {
-			n, readErr := frames.Read(buf)
-			if n > 0 {
-				written, writeErr := w.Write(buf[:n])
+			n, readErr := frames.Read(buf[kept : kept+childReadSize])
+			if pass := kept + n - endMarkSize; pass > 0 {
+				written, writeErr := w.Write(buf[:pass])
 				copied += int64(written)
 				if writeErr != nil {
 					return int(copied / transnetv2.FrameSize), writeErr
 				}
+				kept = copy(buf, buf[pass:kept+n])
+			} else {
+				kept += n
 			}
 			if errors.Is(readErr, io.EOF) {
+				if kept < endMarkSize {
+					unit := "bytes"
+					if kept == 1 {
+						unit = "byte"
+					}
+					return int(copied / transnetv2.FrameSize), fmt.Errorf("the input ended after %d %s, without the %d bytes of its end mark", kept, unit, endMarkSize)
+				}
+				mark = buf[:endMarkSize]
 				return int(copied / transnetv2.FrameSize), nil
 			}
 			if readErr != nil {
@@ -162,5 +190,11 @@ func childProbabilities(ctx context.Context, frames io.Reader, out, diagnostics 
 			}
 		},
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if _, err := out.Write(mark); err != nil {
+		return fmt.Errorf("writing the end mark: %w", err)
+	}
+	return nil
 }

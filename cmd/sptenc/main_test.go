@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -47,10 +48,20 @@ const sptencBlockingScorerEnv = "SPTENC_TEST_BLOCKING_SCORER"
 //   - childFaultExit3: on its first window, it writes childFaultLine to its standard error and
 //     ends with status 3;
 //   - childFaultExit0: on its first window, it ends with status 0;
-//   - childFaultExtraBytes: once done, it writes 3 bytes more to its standard output;
-//   - childFaultOneShort: it holds back the last probability it writes.
+//   - childFaultExtraBytes: it writes 3 bytes more to its standard output, before the end mark;
+//   - childFaultOneShort: it holds back the last probability it writes before the end mark;
+//   - childFaultWrongMark: it writes back other bytes than the end mark it read, each inverted;
+//   - childFaultWrongMarkByte followed by an index from 0 to endMarkSize-1: it writes back the end
+//     mark it read with the byte at that index inverted, the others as read;
+//   - childFaultShowMark: it writes to its standard error, in hexadecimal, the last endMarkSize
+//     bytes of its standard output, on a line starting with childShowMarkPrefix, and nothing else
+//     changes;
+//   - childFaultAllThenExit0: it reads childFaultAllFrames frames, writes one probability (0) per
+//     frame and ends with status 0, without reading the rest of its input nor writing an end mark.
 //
-// The last two score as sptencBrightnessScorerEnv says, the network otherwise.
+// childFaultExtraBytes, childFaultOneShort, childFaultWrongMark, childFaultWrongMarkByte and
+// childFaultShowMark score as
+// sptencBrightnessScorerEnv says, the network otherwise.
 const sptencChildFaultEnv = "SPTENC_TEST_CHILD_FAULT"
 
 const (
@@ -58,6 +69,15 @@ const (
 	childFaultExit0      = "exit-0"
 	childFaultExtraBytes = "extra-bytes"
 	childFaultOneShort   = "one-short"
+	childFaultWrongMark  = "wrong-mark"
+	// childFaultWrongMarkByte is followed by the index of the byte inverted.
+	childFaultWrongMarkByte = "wrong-mark-byte-"
+	childFaultShowMark      = "show-mark"
+	// childShowMarkPrefix starts the line of childFaultShowMark.
+	childShowMarkPrefix    = "end mark written back: "
+	childFaultAllThenExit0 = "all-then-exit-0"
+	// childFaultAllFrames is the number of frames the child of childFaultAllThenExit0 reads.
+	childFaultAllFrames = 75
 	// childFaultLine is what the child of childFaultExit3 writes to its standard error.
 	childFaultLine = "the child of the test fails on purpose"
 )
@@ -81,6 +101,8 @@ func runChild() {
 	}
 	var heldBack chan struct{}
 	stdout := os.Stdout
+	// rewrite, when set, is applied to everything the child writes to its standard output, at its end
+	var rewrite func(data []byte) []byte
 	switch os.Getenv(sptencChildFaultEnv) {
 	case childFaultExit3:
 		sceneScorer = func([]byte) []float32 {
@@ -93,8 +115,51 @@ func runChild() {
 			os.Exit(0)
 			return nil
 		}
+	case childFaultAllThenExit0:
+		if _, err := io.ReadFull(os.Stdin, make([]byte, childFaultAllFrames*transnetv2.FrameSize)); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		_, _ = os.Stdout.Write(make([]byte, 4*childFaultAllFrames))
+		os.Exit(0)
+	case childFaultExtraBytes:
+		rewrite = func(data []byte) []byte {
+			at := max(0, len(data)-endMarkSize)
+			return append(append(data[:at:at], 1, 2, 3), data[at:]...)
+		}
 	case childFaultOneShort:
-		// the child writes into a pipe, copied to the real standard output but for its last 4 bytes
+		rewrite = func(data []byte) []byte {
+			at := max(0, len(data)-endMarkSize)
+			return append(data[:max(0, at-4):max(0, at-4)], data[at:]...)
+		}
+	case childFaultWrongMark:
+		rewrite = func(data []byte) []byte {
+			for i := max(0, len(data)-endMarkSize); i < len(data); i++ {
+				data[i] = ^data[i]
+			}
+			return data
+		}
+	case childFaultShowMark:
+		rewrite = func(data []byte) []byte {
+			fmt.Fprintf(os.Stderr, "%s%x\n", childShowMarkPrefix, data[max(0, len(data)-endMarkSize):])
+			return data
+		}
+	}
+	if at, found := strings.CutPrefix(os.Getenv(sptencChildFaultEnv), childFaultWrongMarkByte); found {
+		i, err := strconv.Atoi(at)
+		if err != nil || i < 0 || i >= endMarkSize {
+			fmt.Fprintf(os.Stderr, "no byte %q in an end mark of %d bytes\n", at, endMarkSize)
+			os.Exit(2)
+		}
+		rewrite = func(data []byte) []byte {
+			if len(data) >= endMarkSize {
+				data[len(data)-endMarkSize+i] = ^data[len(data)-endMarkSize+i]
+			}
+			return data
+		}
+	}
+	if rewrite != nil {
+		// the child writes into a pipe, copied to the real standard output once rewritten
 		r, w, err := os.Pipe()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -105,14 +170,11 @@ func runChild() {
 		go func() {
 			defer close(heldBack)
 			data, _ := io.ReadAll(r)
-			_, _ = stdout.Write(data[:max(0, len(data)-4)])
+			_, _ = stdout.Write(rewrite(data))
 		}()
 	}
 	main() // returns once the command succeeded, exits otherwise
-	switch os.Getenv(sptencChildFaultEnv) {
-	case childFaultExtraBytes:
-		_, _ = stdout.Write([]byte{1, 2, 3})
-	case childFaultOneShort:
+	if rewrite != nil {
 		os.Stdout.Close()
 		<-heldBack
 	}

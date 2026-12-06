@@ -231,6 +231,61 @@ func TestRunnerReturnsTheProbabilities(t *testing.T) {
 	}
 }
 
+// TestRunnerEndMark: the runner writes an end mark of endMarkSize bytes after the last frame, the
+// child of the test writing back the last endMarkSize bytes of its input after its probabilities
+// (and showing them on its standard error, given to debug): two runs of 101 frames return the
+// probabilities of transnetv2.Detect in this process, the last progress reported is the number of
+// frames (the end mark is neither taken as probabilities nor reported), and each run wrote another
+// end mark, drawn for it. The child is gone and waited for, and no goroutine is left.
+func TestRunnerEndMark(t *testing.T) {
+	needsProcessTools(t)
+	killChildrenOnFailure(t)
+	t.Setenv(sptencBrightnessScorerEnv, "1")
+	t.Setenv(sptencChildFaultEnv, childFaultShowMark)
+	const n = 101
+	frames := testFrames(n)
+	want, err := inProcessProbabilities(t, frames, brightnessScorer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var marks []string
+	for run := range 2 {
+		before := takeGoroutines()
+		var fed atomic.Int64
+		var last atomic.Int64
+		var shown []string
+		debug := func(msg string) {
+			if _, mark, found := strings.Cut(msg, childShowMarkPrefix); found {
+				shown = append(shown, mark)
+			}
+		}
+		got, err := runNetworkInChild(t.Context(), testExecutable(t), func(err error) { t.Errorf("runtime error: %s", err) }, debug,
+			transnetv2.DetectConfig{Feed: framesFeed(frames, &fed, nil), ProgressReport: func(count int) { last.Store(int64(count)) }})
+		if err != nil {
+			t.Fatalf("run %d: %s", run, err)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("run %d: %d probabilities, %d in this process", run, len(got), len(want))
+		}
+		for i := range want {
+			if math.Float32bits(got[i]) != math.Float32bits(want[i]) {
+				t.Fatalf("run %d, frame %d: %v, %v in this process", run, i, got[i], want[i])
+			}
+		}
+		if l := last.Load(); l != n {
+			t.Errorf("run %d: the last progress reported is %d, %d frames", run, l, n)
+		}
+		if len(shown) != 1 || len(shown[0]) != 2*endMarkSize {
+			t.Fatalf("run %d: expected one end mark of %d bytes shown by the child, got %q", run, endMarkSize, shown)
+		}
+		marks = append(marks, shown[0])
+		nothingLeft(t, fmt.Sprintf("run %d", run), before)
+	}
+	if marks[0] == marks[1] {
+		t.Errorf("both runs wrote the end mark %s", marks[0])
+	}
+}
+
 // TestRunnerCancelKillsTheChild: with a child whose scorer never returns from its first window,
 // the feed goes on: at least 75 frames read by the child for its window and the queue of the relay
 // full of frames are accepted. The child runs at the idle level, as ffmpeg and mkvpropedit are

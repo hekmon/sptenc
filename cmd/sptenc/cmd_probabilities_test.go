@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"flag"
@@ -80,6 +81,15 @@ func probabilityStream(probabilities []float32) []byte {
 	return stream
 }
 
+// testEndMark stands for the end mark runNetworkInChild draws: the child loop takes the last
+// endMarkSize bytes of its input as the end mark whatever they are.
+var testEndMark = []byte("the end, 16 byte")
+
+// withMark returns frames followed by testEndMark, in a slice of its own.
+func withMark(frames []byte) []byte {
+	return append(append([]byte(nil), frames...), testEndMark...)
+}
+
 // readSizes are the reads the input of the child loop is given in: 1 byte, 1,000 bytes, and as
 // many as the loop asks for.
 var readSizes = []struct {
@@ -106,10 +116,10 @@ func (r *chunkReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// TestChildProbabilities: for inputs of 1 to 1,000 frames around the windows' boundaries, given in
-// reads of 1 byte, of 1,000 bytes or whole, the child loop writes exactly the probability stream of
-// what transnetv2.Detect returns in this process for those frames with the same scorer, and
-// returns nil.
+// TestChildProbabilities: for inputs of 1 to 1,000 frames around the windows' boundaries followed
+// by an end mark, given in reads of 1 byte, of 1,000 bytes or whole, the child loop writes exactly
+// the probability stream of what transnetv2.Detect returns in this process for those frames with
+// the same scorer, then the end mark, and returns nil.
 func TestChildProbabilities(t *testing.T) {
 	for _, n := range []int{1, 2, 49, 50, 51, 99, 100, 101, 150, 250, 1000} {
 		frames := testFrames(n)
@@ -119,12 +129,12 @@ func TestChildProbabilities(t *testing.T) {
 		}
 		for _, size := range readSizes {
 			var out bytes.Buffer
-			if err := childProbabilities(t.Context(), size.reader(frames), &out, io.Discard, windowHashScorer, 0); err != nil {
+			if err := childProbabilities(t.Context(), size.reader(withMark(frames)), &out, io.Discard, windowHashScorer, 0); err != nil {
 				t.Fatalf("%d frames in reads of %s: %s", n, size.name, err)
 			}
-			if !bytes.Equal(out.Bytes(), probabilityStream(want)) {
-				t.Errorf("%d frames in reads of %s: %d bytes written, not bit for bit the %d of the probabilities in this process",
-					n, size.name, out.Len(), 4*len(want))
+			if !bytes.Equal(out.Bytes(), withMark(probabilityStream(want))) {
+				t.Errorf("%d frames in reads of %s: %d bytes written, not bit for bit the %d of the probabilities in this process and the end mark",
+					n, size.name, out.Len(), 4*len(want)+endMarkSize)
 			}
 		}
 	}
@@ -148,7 +158,7 @@ func TestChildWritesEachWindow(t *testing.T) {
 		calls++
 		return windowHashScorer(window)
 	}
-	if err := childProbabilities(t.Context(), bytes.NewReader(frames), &out, io.Discard, scorer, 0); err != nil {
+	if err := childProbabilities(t.Context(), bytes.NewReader(withMark(frames)), &out, io.Discard, scorer, 0); err != nil {
 		t.Fatal(err)
 	}
 	if calls != (n+49)/50 {
@@ -166,7 +176,7 @@ func (w failingWriter) Write(p []byte) (int, error) { return 0, w.err }
 func TestChildFailures(t *testing.T) {
 	t.Run("partial frame", func(t *testing.T) {
 		frames := testFrames(120)
-		err := childProbabilities(t.Context(), bytes.NewReader(append(frames, 1, 2, 3, 4, 5)), io.Discard, io.Discard, windowHashScorer, 0)
+		err := childProbabilities(t.Context(), bytes.NewReader(withMark(append(frames, 1, 2, 3, 4, 5))), io.Discard, io.Discard, windowHashScorer, 0)
 		if want := "wrote 466565 bytes"; err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("expected an error naming the bytes (%q), got %v", want, err)
 		}
@@ -180,7 +190,7 @@ func TestChildFailures(t *testing.T) {
 				calls++
 				return windowHashScorer(window)
 			}
-			err := childProbabilities(t.Context(), size.reader(frames), failingWriter{errWrite}, io.Discard, scorer, 0)
+			err := childProbabilities(t.Context(), size.reader(withMark(frames)), failingWriter{errWrite}, io.Discard, scorer, 0)
 			if !errors.Is(err, errWrite) {
 				t.Errorf("reads of %s: expected the writer's error, got %v", size.name, err)
 			}
@@ -198,7 +208,7 @@ func TestChildFailures(t *testing.T) {
 			cancel()
 			return windowHashScorer(window)
 		}
-		err := childProbabilities(ctx, bytes.NewReader(frames), io.Discard, io.Discard, scorer, 0)
+		err := childProbabilities(ctx, bytes.NewReader(withMark(frames)), io.Discard, io.Discard, scorer, 0)
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("expected the cancellation, got %v", err)
 		}
@@ -206,15 +216,118 @@ func TestChildFailures(t *testing.T) {
 			t.Errorf("the scorer was called %d times, once expected", calls)
 		}
 	})
-	t.Run("empty input", func(t *testing.T) {
+	t.Run("no frame", func(t *testing.T) {
 		want, wantErr := inProcessProbabilities(t, nil, windowHashScorer)
 		var out bytes.Buffer
-		err := childProbabilities(t.Context(), bytes.NewReader(nil), &out, io.Discard, windowHashScorer, 0)
+		err := childProbabilities(t.Context(), bytes.NewReader(withMark(nil)), &out, io.Discard, windowHashScorer, 0)
 		if (err == nil) != (wantErr == nil) || (err != nil && err.Error() != wantErr.Error()) {
 			t.Errorf("expected %v, as in this process, got %v", wantErr, err)
 		}
-		if !bytes.Equal(out.Bytes(), probabilityStream(want)) {
-			t.Errorf("%d bytes written, %d in this process", out.Len(), 4*len(want))
+		wantOut := probabilityStream(want)
+		if wantErr == nil {
+			wantOut = withMark(wantOut) // the end mark only after a success
+		}
+		if !bytes.Equal(out.Bytes(), wantOut) {
+			t.Errorf("%d bytes written, %d expected from this process", out.Len(), len(wantOut))
+		}
+	})
+}
+
+// roomWriter accepts room bytes, then fails every Write with err.
+type roomWriter struct {
+	bytes.Buffer
+	room int
+	err  error
+}
+
+func (w *roomWriter) Write(p []byte) (int, error) {
+	if w.Len()+len(p) > w.room {
+		return 0, w.err
+	}
+	return w.Buffer.Write(p)
+}
+
+// TestChildEndMark: the child loop takes the last endMarkSize bytes of its input as the end mark,
+// whatever they are, and writes them back once, last, after every probability: 16 random bytes
+// after 130 frames, given in reads of 1 byte, of 1,000 bytes or whole (the mark then split across
+// reads, or not), come back after the probabilities of Detect in this process for the frames
+// alone. It fails, writing no end mark, on an input of fewer than endMarkSize bytes (0, 1 and 15:
+// nothing written), on frames without an end mark (the bytes before the last 16 are not whole
+// frames: at most the probabilities of the windows scored before the end, whole float32 values),
+// when Detect fails (Threads -1, refused before any frame; a cancel during the first window: its
+// probabilities alone), and when the end mark can not be written, the error wrapping the writer's.
+func TestChildEndMark(t *testing.T) {
+	frames := testFrames(130)
+	want, err := inProcessProbabilities(t, frames, windowHashScorer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("any bytes written back last", func(t *testing.T) {
+		mark := make([]byte, endMarkSize)
+		_, _ = rand.Read(mark)
+		input := append(append([]byte(nil), frames...), mark...)
+		for _, size := range readSizes {
+			var out bytes.Buffer
+			if err := childProbabilities(t.Context(), size.reader(input), &out, io.Discard, windowHashScorer, 0); err != nil {
+				t.Fatalf("reads of %s: %s", size.name, err)
+			}
+			if wantOut := append(probabilityStream(want), mark...); !bytes.Equal(out.Bytes(), wantOut) {
+				t.Errorf("reads of %s: %d bytes written, not the %d of the probabilities then the end mark", size.name, out.Len(), len(wantOut))
+			}
+		}
+	})
+	t.Run("short of an end mark", func(t *testing.T) {
+		for _, n := range []int{0, 1, endMarkSize - 1} {
+			var out bytes.Buffer
+			err := childProbabilities(t.Context(), bytes.NewReader(testEndMark[:n]), &out, io.Discard, windowHashScorer, 0)
+			if want := "without the 16 bytes of its end mark"; err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%d bytes: expected %q, got %v", n, want, err)
+			}
+			if out.Len() != 0 {
+				t.Errorf("%d bytes: %d bytes written", n, out.Len())
+			}
+		}
+	})
+	t.Run("frames without an end mark", func(t *testing.T) {
+		for _, size := range readSizes {
+			var out bytes.Buffer
+			err := childProbabilities(t.Context(), size.reader(frames), &out, io.Discard, windowHashScorer, 0)
+			if err == nil {
+				t.Errorf("reads of %s: no error", size.name)
+			}
+			if out.Len()%4 != 0 || !bytes.HasPrefix(probabilityStream(want), out.Bytes()) {
+				t.Errorf("reads of %s: %d bytes written, not probabilities of Detect alone", size.name, out.Len())
+			}
+		}
+	})
+	t.Run("Detect failing", func(t *testing.T) {
+		var out bytes.Buffer
+		if err := childProbabilities(t.Context(), bytes.NewReader(withMark(frames)), &out, io.Discard, windowHashScorer, -1); err == nil {
+			t.Error("Threads -1: no error")
+		}
+		if out.Len() != 0 {
+			t.Errorf("Threads -1: %d bytes written", out.Len())
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		out.Reset()
+		scorer := func(window []byte) []float32 {
+			cancel()
+			return windowHashScorer(window)
+		}
+		if err := childProbabilities(ctx, bytes.NewReader(withMark(frames)), &out, io.Discard, scorer, 0); !errors.Is(err, context.Canceled) {
+			t.Errorf("cancel: expected the cancellation, got %v", err)
+		}
+		if !bytes.Equal(out.Bytes(), probabilityStream(want[:50])) {
+			t.Errorf("cancel: %d bytes written, not the %d of the first window alone", out.Len(), 4*50)
+		}
+	})
+	t.Run("end mark not written", func(t *testing.T) {
+		errWrite := errors.New("the parent is gone")
+		out := &roomWriter{room: 4 * len(want), err: errWrite}
+		err := childProbabilities(t.Context(), bytes.NewReader(withMark(frames)), out, io.Discard, windowHashScorer, 0)
+		if !errors.Is(err, errWrite) || !strings.Contains(err.Error(), "writing the end mark") {
+			t.Errorf("expected the writer's error on the end mark, got %v", err)
 		}
 	})
 }
@@ -295,7 +408,7 @@ func TestChildRunsTheCommandNotTheTests(t *testing.T) {
 // TestChildGivesTheNetworksBits: the child command run for real, as runNetworkInChild starts it,
 // the network included, given the frames of the committed fixture of transnetv2, writes the
 // probability stream of what transnetv2.Detect returns for them in this process with the network,
-// bit for bit, and nothing else, and ends with status 0.
+// bit for bit, then the end mark written after the frames, and nothing else, and ends with status 0.
 func TestChildGivesTheNetworksBits(t *testing.T) {
 	fixture, err := os.ReadFile("../../transnetv2/testdata/fixture.rgb")
 	if err != nil {
@@ -311,15 +424,16 @@ func TestChildGivesTheNetworksBits(t *testing.T) {
 	}
 	cmd := exec.CommandContext(t.Context(), executable, probabilitiesCommandName, processIdentity())
 	cmd.Env = withoutMarkers()
-	cmd.Stdin = bytes.NewReader(fixture)
+	cmd.Stdin = bytes.NewReader(withMark(fixture))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("%s\n%s", err, stderr.String())
 	}
-	if !bytes.Equal(stdout, probabilityStream(want)) {
-		t.Errorf("%d bytes on the standard output, not the %d of the network's probabilities in this process", len(stdout), 4*len(want))
+	if !bytes.Equal(stdout, withMark(probabilityStream(want))) {
+		t.Errorf("%d bytes on the standard output, not the %d of the network's probabilities in this process and the end mark",
+			len(stdout), 4*len(want)+endMarkSize)
 	}
 }
 
@@ -403,7 +517,7 @@ func TestChildSaysItsThreads(t *testing.T) {
 			}
 			for _, frames := range [][]byte{nil, testFrames(130)} {
 				var diagnostics, out bytes.Buffer
-				reader := &firstReadReader{Reader: bytes.NewReader(frames), diagnostics: &diagnostics}
+				reader := &firstReadReader{Reader: bytes.NewReader(withMark(frames)), diagnostics: &diagnostics}
 				if err := childProbabilities(t.Context(), reader, &out, &diagnostics, windowHashScorer, tc.threads); err != nil {
 					t.Fatal(err)
 				}
@@ -413,7 +527,7 @@ func TestChildSaysItsThreads(t *testing.T) {
 				if reader.seen != tc.want {
 					t.Errorf("threads %d, %d bytes of frames: %q written when the frames were first read, expected %q", tc.threads, len(frames), reader.seen, tc.want)
 				}
-				if len(out.Bytes()) != 4*len(frames)/transnetv2.FrameSize {
+				if len(out.Bytes()) != 4*len(frames)/transnetv2.FrameSize+endMarkSize {
 					t.Errorf("%d bytes of probabilities for %d bytes of frames", out.Len(), len(frames))
 				}
 			}
@@ -422,21 +536,21 @@ func TestChildSaysItsThreads(t *testing.T) {
 	t.Run("a failed write", func(t *testing.T) {
 		frames := testFrames(130)
 		var out bytes.Buffer
-		if err := childProbabilities(t.Context(), bytes.NewReader(frames), &out, failingWriter{errors.New("no stderr")}, windowHashScorer, 3); err != nil {
+		if err := childProbabilities(t.Context(), bytes.NewReader(withMark(frames)), &out, failingWriter{errors.New("no stderr")}, windowHashScorer, 3); err != nil {
 			t.Fatal(err)
 		}
 		want, err := inProcessProbabilities(t, frames, windowHashScorer)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Equal(out.Bytes(), probabilityStream(want)) {
-			t.Errorf("%d bytes of probabilities, not the %d of Detect's", out.Len(), 4*len(want))
+		if !bytes.Equal(out.Bytes(), withMark(probabilityStream(want))) {
+			t.Errorf("%d bytes of probabilities and end mark, not the %d of Detect's and the mark", out.Len(), 4*len(want)+endMarkSize)
 		}
 	})
 }
 
-// TestChildCommandSaysItsThreads: the child command run for real, its standard input empty and
-// closed, writes on its standard error the line of the threads it gave the network exactly once,
+// TestChildCommandSaysItsThreads: the child command run for real, its standard input an end mark
+// alone (no frame) and closed, writes on its standard error the line of the threads it gave the network exactly once,
 // among any other lines (where the cores can not be counted it writes another one): the
 // GOMAXPROCS of its environment when set, to 1,000 (a command ignoring the variable gives the
 // physical cores of the machine lowered to the child's GOMAXPROCS, which the runtime still sets
@@ -449,6 +563,7 @@ func TestChildCommandSaysItsThreads(t *testing.T) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), mustExecutable(t), probabilitiesCommandName, processIdentity())
 		cmd.Env = env
+		cmd.Stdin = bytes.NewReader(testEndMark)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		if err := cmd.Run(); err != nil {
