@@ -24,12 +24,14 @@ const (
 )
 
 var (
-	// ProcessPriority is asked for every long run of the ffmpeg package (the encodes, the master,
-	// the VMAF passes, the frames of the scene detection...): the idle level, the one of every heavy
-	// process sptenc starts (the network of the scene detection and mkvpropedit included), so that
-	// the machine stays responsive. A process at that level asking for a higher one is refused
-	// without privileges: sptenc run under nice 19 would see every call fail if it asked for nice 5,
-	// where asking for 19 is no rise.
+	// ProcessPriority is asked for every long run of the ffmpeg package (the encodes of hevc.go and
+	// av1.go, the master, its cut, the merge, the frame counts, the frames of the scene detection,
+	// the VMAF passes, the remux): the idle level, the one of every long run sptenc starts (the
+	// network of the scene detection and mkvpropedit's statistics run included), so that the machine
+	// stays responsive. The short calls ask for nothing and run at sptenc's own level: ffprobe, the
+	// version checks, the listings of the encoders and filters, the preflight probes of VMAF. A
+	// process at that level asking for a higher one is refused without privileges: sptenc run under
+	// nice 19 would see every call fail if it asked for nice 5, where asking for 19 is no rise.
 	ProcessPriority = processpriority.Idle
 	// NbThreadsToUse is the number of CPU threads to use when auto threading can not be used
 	NbThreadsToUse = runtime.NumCPU()

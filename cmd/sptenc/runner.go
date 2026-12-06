@@ -138,7 +138,8 @@ func childNetworkRunner(executable string, runtimeError func(err error), debug f
 // the cause returned does not, but in those two cases. The end mark shows that the child read
 // every frame and ended after them, not that its numbers are right. That a sound child whose kill
 // was asked for before its input was closed is ended by the kill rests on the operating system:
-// the tests run it on Linux alone.
+// the tests run it in both orders on Linux alone (TestRunnerCauseOrder, built on Linux only), and
+// on darwin/arm64 only in the order a run takes (the feed failure case of TestRunnerFailures).
 func runNetworkInChild(ctx context.Context, executable string, runtimeError func(err error), debug func(msg string),
 	config transnetv2.DetectConfig) (probabilities []float32, err error) {
 	switch {
