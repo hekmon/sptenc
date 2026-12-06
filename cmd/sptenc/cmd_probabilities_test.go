@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"flag"
 	"hash/fnv"
 	"io"
 	"math"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/hekmon/sptenc/transnetv2"
+	"github.com/hekmon/sptenc/transnetv2/cores"
 )
 
 // windowHashScorer stands for the network where the bits matter: its output at each position of
@@ -116,7 +119,7 @@ func TestChildProbabilities(t *testing.T) {
 		}
 		for _, size := range readSizes {
 			var out bytes.Buffer
-			if err := childProbabilities(t.Context(), size.reader(frames), &out, windowHashScorer, 0); err != nil {
+			if err := childProbabilities(t.Context(), size.reader(frames), &out, io.Discard, windowHashScorer, 0); err != nil {
 				t.Fatalf("%d frames in reads of %s: %s", n, size.name, err)
 			}
 			if !bytes.Equal(out.Bytes(), probabilityStream(want)) {
@@ -145,7 +148,7 @@ func TestChildWritesEachWindow(t *testing.T) {
 		calls++
 		return windowHashScorer(window)
 	}
-	if err := childProbabilities(t.Context(), bytes.NewReader(frames), &out, scorer, 0); err != nil {
+	if err := childProbabilities(t.Context(), bytes.NewReader(frames), &out, io.Discard, scorer, 0); err != nil {
 		t.Fatal(err)
 	}
 	if calls != (n+49)/50 {
@@ -163,7 +166,7 @@ func (w failingWriter) Write(p []byte) (int, error) { return 0, w.err }
 func TestChildFailures(t *testing.T) {
 	t.Run("partial frame", func(t *testing.T) {
 		frames := testFrames(120)
-		err := childProbabilities(t.Context(), bytes.NewReader(append(frames, 1, 2, 3, 4, 5)), io.Discard, windowHashScorer, 0)
+		err := childProbabilities(t.Context(), bytes.NewReader(append(frames, 1, 2, 3, 4, 5)), io.Discard, io.Discard, windowHashScorer, 0)
 		if want := "wrote 466565 bytes"; err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("expected an error naming the bytes (%q), got %v", want, err)
 		}
@@ -177,7 +180,7 @@ func TestChildFailures(t *testing.T) {
 				calls++
 				return windowHashScorer(window)
 			}
-			err := childProbabilities(t.Context(), size.reader(frames), failingWriter{errWrite}, scorer, 0)
+			err := childProbabilities(t.Context(), size.reader(frames), failingWriter{errWrite}, io.Discard, scorer, 0)
 			if !errors.Is(err, errWrite) {
 				t.Errorf("reads of %s: expected the writer's error, got %v", size.name, err)
 			}
@@ -195,7 +198,7 @@ func TestChildFailures(t *testing.T) {
 			cancel()
 			return windowHashScorer(window)
 		}
-		err := childProbabilities(ctx, bytes.NewReader(frames), io.Discard, scorer, 0)
+		err := childProbabilities(ctx, bytes.NewReader(frames), io.Discard, io.Discard, scorer, 0)
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("expected the cancellation, got %v", err)
 		}
@@ -206,7 +209,7 @@ func TestChildFailures(t *testing.T) {
 	t.Run("empty input", func(t *testing.T) {
 		want, wantErr := inProcessProbabilities(t, nil, windowHashScorer)
 		var out bytes.Buffer
-		err := childProbabilities(t.Context(), bytes.NewReader(nil), &out, windowHashScorer, 0)
+		err := childProbabilities(t.Context(), bytes.NewReader(nil), &out, io.Discard, windowHashScorer, 0)
 		if (err == nil) != (wantErr == nil) || (err != nil && err.Error() != wantErr.Error()) {
 			t.Errorf("expected %v, as in this process, got %v", wantErr, err)
 		}
@@ -355,11 +358,149 @@ func TestNetworkThreads(t *testing.T) {
 // is refused by Detect, naming Threads and the value, and nothing is written.
 func TestChildGivesItsThreads(t *testing.T) {
 	var out bytes.Buffer
-	err := childProbabilities(t.Context(), bytes.NewReader(testFrames(100)), &out, windowHashScorer, -1)
+	err := childProbabilities(t.Context(), bytes.NewReader(testFrames(100)), &out, io.Discard, windowHashScorer, -1)
 	if err == nil || !strings.Contains(err.Error(), "Threads") || !strings.Contains(err.Error(), strconv.Itoa(-1)) {
 		t.Errorf("expected Detect's refusal of Threads -1, got %v", err)
 	}
 	if out.Len() != 0 {
 		t.Errorf("%d bytes written", out.Len())
 	}
+}
+
+// firstReadReader records, at its first Read, what its diagnostics buffer holds.
+type firstReadReader struct {
+	io.Reader
+	diagnostics *bytes.Buffer
+	read        bool
+	seen        string
+}
+
+func (r *firstReadReader) Read(p []byte) (int, error) {
+	if !r.read {
+		r.read = true
+		r.seen = r.diagnostics.String()
+	}
+	return r.Reader.Read(p)
+}
+
+// TestChildSaysItsThreads: the child loop writes one line to its diagnostics, before its first
+// read of the frames: the threads it is given, "thread" in the singular for 1, and its process's
+// GOMAXPROCS when given 0. A failed write of the line does not stop it: the probabilities are
+// still returned, and the writer given the probabilities holds nothing else.
+func TestChildSaysItsThreads(t *testing.T) {
+	t.Run("lines", func(t *testing.T) {
+		for _, tc := range []struct {
+			threads, gomaxprocs int
+			want                string
+		}{
+			{3, 0, "TransNetV2 computes on 3 threads\n"},
+			{1, 0, "TransNetV2 computes on 1 thread\n"},
+			{0, 3, "TransNetV2 computes on 3 threads\n"},
+			{0, 1, "TransNetV2 computes on 1 thread\n"},
+		} {
+			if tc.gomaxprocs > 0 {
+				defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(tc.gomaxprocs))
+			}
+			for _, frames := range [][]byte{nil, testFrames(130)} {
+				var diagnostics, out bytes.Buffer
+				reader := &firstReadReader{Reader: bytes.NewReader(frames), diagnostics: &diagnostics}
+				if err := childProbabilities(t.Context(), reader, &out, &diagnostics, windowHashScorer, tc.threads); err != nil {
+					t.Fatal(err)
+				}
+				if diagnostics.String() != tc.want {
+					t.Errorf("threads %d, GOMAXPROCS %d, %d bytes of frames: diagnostics %q, expected %q", tc.threads, tc.gomaxprocs, len(frames), diagnostics.String(), tc.want)
+				}
+				if reader.seen != tc.want {
+					t.Errorf("threads %d, %d bytes of frames: %q written when the frames were first read, expected %q", tc.threads, len(frames), reader.seen, tc.want)
+				}
+				if len(out.Bytes()) != 4*len(frames)/transnetv2.FrameSize {
+					t.Errorf("%d bytes of probabilities for %d bytes of frames", out.Len(), len(frames))
+				}
+			}
+		}
+	})
+	t.Run("a failed write", func(t *testing.T) {
+		frames := testFrames(130)
+		var out bytes.Buffer
+		if err := childProbabilities(t.Context(), bytes.NewReader(frames), &out, failingWriter{errors.New("no stderr")}, windowHashScorer, 3); err != nil {
+			t.Fatal(err)
+		}
+		want, err := inProcessProbabilities(t, frames, windowHashScorer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(out.Bytes(), probabilityStream(want)) {
+			t.Errorf("%d bytes of probabilities, not the %d of Detect's", out.Len(), 4*len(want))
+		}
+	})
+}
+
+// TestChildCommandSaysItsThreads: the child command run for real, its standard input empty and
+// closed, writes on its standard error the line of the threads it gave the network exactly once,
+// among any other lines (where the cores can not be counted it writes another one): the
+// GOMAXPROCS of its environment when set, to 1,000 (a command ignoring the variable gives the
+// physical cores of the machine lowered to the child's GOMAXPROCS, which the runtime still sets
+// from the variable: the smaller of the two, which differs from 1,000 unless the machine has 1,000
+// physical cores or more, whatever CPUs this process is held to), otherwise the physical cores cores.Physical counts here, lowered
+// to transnetv2.MaxThreads.
+func TestChildCommandSaysItsThreads(t *testing.T) {
+	run := func(t *testing.T, env []string, want string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), mustExecutable(t), probabilitiesCommandName, processIdentity())
+		cmd.Env = env
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("%v\n%s", err, stderr.String())
+		}
+		got := 0
+		for line := range strings.Lines(stderr.String()) {
+			if line == want {
+				got++
+			}
+		}
+		if got != 1 {
+			t.Errorf("%d lines %q on the standard error, expected one:\n%s", got, strings.TrimSuffix(want, "\n"), stderr.String())
+		}
+	}
+	withoutGOMAXPROCS := func() (env []string) {
+		for _, variable := range withoutMarkers() {
+			if !strings.HasPrefix(variable, "GOMAXPROCS=") {
+				env = append(env, variable)
+			}
+		}
+		return
+	}
+	t.Run("GOMAXPROCS set", func(t *testing.T) {
+		run(t, append(withoutGOMAXPROCS(), "GOMAXPROCS=1000"), "TransNetV2 computes on 1000 threads\n")
+	})
+	t.Run("GOMAXPROCS not set", func(t *testing.T) {
+		// The reference is computed here, so this process must be at the runtime's default.
+		if _, set := os.LookupEnv("GOMAXPROCS"); set {
+			t.Skip("GOMAXPROCS is set in the environment of the test")
+		}
+		if cpu := flag.Lookup("test.cpu"); cpu != nil && cpu.Value.String() != "" {
+			t.Skip("-cpu is set: the test's GOMAXPROCS is not the runtime's default")
+		}
+		physical, err := cores.Physical()
+		if err != nil {
+			t.Skipf("the physical cores can not be counted here: %v", err)
+		}
+		count := min(physical, transnetv2.MaxThreads)
+		unit := "threads"
+		if count == 1 {
+			unit = "thread"
+		}
+		want := "TransNetV2 computes on " + strconv.Itoa(count) + " " + unit + "\n"
+		run(t, withoutGOMAXPROCS(), want)
+	})
+}
+
+func mustExecutable(t *testing.T) string {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return executable
 }

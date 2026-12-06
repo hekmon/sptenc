@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime"
 	"strconv"
 
 	"github.com/hekmon/sptenc/transnetv2"
@@ -44,7 +45,7 @@ var probabilitiesCommand = &cli.Command{
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "TransNetV2 computes on GOMAXPROCS threads, the physical cores not counted: %s\n", err)
 		}
-		return childProbabilities(ctx, os.Stdin, os.Stdout, sceneScorer, networkThreads(os.Getenv("GOMAXPROCS"), count, err))
+		return childProbabilities(ctx, os.Stdin, os.Stdout, os.Stderr, sceneScorer, networkThreads(os.Getenv("GOMAXPROCS"), count, err))
 	},
 }
 
@@ -98,6 +99,11 @@ func processIdentity() string {
 // is scored, the error wraps its cause), bytes ending inside a frame (the error names the bytes),
 // a read error. A failed write to out cancels the detection, the error wrapping the writer's.
 //
+// Before it reads anything it writes one line to diagnostics, "TransNetV2 computes on N threads"
+// ("thread" when N is 1): N is threads, or runtime.GOMAXPROCS(0) when threads is 0, the workers
+// the network is given. A failed write of that line is ignored: the probabilities do not depend
+// on it.
+//
 // # WHY EACH WINDOW IS WRITTEN AT ONCE
 //
 // The process reading out counts the probabilities as the detection's progress, and the network
@@ -110,7 +116,16 @@ func processIdentity() string {
 // The frames are read as Detect takes them, in reads of childReadSize bytes at most: a window runs
 // inside the write bringing its last frame, and the reads stop meanwhile. The frames waiting are
 // then those Detect holds (see transnetv2.Detect) and the bytes of one read.
-func childProbabilities(ctx context.Context, frames io.Reader, out io.Writer, scorer transnetv2.Scorer, threads int) error {
+func childProbabilities(ctx context.Context, frames io.Reader, out, diagnostics io.Writer, scorer transnetv2.Scorer, threads int) error {
+	workers := threads
+	if workers == 0 {
+		workers = runtime.GOMAXPROCS(0)
+	}
+	unit := "threads"
+	if workers == 1 {
+		unit = "thread"
+	}
+	fmt.Fprintf(diagnostics, "TransNetV2 computes on %d %s\n", workers, unit)
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	feed := func(ctx context.Context, w io.Writer) (int, error) {

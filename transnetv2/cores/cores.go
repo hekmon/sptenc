@@ -2,8 +2,8 @@
 // process may use (a process held to both logical CPUs of a few cores therefore gets more than its
 // cores), for a program choosing the DetectConfig.Threads of the package
 // github.com/hekmon/sptenc/transnetv2. It is a package of its own because it depends on
-// github.com/shirou/gopsutil/v4, which transnetv2 does not import: that package probes nothing of the system but the CPU's vector features, and takes the number of
-// threads from its caller.
+// github.com/shirou/gopsutil/v4, which transnetv2 does not import: that package probes nothing of
+// the system but the CPU's vector features, and takes the number of threads from its caller.
 package cores
 
 import (
