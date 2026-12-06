@@ -540,3 +540,46 @@ func testSegment(t *testing.T, ctx context.Context, dir, name, pixFmt string, co
 	}
 	return path
 }
+
+// testSegmentSized makes a segment of testSegment's kind (FFV1, YUV 4:2:0, half a second) of the
+// picture size given.
+func testSegmentSized(t *testing.T, ctx context.Context, dir, name string, width, height int) string {
+	t.Helper()
+	for _, bin := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	path := filepath.Join(dir, name)
+	if output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y",
+		"-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=%dx%d:rate=24:duration=0.5", width, height), "-pix_fmt", "yuv420p",
+		"-color_primaries", "bt709", "-color_trc", "bt709", "-c:v", "ffv1", path).CombinedOutput(); err != nil {
+		t.Fatalf("failed to create %s: %s\n%s", name, err, output)
+	}
+	return path
+}
+
+// TestProbePreSplitSegmentsPictureSize probes real segments of several picture sizes: three of one
+// size pass, and a segment of another height or another width than the first is refused, naming its
+// file and both sizes.
+func TestProbePreSplitSegmentsPictureSize(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	a, b, c := testSegmentSized(t, ctx, dir, "seg_01.mkv", 64, 64), testSegmentSized(t, ctx, dir, "seg_02.mkv", 64, 64),
+		testSegmentSized(t, ctx, dir, "seg_03.mkv", 64, 64)
+	taller, wider := testSegmentSized(t, ctx, dir, "seg_04.mkv", 64, 48), testSegmentSized(t, ctx, dir, "seg_05.mkv", 48, 64)
+	if _, _, err := probePreSplitSegments(ctx, []string{a, b, c}, false); err != nil {
+		t.Fatalf("three segments of one size: %s", err)
+	}
+	for _, tc := range []struct {
+		segments []string
+		refusal  string
+	}{
+		{[]string{a, taller, c}, "segment seg_04.mkv holds 64x48 pictures where seg_01.mkv holds 64x64 ones: the segments of a directory must all have the same picture size"},
+		{[]string{a, b, wider}, "segment seg_05.mkv holds 48x64 pictures where seg_01.mkv holds 64x64 ones: the segments of a directory must all have the same picture size"},
+	} {
+		if _, _, err := probePreSplitSegments(ctx, tc.segments, false); err == nil || !strings.Contains(err.Error(), tc.refusal) {
+			t.Errorf("want %q, got %v", tc.refusal, err)
+		}
+	}
+}

@@ -470,8 +470,9 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // and whether one holds full chroma YUV pictures (see ffmpeg.IsFullChromaYUV), which encode subsamples
 // before the search, as it converts RGB ones (see writeSegmentsMasters). Segments must all hold RGB
 // pictures, or all YUV ones: the kind of the first one is the kind of the directory. They must also
-// all hold the same video codec, as the encode command requires of a pre-split directory: the frame
-// rate is enforced again by the search itself, the codec only here.
+// all hold the same video codec and the same picture size, as the encode command requires of a
+// pre-split directory: the frame rate is enforced again by the search itself, the codec and the
+// picture size only here.
 //
 // # WHY A MIX IS REFUSED
 //
@@ -479,11 +480,21 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // the YUV segments of one source next to the RGB ones of an upscale for instance. Converting the
 // RGB ones would give their encodes a matrix the YUV ones may not have, in one output declaring a
 // single matrix.
+//
+// # WHY A DIFFERENT PICTURE SIZE IS REFUSED
+//
+// Nothing else compares the sizes of the segments: with three segments of 3 s, the second one 960x540
+// where the others were 1280x720 (and 1280x544 in a second run), the probes, the search (14 encodes
+// in the first run) and both merges ran without a word, and the run failed at its last step, the
+// final VMAF, on a message naming no segment. The merge of the encodes declared 1280x720 for all its
+// frames and decoded without an error, the odd segment's pictures garbage. A size is the mistake of an
+// upscaler run with other settings: the segment is refused, not scaled.
 func probePreSplitSegments(ctx context.Context, segmentPaths []string, debug bool) (durations []time.Duration, fullChroma bool, err error) {
 	var (
-		stats      ffmpeg.FFProbeStats
-		rgb        bool // the kind of the first segment
-		firstCodec ffmpeg.CodecName
+		stats                   ffmpeg.FFProbeStats
+		rgb                     bool // the kind of the first segment
+		firstCodec              ffmpeg.CodecName
+		firstWidth, firstHeight int // the picture size of the first segment
 	)
 	durations = make([]time.Duration, len(segmentPaths))
 	for i, path := range segmentPaths {
@@ -497,6 +508,7 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, debug boo
 			rgb = segmentRGB
 			if video != nil {
 				firstCodec = video.CodecName
+				firstWidth, firstHeight = video.Width, video.Height
 			}
 		} else if segmentRGB != rgb {
 			kind := func(rgb bool) string {
@@ -511,6 +523,10 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, debug boo
 		} else if video != nil && firstCodec != "" && video.CodecName != firstCodec {
 			err = fmt.Errorf("segment %s holds %s video where %s holds %s: the segments of a directory must all hold the same codec",
 				shellescape.Quote(filepath.Base(path)), video.CodecName, shellescape.Quote(filepath.Base(segmentPaths[0])), firstCodec)
+			return
+		} else if video != nil && firstWidth > 0 && firstHeight > 0 && (video.Width != firstWidth || video.Height != firstHeight) {
+			err = fmt.Errorf("segment %s holds %dx%d pictures where %s holds %dx%d ones: the segments of a directory must all have the same picture size",
+				shellescape.Quote(filepath.Base(path)), video.Width, video.Height, shellescape.Quote(filepath.Base(segmentPaths[0])), firstWidth, firstHeight)
 			return
 		}
 		fullChroma = fullChroma || video != nil && ffmpeg.IsFullChromaYUV(video.PixFmt)
