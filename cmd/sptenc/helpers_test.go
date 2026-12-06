@@ -567,7 +567,7 @@ func TestProbePreSplitSegmentsPictureSize(t *testing.T) {
 	dir := t.TempDir()
 	a, b, c := testSegmentSized(t, ctx, dir, "seg_01.mkv", 64, 64), testSegmentSized(t, ctx, dir, "seg_02.mkv", 64, 64),
 		testSegmentSized(t, ctx, dir, "seg_03.mkv", 64, 64)
-	taller, wider := testSegmentSized(t, ctx, dir, "seg_04.mkv", 64, 48), testSegmentSized(t, ctx, dir, "seg_05.mkv", 48, 64)
+	shorter, narrower := testSegmentSized(t, ctx, dir, "seg_04.mkv", 64, 48), testSegmentSized(t, ctx, dir, "seg_05.mkv", 48, 64)
 	if _, _, err := probePreSplitSegments(ctx, []string{a, b, c}, false); err != nil {
 		t.Fatalf("three segments of one size: %s", err)
 	}
@@ -575,8 +575,8 @@ func TestProbePreSplitSegmentsPictureSize(t *testing.T) {
 		segments []string
 		refusal  string
 	}{
-		{[]string{a, taller, c}, "segment seg_04.mkv holds 64x48 pictures where seg_01.mkv holds 64x64 ones: the segments of a directory must all have the same picture size"},
-		{[]string{a, b, wider}, "segment seg_05.mkv holds 48x64 pictures where seg_01.mkv holds 64x64 ones: the segments of a directory must all have the same picture size"},
+		{[]string{a, shorter, c}, "segment seg_04.mkv holds 64x48 pictures where seg_01.mkv holds 64x64 ones: the segments of a directory must all have the same picture size"},
+		{[]string{a, b, narrower}, "segment seg_05.mkv holds 48x64 pictures where seg_01.mkv holds 64x64 ones: the segments of a directory must all have the same picture size"},
 	} {
 		if _, _, err := probePreSplitSegments(ctx, tc.segments, false); err == nil || !strings.Contains(err.Error(), tc.refusal) {
 			t.Errorf("want %q, got %v", tc.refusal, err)

@@ -38,8 +38,9 @@ var encodeCommand = &cli.Command{
 		"  * Directory of pre-split video files: every file is treated as an already-segmented scene.\n" +
 		"    Files are processed in alphabetical order — name them accordingly (e.g. seg_01.mkv,\n" +
 		"    seg_02.mkv) to preserve scene order. All files must have the same codec, frame rate and\n" +
-		"    picture size, and be all RGB or all YUV: RGB ones, an upscaler's for instance, are converted to YUV first,\n" +
-		"    and 4:4:4 ones subsampled to 4:2:0, as the master of a file is (see MANUAL.md, RGB sources).\n\n" +
+		"    picture size, and be all RGB or all YUV: RGB ones, an upscaler's for instance, are\n" +
+		"    converted to YUV first, and 4:4:4 ones subsampled to 4:2:0, as the master of a file is\n" +
+		"    (see MANUAL.md, RGB sources).\n\n" +
 		"SCENE DETECTION\n" +
 		"A single video file is cut at every cut TransNetV2, a neural network built into sptenc, finds\n" +
 		"with a score at or above --" + thresholdFlagName + " (" + pipeline.FormatSceneThreshold(pipeline.SceneThresholdDefault) + " by default, every cut it finds). Every cut is a\n" +

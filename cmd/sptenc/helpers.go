@@ -487,8 +487,12 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // where the others were 1280x720 (and 1280x544 in a second run), the probes, the search (14 encodes
 // in the first run) and both merges ran without a word, and the run failed at its last step, the
 // final VMAF, on a message naming no segment. The merge of the encodes declared 1280x720 for all its
-// frames and decoded without an error, the odd segment's pictures garbage. A size is the mistake of an
-// upscaler run with other settings: the segment is refused, not scaled.
+// frames and decoded without an error, the odd segment's pictures garbage. With three segments of
+// 0.5 s, the second one 320x176 where the others were 320x192, the run completed with status 0, the
+// final VMAF at a fidelity harmonic mean of 2.19, and wrote an output whose second segment was
+// visibly corrupt in the one frame of it looked at (BENCHMARKS.md, Pre-split segments of different
+// picture sizes). A size is the mistake of an upscaler run with other settings: the segment is
+// refused, not scaled.
 func probePreSplitSegments(ctx context.Context, segmentPaths []string, debug bool) (durations []time.Duration, fullChroma bool, err error) {
 	var (
 		stats                   ffmpeg.FFProbeStats

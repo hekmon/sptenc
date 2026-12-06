@@ -1,6 +1,6 @@
 # Split Encoder - Benchmarks
 
-The measurements behind the quality, banding, search time, file size and disk space figures of the [README](README.md) and the [manual](MANUAL.md). One machine, a Mac for VideoToolbox, two contents (a third for the scene detectors), synthetic clips: they tell what happened there, not what will happen on yours.
+The measurements behind the quality, banding, search time, file size and disk space figures of the [README](README.md) and the [manual](MANUAL.md). One machine for most runs, the others named in [Setup](#setup), two contents (a third for the scene detectors), synthetic clips: they tell what happened there, not what will happen on yours.
 
 1. [Setup](#setup)
 2. [Gates on the two contents](#gates-on-the-two-contents)
@@ -11,16 +11,17 @@ The measurements behind the quality, banding, search time, file size and disk sp
 7. [Banding](#banding)
 8. [Synthetic clips](#synthetic-clips)
 9. [Segments of one frame](#segments-of-one-frame)
-10. [Minimum picture sizes](#minimum-picture-sizes)
-11. [Scene detectors per shot](#scene-detectors-per-shot)
-12. [TransNetV2's speed](#transnetv2s-speed)
-13. [TransNetV2's threads](#transnetv2s-threads)
-14. [TransNetV2's input frames](#transnetv2s-input-frames)
-15. [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs)
+10. [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes)
+11. [Minimum picture sizes](#minimum-picture-sizes)
+12. [Scene detectors per shot](#scene-detectors-per-shot)
+13. [TransNetV2's speed](#transnetv2s-speed)
+14. [TransNetV2's threads](#transnetv2s-threads)
+15. [TransNetV2's input frames](#transnetv2s-input-frames)
+16. [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs)
 
 ## Setup
 
-- **Machines:** AMD Ryzen 9 9950X3D (16 cores, 32 threads), NVIDIA RTX 5090, Linux under WSL2 on Windows, ffmpeg n9.0.2 with libvmaf f85a8536 (a September 2026 build), for every run but two: `hevc_vaapi`'s, on an Intel Core i7-14700T and its integrated GPU (Linux, iHD driver 26.3.2, ffmpeg n9.0.2; see [Encoders](#encoders)), and VideoToolbox's, on an Apple M4 Max (see [VideoToolbox](#videotoolbox)).
+- **Machines:** AMD Ryzen 9 9950X3D (16 cores, 32 threads), NVIDIA RTX 5090, Linux under WSL2 on Windows, ffmpeg n9.0.2 with libvmaf f85a8536 (a September 2026 build), for every run but those whose section names another machine: `hevc_vaapi`'s, on an Intel Core i7-14700T and its integrated GPU (Linux, iHD driver 26.3.2, ffmpeg n9.0.2; see [Encoders](#encoders) and [Two encodes at once](#two-encodes-at-once)), and those on an Apple M4 Max, VideoToolbox's (see [VideoToolbox](#videotoolbox)) and the runs of [Segments of one frame](#segments-of-one-frame), [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes), [The same sizes on an Apple M4 Max](#the-same-sizes-on-an-apple-m4-max), [Scene detectors per shot](#scene-detectors-per-shot), [NEON, Apple M4 Max](#neon-apple-m4-max) and [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs).
 - **Contents:** two 8-bit 1080p Blu-ray remuxes at 23.976 fps. A 26 min anime episode with dark gradients (37,393 frames, cut in 163 segments at threshold 8.0055) and a 101 min live-action film (145,397 frames, 225 segments at threshold 10), both by `scdet` with the 5 s minimum segment length, sptenc's defaults at the time (both since removed: see [Scene detectors per shot](#scene-detectors-per-shot)). Every run of a content on the first machine encoded the very same segments; the runs on the other machines cut the episode from its source, with builds cutting a few segments differently, and are compared on the segments cut the same way. Source files of 4.04 and 23.77 GiB, lossless FFV1 masters of 14.29 and 59.30 GiB (33.0 and 35.2 GiB per hour). A third content, another live-action film, serves the comparison of the scene detectors only (see [Scene detectors per shot](#scene-detectors-per-shot)).
 - **Runs:** `hevc_nvenc` with `-C 6` (in [Encoders](#encoders), `libx265` with `-C 3`, `hevc_vaapi` and `hevc_videotoolbox` with `-C 2`), a cold cache for each run (an empty cache directory), a harmonic mean gate. sptenc v0.1.0 for the v0 runs, development builds of v0.2.0 for the others. NVENC ran with its adaptive quantization on, which sptenc has since turned off, except in the runs labeled AQ off (see [NVENC adaptive quantization](#nvenc-adaptive-quantization)).
 - **Scores of the outputs:** each output scored against its source (or its lossless master, the same pictures), the whole file at once, then split back into its segments.
@@ -371,9 +372,33 @@ What they do not settle:
 - Three encoders: `hevc_nvenc`, `av1_nvenc`, `hevc_vaapi`, `av1_vaapi` and `hevc_d3d12va` were not run on this machine.
 - One libvmaf and one ffmpeg; one run per encoder.
 
+## Pre-split segments of different picture sizes
+
+What `encode` did with a pre-split directory whose segments do not all have the same picture size, before it compared them (see [Pre-segmented Input](MANUAL.md#pre-segmented-input-optional)). Run on 2026-12-06.
+
+- **Machine:** the Apple M4 Max of [VideoToolbox](#videotoolbox), libvmaf reporting itself as 3.2.0. sptenc at commit `18635c8`, with uncommitted changes that did not compare the sizes either (first set) and at `18635c8` itself (second set).
+- **Runs:** `encode <directory> --encoder libx265 --original-file <original> --debug`, with a temporary directory of their own, at the default profile (fidelity harmonic mean 93, the CAMBI gate at a mean of 1), `vmaf_v1.0.16_3d0h`. The three runs of the first set each started from an empty cache of its own; the run of the second set started from the cache written just before by a run of a build of the size check with its comparison removed, on the same directory.
+- **First set:** three segments of 3 s (72 frames each), `testsrc2` at 24000/1001 fps encoded by libx264 (`-qp 0 -pix_fmt yuv420p`) in Matroska, and a 9 s 1280×720 original holding FLAC audio. Three directories: a control of three 1280×720 segments, then the second segment at 960×540, then at 1280×544, the others at 1280×720.
+- **Second set:** three FFV1 segments of 0.5 s (12 frames each), `testsrc2` at 24 fps, 320×192, 320×176 and 320×192, made as `cmd/sptenc/helpers_test.go` makes them (`testSegmentSized`), and a 320×192 FFV1 original.
+
+What each run did:
+
+| Directory | Exit status | Outcome |
+|---|---|---|
+| 3 × 1280×720 (control) | 0 | complete: 216 frames of 1280×720, decoded without an error, fidelity harmonic mean 93.63 |
+| 960×540 among 1280×720 | 1 | the search (14 encodes, QPs 36, 37 and 36), both merges and the frame count check without a warning, then the final VMAF failed: `failed to compute final vmaf: the reference changes its picture size (1280x720 to 960x540) mid-stream, which VMAF can not score rightly`; no output |
+| 1280×544 among 1280×720 | 1 | the same (13 encodes, QPs 36, 37 and 36), `(1280x720 to 1280x544)`; no output |
+| 320×176 among 320×192 | 0 | complete: the final VMAF printed a fidelity minimum of 0 and a harmonic mean of 2.19 (mean 63.23) and the output was written and tagged; 36 frames declared 320×192, decoded by ffmpeg without an error |
+
+In the two runs that failed, each encode kept the size of its segment, and the merge of the source segments, the reference of the final VMAF, decoded as 144 frames of 1280×720 and 72 of the second segment's size (`ffprobe -show_frames`). In the run that completed, that merge decoded as 36 frames of 320×192, the first segment's size, the 320×176 segment's frames included. The merge of the encodes declared 1280×720 for its 216 frames and decoded without an error (`ffmpeg -v error -i <merge> -f null -` printed nothing and exited 0); one frame of the 960×540 segment extracted from it, at 4 s, was garbage, a green field with fragments of blocks (the same was not looked at in the 1280×544 run). In the run that completed, one frame of the 320×176 segment extracted from the output (frame 18) had its lower third visibly corrupt, and one of the first segment (frame 5) was clean. A build of the size check with its comparison removed did the same on the second set.
+
+The final VMAF refused the two references that changed size as decoded, and scored the third, which did not. Why the merge of the sources kept the first segment's size in the third run was not established. What these runs do not settle:
+- Synthetic segments, one encoder (`libx265`), one machine, one run per directory and build.
+- Directories whose segments differ in another property (colour range, matrix, primaries or transfer, bit depth, scan type) were not run.
+
 ## Minimum picture sizes
 
-Below a minimum size, libvmaf can not measure a picture, and it does not always say so. Tested with libvmaf 3.2.1 (commit f85a8536) on the first machine of [Setup](#setup), the one of every run of this document but the two it names, the way sptenc's probe does: two frames of `testsrc2` at that size, in 10 bits, scored against themselves; a size passes when ffmpeg exits successfully with a report holding every metric the pass asks for. The sizes on each side of the limits found, with the cause of each failure (below):
+Below a minimum size, libvmaf can not measure a picture, and it does not always say so. Tested with libvmaf 3.2.1 (commit f85a8536) on the first machine of [Setup](#setup), the libvmaf Setup gives for it (which ffmpeg build ran these probes is not recorded), the way sptenc's probe does: two frames of `testsrc2` at that size, in 10 bits, scored against themselves; a size passes when ffmpeg exits successfully with a report holding every metric the pass asks for. The sizes on each side of the limits found, with the cause of each failure (below):
 
 | Pass | Passes | Fails |
 |---|---|---|
