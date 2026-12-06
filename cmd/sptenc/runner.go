@@ -56,8 +56,9 @@ func childNetworkRunner(executable string, runtimeError func(err error), debug f
 //     reached it;
 //  5. its standard output is not one float32 per frame config.Feed reports.
 //
-// When executable can not be started, config.Feed is not called. Without a failure, the lines of
-// the child's standard error are given to debug.
+// When executable can not be started, config.Feed is not called. Whenever the child ended with
+// status 0, even if the call then fails for another reason, the lines of its standard error are
+// given to debug.
 //
 // # WHY A CHILD PROCESS
 //

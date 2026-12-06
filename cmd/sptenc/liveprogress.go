@@ -273,10 +273,9 @@ var sceneScorer transnetv2.Scorer
 // the probabilities received from the child, against the frames the source is expected to hold
 // (its duration at its frame rate: the exact count is only known once decoded). The frames fed,
 // the frames ffmpeg decoded and the feed wrote to the relay towards the child, are shown next to
-// them: the
-// network works on windows of frames, and the probabilities trail the frames fed by the frames
-// waiting in the relay, the pipes and the child (see runNetworkInChild), so the two differ during
-// the run and meet at its end.
+// them: the network works on windows of frames, and the probabilities trail the frames fed by the
+// frames waiting in the relay, the pipes and the child (see runNetworkInChild), so the two differ
+// during the run and meet at its end.
 func liveDetectScenes(ctx context.Context, path string, threshold float64, totalDuration time.Duration,
 	frameRate string, debug bool, decoder ffmpeg.HWDecoderConfig) (scenes []ffmpeg.Scene, err error) {
 	// which code computes the network, before it starts: where there is no assembly kernel, what
