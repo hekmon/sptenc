@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 
@@ -411,7 +412,13 @@ func VMAFFlags() []cli.Flag {
 	}
 }
 
+// vmafValueValidator refuses a VMAF threshold out of the score's range, and NaN, which "nan" in any
+// letter case parses to: every comparison with it is false, so the range check lets it through,
+// and a gate at NaN passes every segment.
 func vmafValueValidator(v float64) error {
+	if math.IsNaN(v) {
+		return fmt.Errorf("not a number, must be between %d and %d, or %d to disable", core.VMAFMinValue, core.VMAFMaxValue, core.VMAFOffValue)
+	}
 	if v != core.VMAFOffValue && (v < core.VMAFMinValue || v > core.VMAFMaxValue) {
 		return fmt.Errorf("must be between %d and %d, or %d to disable", core.VMAFMinValue, core.VMAFMaxValue, core.VMAFOffValue)
 	}

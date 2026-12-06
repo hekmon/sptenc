@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -173,5 +174,41 @@ func TestCheckListsNoDetector(t *testing.T) {
 		if strings.Contains(strings.ToLower(out.String()), word) {
 			t.Errorf("check printed %q:\n%s", word, out.String())
 		}
+	}
+}
+
+// TestEncodeNeedsNoOtherExecutable runs encode for real and whole, with libx265, on a clip of a
+// size libvmaf scores, with nothing in the PATH but ffmpeg, ffprobe and mkvpropedit, its scenes
+// detected by the network in its child process: the detection, the master, the search, the merge,
+// the final VMAF, the remux and the tags look up no other executable (the child running the
+// network is sptenc's own executable, found by os.Executable). The run ends with status 0, prints
+// the line counting the scenes detected and writes its output. The command can not stop after its
+// detection: the whole encode is what runs. Skipped without mkvpropedit, libx265 or libvmaf.
+func TestEncodeNeedsNoOtherExecutable(t *testing.T) {
+	if ffmpeg.FFMPEGBinary != "ffmpeg" || ffmpeg.FFProbeBinary != "ffprobe" || mkvtoolnix.MKVPropEdit != "mkvpropedit" {
+		t.Skip("ffmpeg, ffprobe and mkvpropedit are not looked up in the PATH on this platform")
+	}
+	clip := cutsClip(t, 48, map[int]byte{20: 255})
+	encodeTools(t) // while the PATH is whole
+	mkvpropedit, err := exec.LookPath(mkvtoolnix.MKVPropEdit)
+	if err != nil {
+		t.Skipf("%s not found: %s", mkvtoolnix.MKVPropEdit, err)
+	}
+	dir := pathWithFFmpegOnly(t)
+	if err = os.Symlink(mkvpropedit, filepath.Join(dir, filepath.Base(mkvpropedit))); err != nil {
+		t.Skipf("can not link %s: %s", mkvpropedit, err)
+	}
+	work := t.TempDir()
+	output := filepath.Join(work, "output.mkv")
+	log, err := runSptenc(t, nil, "encode", "--"+encoderFlagName, string(ffmpeg.HEVCEncoderLibx265),
+		"--"+statsCacheDirFlagName, filepath.Join(work, "cache"), "--"+tmpDirFlagName, work, clip, output) // PATH as set above
+	if err != nil {
+		t.Fatalf("encode: %s\n%s", err, log)
+	}
+	if !regexp.MustCompile(`(?m)^\tDetected [0-9]+ scenes? in `).MatchString(log) {
+		t.Errorf("encode: no line counting the scenes detected:\n%s", log)
+	}
+	if info, err := os.Stat(output); err != nil || info.Size() == 0 {
+		t.Errorf("encode: no output written (%v):\n%s", err, log)
 	}
 }

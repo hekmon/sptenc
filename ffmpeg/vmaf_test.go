@@ -1068,8 +1068,8 @@ func TestVMAFComputePropertiesChange(t *testing.T) {
 		}
 		return report.Frames
 	}
-	// The source against an encode of its master, as the final VMAF of encode and batchsearch
-	// scores it, and as the distorted video against the same encode, as the vmaf command can.
+	// The source against an encode of its master, as the final VMAF of encode scores it, and as
+	// the distorted video against the same encode, as the vmaf command can.
 	accepted := func(name, source, plain string, codec []string, dec HWDecoderConfig) {
 		t.Helper()
 		master := filepath.Join(dir, name+"_master.mkv")

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -40,6 +41,34 @@ func TestNewVMAFChecker_OutOfRange(t *testing.T) {
 				t.Fatal("expected error for out-of-range value, got nil")
 			}
 		})
+	}
+}
+
+// TestNewVMAFChecker_NotANumber builds the checker with NaN in each threshold in turn, the others
+// off then active: refused with an error naming the threshold and saying it is not a number (every
+// comparison with NaN is false: a range check written as two "out of range" comparisons lets it
+// through, and the gate then passes every segment). The infinities in each threshold are refused
+// as out of the range.
+func TestNewVMAFChecker_NotANumber(t *testing.T) {
+	names := []string{"min", "p1", "p5", "p10", "p25", "median", "hmean", "mean"}
+	for i, name := range names {
+		for _, others := range []float64{VMAFOffValue, 50} {
+			for _, value := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+				var v [8]float64
+				for j := range v {
+					v[j] = others
+				}
+				v[i] = value
+				_, err := NewVMAFChecker(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7])
+				want := "out of range"
+				if math.IsNaN(value) {
+					want = "not a number"
+				}
+				if err == nil || !strings.HasPrefix(err.Error(), name+" value ") || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s at %v, the others at %v: expected an error naming %s and saying %q, got %v", name, value, others, name, want, err)
+				}
+			}
+		}
 	}
 }
 

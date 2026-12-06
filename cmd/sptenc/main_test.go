@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -294,13 +295,14 @@ func TestKernelSentence(t *testing.T) {
 }
 
 // TestLicense: --license prints sptenc's LICENSE file, then TransNetV2's licence file committed next
-// to its weights, each byte for byte.
+// to its weights, each byte for byte, and stops the run with errLicensesPrinted, which main ends on
+// with status 0.
 func TestLicense(t *testing.T) {
 	var out bytes.Buffer
 	cmd := rootCommand()
 	cmd.Writer, cmd.ErrWriter = &out, &out
-	if err := cmd.Run(t.Context(), []string{"sptenc", "--license"}); err != nil {
-		t.Fatal(err)
+	if err := cmd.Run(t.Context(), []string{"sptenc", "--license"}); !errors.Is(err, errLicensesPrinted) {
+		t.Fatalf("expected the run stopped by errLicensesPrinted, got %v", err)
 	}
 	var texts []string
 	for _, path := range []string{"../../LICENSE", "../../transnetv2/transnetv2.LICENSE"} {
@@ -317,5 +319,27 @@ func TestLicense(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "NAME:") {
 		t.Errorf("the help printed with the licences:\n%s", out.String())
+	}
+}
+
+// TestLicenseRunsNoCommand runs sptenc for real, in a process of its own, with --license alone then
+// followed by a command, as --version followed by a command prints the version and runs none: both
+// end with status 0 and print the licences alone, byte for byte the same, no line of the command.
+func TestLicenseRunsNoCommand(t *testing.T) {
+	var licences bytes.Buffer
+	if err := printLicenses(&licences); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"--license"}, {"--license", "check"}} {
+		output, err := runSptenc(t, nil, args...)
+		if err != nil {
+			t.Errorf("%v: expected status 0, got %v:\n%s", args, err, output)
+		}
+		if output != licences.String() {
+			t.Errorf("%v: expected the licences alone, byte for byte, got:\n%s", args, output)
+		}
+		if strings.Contains(output, "Third-Party Tools Check") {
+			t.Errorf("%v: check ran:\n%s", args, output)
+		}
 	}
 }

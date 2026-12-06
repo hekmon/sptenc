@@ -130,8 +130,10 @@ func TestFallbackBuilds(t *testing.T) {
 // TestStandardLibraryOnly: no file of the package imports "C"; "unsafe" is imported by
 // kernel_pages_test.go alone, the test placing slices against pages without access; and for every
 // target of TestFallbackBuilds, with the kernels and without, the package depends on the standard
-// library and this module alone, but for golang.org/x/sys/cpu on amd64. Needs the go command in the
-// PATH.
+// library alone, but for golang.org/x/sys/cpu on amd64: no other package of this module, its helper
+// transnetv2/cores included, which a program running the network imports apart (the library takes
+// its number of threads as a parameter and probes nothing of the system but the CPU's vector
+// features). Needs the go command in the PATH.
 func TestStandardLibraryOnly(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -156,7 +158,8 @@ func TestStandardLibraryOnly(t *testing.T) {
 			}
 		}
 	}
-	module := strings.TrimSuffix(reflect.TypeFor[packed]().PkgPath(), "/transnetv2")
+	self := reflect.TypeFor[packed]().PkgPath()
+	module := strings.TrimSuffix(self, "/transnetv2")
 	line := regexp.MustCompile(`^(\S+) (true|false)$`)
 	for _, tags := range []string{"", fallbackTag} {
 		for _, target := range buildTargets {
@@ -166,7 +169,9 @@ func TestStandardLibraryOnly(t *testing.T) {
 				switch {
 				case m == nil:
 					t.Errorf("%s/%s, -tags=%q: unexpected line of go list: %q", target[0], target[1], tags, dep)
-				case m[2] == "true", m[1] == module || strings.HasPrefix(m[1], module+"/"):
+				case m[2] == "true", m[1] == self:
+				case m[1] == module || strings.HasPrefix(m[1], module+"/"):
+					t.Errorf("%s/%s, -tags=%q: depends on %s, another package of this module", target[0], target[1], tags, m[1])
 				case m[1] == "golang.org/x/sys/cpu" && target[1] == "amd64":
 				default:
 					t.Errorf("%s/%s, -tags=%q: depends on %s, neither the standard library nor this module", target[0], target[1], tags, m[1])

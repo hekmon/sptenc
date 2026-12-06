@@ -363,9 +363,11 @@ func (m *network) stack(st *stack, in, out []float32) {
 
 // spatialTaskMadds is about the number of multiply-adds of one task of spatial. A whole frame as
 // one task is up to 85 million multiply-adds (the last stack's second DDCNN), and the goroutines
-// done first wait at the end of each convolution for the last tasks to end. On an M4 Max (14
-// cores), 20 windows of the fixture took 516 and 533 ms a window with a frame per task, 505 and
-// 516 ms with this size, run alternately; 2^18 and 2^22 were within the same spread.
+// done first wait at the end of each convolution for the last tasks to end. The size is a choice
+// the measurement does not separate from a frame per task: on an M4 Max (14 cores), 20 windows of
+// the fixture took 516 and 533 ms a window with a frame per task, 505 and 516 ms with this size,
+// run alternately, two runs of each that overlap (516 ms is in both); 2^18 and 2^22 were within
+// the same spread.
 const spatialTaskMadds = 1 << 20
 
 // spatial runs the four 1x3x3 convolutions of d on in (d.cin channels of h by w, zero padded by

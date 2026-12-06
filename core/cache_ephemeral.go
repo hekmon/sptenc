@@ -14,10 +14,11 @@ const seedWeight = 1
 // EphemeralStatsCache wraps a StatsCache with in-memory accumulation of segment QPs.
 // It is a StatsCache itself, so it can wrap another EphemeralStatsCache: FindAllSegmentsQP
 // wraps whatever cache it is given for the duration of one search, and a caller running
-// several searches on the same content (batchsearch) can wrap the persistent cache once,
-// give that to every search and feed it their results with AddRun, so that each search
-// starts from what the previous ones found. It is never written to disk: the persistent
-// cache is updated only once at the end by the caller, with the run worth keeping.
+// several searches on the same content can wrap the persistent cache once, give that to
+// every search and feed it their results with AddRun, so that each search starts from what
+// the previous ones found (batchsearch did, before it was removed; core's tests alone do it
+// now). It is never written to disk: the persistent cache is updated only once at the end by
+// the caller, with the run worth keeping.
 type EphemeralStatsCache struct {
 	mu         sync.RWMutex
 	baseMean   float64
@@ -46,9 +47,10 @@ type EphemeralStatsCache struct {
 // the cache mean matches the file, the base's weight gains 0.07 attempt per segment at
 // most. A bad prior costs far more than a good one saves, so the prior must be light.
 //
-// The same rule applies when the base is another EphemeralStatsCache on the same content
-// (batchsearch candidates): its full weight gains nothing measurable there either, since the
-// candidate's own segments describe the content as well as the previous candidate's did.
+// The same rule applies when the base is another EphemeralStatsCache on the same content (the
+// candidates of batchsearch, before it was removed): its full weight gained nothing measurable
+// there either, since a candidate's own segments described the content as well as the previous
+// candidate's did.
 //
 // # EDGE CASES
 //

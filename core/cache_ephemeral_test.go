@@ -150,9 +150,10 @@ func TestEphemeralStatsCache_WrapsAnotherEphemeral(t *testing.T) {
 	// An ephemeral cache is a StatsCache like any other: it can seed another one, which then
 	// starts from everything the first one knows (its own base and the QPs it accumulated),
 	// as one ghost segment like any other base. FindAllSegmentsQP wraps the cache it is given
-	// for the duration of one search, and batchsearch gives every candidate the same ephemeral
-	// cache fed with the previous candidates (see TestEphemeralStatsCache_AddRun), so each
-	// search starts from what the previous ones found.
+	// for the duration of one search, and a caller running several searches on the same content
+	// can give every one the same ephemeral cache fed with the previous ones (see
+	// TestEphemeralStatsCache_AddRun; batchsearch did, before it was removed), so each search
+	// starts from what the previous ones found.
 	persistent := &mockStatsCache{mean: 20, stddev: 5}
 	inner := NewEphemeralStatsCache(persistent, 0, 51)
 	inner.addQP(22)
@@ -181,9 +182,9 @@ func TestEphemeralStatsCache_WrapsAnotherEphemeral(t *testing.T) {
 }
 
 func TestEphemeralStatsCache_AddRun(t *testing.T) {
-	// batchsearch: one ephemeral cache over the persistent one for the whole run, every
-	// candidate search wraps it and, once done, feeds its QPs back so the next candidate
-	// starts from them.
+	// Several searches on the same content, the candidates of batchsearch before it was
+	// removed: one ephemeral cache over the persistent one for the whole run, every candidate
+	// search wraps it and, once done, feeds its QPs back so the next candidate starts from them.
 	persistent := &mockStatsCache{mean: 20, stddev: 5}
 	run := NewEphemeralStatsCache(persistent, 0, 51)
 

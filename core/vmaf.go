@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -21,8 +22,13 @@ const (
 )
 
 // setThreshold validates a single threshold value and assigns it to target.
-// VMAFOffValue is accepted as a sentinel meaning "disabled".
+// VMAFOffValue is accepted as a sentinel meaning "disabled". NaN is refused apart: every
+// comparison with it is false, so the range check lets it through, and a gate at NaN passes every
+// segment.
 func setThreshold(name string, value float64, target *float64) error {
+	if math.IsNaN(value) {
+		return fmt.Errorf("%s value is not a number", name)
+	}
 	if value == VMAFOffValue {
 		*target = value
 		return nil

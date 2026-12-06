@@ -65,15 +65,6 @@ type ProgressStats struct {
 	Speed        float64
 }
 
-// Scene represents a detected scene boundary with its first frame, its start time and detection
-// score. Frame is what the video is cut at in the end (see ffmpeg.Scene). Start is only there to
-// be printed.
-type Scene struct {
-	Frame int
-	Start time.Duration
-	Score float64
-}
-
 // VideoStream holds the video stream properties required by the QP search loop.
 type VideoStream struct {
 	NbFrames     int

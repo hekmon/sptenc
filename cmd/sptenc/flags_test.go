@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -138,6 +139,69 @@ func TestRemovedSceneFlags(t *testing.T) {
 		output, err := runSptenc(t, nil, args...)
 		if err == nil || !strings.Contains(output, "must be between 0.3 and 1") || strings.Contains(output, "failed to access") {
 			t.Errorf("%v: expected the threshold refused before the source is read, got %v:\n%s", args, err, output)
+		}
+	}
+}
+
+// vmafThresholdFlags are the names of the eight VMAF threshold flags of encode.
+var vmafThresholdFlags = []string{vmafMinFlagName, vmafP1FlagName, vmafP5FlagName, vmafP10FlagName,
+	vmafP25FlagName, vmafMedianFlagName, vmafHMeanFlagName, vmafMeanFlagName}
+
+// TestVMAFThresholdFlags parses each of the eight VMAF threshold flags of encode for real: NaN, which
+// "nan" in any letter case parses to, is refused with an error naming the flag and saying it is not
+// a number (every comparison with NaN is false: a range check written as two "out of range"
+// comparisons lets it through, and the gate then passes every segment); the infinities are refused
+// as out of the range; -1 (off) and the values of the range, bounds included, are read as given.
+// Then encode, run for real with NaN in each flag, refuses it before the source is read: the path
+// given does not exist, and the error is the flag's.
+func TestVMAFThresholdFlags(t *testing.T) {
+	parse := func(args []string) (values map[string]float64, err error) {
+		cmd := &cli.Command{
+			Name:      "test",
+			Flags:     VMAFFlags(),
+			Writer:    io.Discard,
+			ErrWriter: io.Discard,
+			Action: func(ctx context.Context, cmd *cli.Command) error {
+				values = make(map[string]float64)
+				for _, name := range vmafThresholdFlags {
+					values[name] = cmd.Float64(name)
+				}
+				return nil
+			},
+			OnUsageError: func(ctx context.Context, cmd *cli.Command, err error, isSubcommand bool) error {
+				return err
+			},
+		}
+		err = cmd.Run(context.Background(), append([]string{"test"}, args...))
+		return
+	}
+	for _, name := range vmafThresholdFlags {
+		for _, value := range []string{"NaN", "nan", "NAN"} {
+			_, err := parse([]string{"--" + name, value})
+			if err == nil || !strings.Contains(err.Error(), "for flag -"+name+":") || !strings.Contains(err.Error(), "not a number") {
+				t.Errorf("--%s %s: expected the flag refused as not a number, got %v", name, value, err)
+			}
+		}
+		for _, value := range []string{"+Inf", "-Inf"} {
+			_, err := parse([]string{"--" + name, value})
+			if err == nil || !strings.Contains(err.Error(), "for flag -"+name+":") || !strings.Contains(err.Error(), "must be between 0 and 100, or -1 to disable") {
+				t.Errorf("--%s %s: expected the flag refused as out of the range, got %v", name, value, err)
+			}
+		}
+		for _, value := range []float64{-1, 0, 93.5, 100} {
+			text := strconv.FormatFloat(value, 'f', -1, 64)
+			values, err := parse([]string{"--" + name, text})
+			if err != nil || values[name] != value {
+				t.Errorf("--%s %s: expected %v, got %v (error %v)", name, text, value, values[name], err)
+			}
+		}
+	}
+	missing := filepath.Join(t.TempDir(), "missing.mkv")
+	for _, name := range vmafThresholdFlags {
+		args := []string{"encode", "--" + name, "NaN", missing, filepath.Join(t.TempDir(), "out.mkv")}
+		output, err := runSptenc(t, nil, args...)
+		if err == nil || !strings.Contains(output, "for flag -"+name+": not a number") || strings.Contains(output, "failed to access") {
+			t.Errorf("%v: expected the flag refused as not a number before the source is read, got %v:\n%s", args, err, output)
 		}
 	}
 }

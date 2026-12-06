@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -54,10 +55,21 @@ func main() {
 
 	// Start application
 	if err := rootCommand().Run(ctx, os.Args); err != nil {
+		if errors.Is(err, errLicensesPrinted) {
+			return
+		}
 		fmt.Fprintf(os.Stderr, "FATAL ERROR: %v\n", err)
 		os.Exit(1)
 	}
 }
+
+// errLicensesPrinted is what the Before of the root command returns once it printed the licences
+// (--license): it stops the run there, before any command, and main ends on it with status 0,
+// printing nothing more. The library handles its own --version that way, printing and running no
+// command, but has no such hook for a flag of ours: an error returned by a Before is the one way to
+// stop before the command it would run, and an error the library takes for an exit code (cli.Exit)
+// would end the process from inside Run.
+var errLicensesPrinted = errors.New("licences printed")
 
 // rootCommand returns the sptenc command, its subcommands included.
 func rootCommand() *cli.Command {
@@ -119,7 +131,15 @@ func rootCommand() *cli.Command {
 				Local:    true,
 			},
 		},
+		// Before runs before any command and before the root's own action: --license prints the
+		// licences and stops the run there, so that no command runs (see errLicensesPrinted)
 		Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
+			if cmd.Bool(licenseFlagName) {
+				if err := printLicenses(cmd.Root().Writer); err != nil {
+					return ctx, err
+				}
+				return ctx, errLicensesPrinted
+			}
 			if cmd.String(ffmpegPathFlagName) != ffmpeg.FFMPEGBinary {
 				ffmpeg.FFMPEGBinary = cmd.String(ffmpegPathFlagName)
 				if cmd.Bool(debugFlagName) {
@@ -140,12 +160,9 @@ func rootCommand() *cli.Command {
 			}
 			return ctx, nil
 		},
-		// Without a command: the licences with --license, the help otherwise, as the root command
-		// without an action of its own prints it (a name that is no command gets its error)
+		// Without a command: the help, as the root command without an action of its own prints it
+		// (a name that is no command gets its error); --license never comes here, see Before
 		Action: func(ctx context.Context, cmd *cli.Command) error {
-			if cmd.Bool(licenseFlagName) {
-				return printLicenses(cmd.Root().Writer)
-			}
 			if name := cmd.Args().First(); name != "" {
 				return cli.ShowCommandHelp(ctx, cmd, name)
 			}

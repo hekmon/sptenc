@@ -308,7 +308,8 @@ func TestDetectionSaysItsKernel(t *testing.T) {
 				count++
 			case strings.HasPrefix(l, "DEBUG: Feed frames with: ") && feed < 0:
 				feed = i
-			case strings.HasPrefix(l, "\tDetected ") && strings.Contains(l, " scenes in ") && detected < 0:
+			// the noun follows the count: "1 scene in" for a single scene, "scenes" otherwise
+			case strings.HasPrefix(l, "\tDetected ") && (strings.Contains(l, " scenes in ") || strings.Contains(l, " scene in ")) && detected < 0:
 				detected = i
 			}
 		}

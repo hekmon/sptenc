@@ -162,7 +162,8 @@ func feedFramesAbs(x int) int {
 // TestFeedFramesPropertiesChange feeds for real H.264 clips whose second part (frames 14 to 37)
 // declares other properties than the first: a colour description appearing is accepted, the bytes
 // those of each part fed on its own; a range, a matrix, a picture size and a pixel format changing
-// fail with pictureChange's errors, as scene detection does with scdet. Skipped without libx264.
+// fail with pictureChange's errors, which stop the scene detection before anything is encoded.
+// Skipped without libx264.
 func TestFeedFramesPropertiesChange(t *testing.T) {
 	run := feedFramesTestTools(t)
 	dir := t.TempDir()
