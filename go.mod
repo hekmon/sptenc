@@ -11,13 +11,13 @@ require (
 	github.com/hekmon/cunits/v3 v3.0.0
 	github.com/hekmon/liveprogress/v2 v2.2.1
 	github.com/hekmon/liveterm/v2 v2.6.1
-	github.com/hekmon/processpriority v1.0.0
+	github.com/hekmon/processpriority v1.1.0
 	github.com/muesli/termenv v0.16.0
 	github.com/olekukonko/tablewriter v1.1.3
 	github.com/shirou/gopsutil/v4 v4.26.7
 	github.com/urfave/cli/v3 v3.11.0
 	golang.org/x/sync v0.23.0
-	golang.org/x/sys v0.47.0
+	golang.org/x/sys v0.50.0
 	gonum.org/v1/gonum v0.17.0
 )
 

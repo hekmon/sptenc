@@ -118,8 +118,9 @@ func childNetworkRunner(executable string, runtimeError func(err error), debug f
 //
 // The child is asked for the idle level once started, before any frame is written, as ffmpeg and
 // mkvpropedit are (ffmpeg.ProcessPriority, mkvtoolnix.ProcessPriority), by the same call. On
-// Linux the level belongs to each thread and the call sets the child's first thread: the threads
-// it starts afterwards inherit it, those it had already started keep theirs (man 2 setpriority).
+// Linux the level belongs to each thread (man 2 setpriority) and the call, from the library's
+// v1.1.0, sets the child's first thread then every thread listed for the process, whether or not
+// the child had started them; the library's own limits are in AGENTS.md.
 // A failed call is given to runtimeError, and the detection goes on.
 //
 // # WHY THE CHILD IS KILLED ON A CANCEL

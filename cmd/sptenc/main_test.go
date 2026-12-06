@@ -182,14 +182,51 @@ func runChild() {
 	os.Exit(0)
 }
 
+// sptencHoldThreadsEnv makes the test binary hold the number of threads its value gives: each a
+// goroutine locked to its own operating system thread. It writes threadsReadyLine to its standard
+// output, then waits for its standard input to end, which is when it ends (holdThreads): a child
+// that has started all its threads and starts no more, which tells its test it is ready by a
+// line. A goroutine blocked in a read is no deadlock for the runtime, which ends a process whose
+// goroutines all sleep.
+const sptencHoldThreadsEnv = "SPTENC_TEST_HOLD_THREADS"
+
+// threadsReadyLine is the line the child holding its threads writes once they all run.
+const threadsReadyLine = "threads started"
+
+// holdThreads runs the child described at sptencHoldThreadsEnv, count threads. It does not return.
+func holdThreads(value string) {
+	count, err := strconv.Atoi(value)
+	if err != nil || count < 1 {
+		fmt.Fprintf(os.Stderr, "%s: not a thread count: %q\n", sptencHoldThreadsEnv, value)
+		os.Exit(2)
+	}
+	started := make(chan struct{})
+	for range count {
+		go func() {
+			runtime.LockOSThread()
+			started <- struct{}{}
+			select {}
+		}()
+	}
+	for range count {
+		<-started
+	}
+	fmt.Println(threadsReadyLine)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	os.Exit(0)
+}
+
 // TestMain runs, by the first argument or the environment of the test binary, the child process
-// of a detection (runChild), sptenc itself (sptencMainEnv), the start-up of a command
-// (sptencBeforeEnv), or the tests. The child comes first, whatever the environment: a detection
-// run by a test starts the test binary itself (os.Executable), which must run the child command
-// and never the tests, again and again.
+// of a detection (runChild), the child holding its threads (sptencHoldThreadsEnv), sptenc itself
+// (sptencMainEnv), the start-up of a command (sptencBeforeEnv), or the tests. The child comes
+// first, whatever the environment: a detection run by a test starts the test binary itself
+// (os.Executable), which must run the child command and never the tests, again and again.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == probabilitiesCommandName {
 		runChild()
+	}
+	if value := os.Getenv(sptencHoldThreadsEnv); value != "" {
+		holdThreads(value)
 	}
 	if os.Getenv(sptencMainEnv) != "" {
 		if os.Getenv(sptencBrightnessScorerEnv) != "" {
