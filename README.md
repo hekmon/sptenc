@@ -62,7 +62,7 @@ sptenc is organized into subcommands. Run `sptenc <command> --help` for detailed
 | `check` | `k` | Main | Check that ffmpeg, ffprobe, and mkvpropedit are present and list available encoders |
 | `master` | `m` | Tooling | Create a lossless FFV1 intermediate from a source file for frame-accurate splitting |
 | `split` | `s` | Tooling | Detect scene changes and split a video into separate segment files |
-| `concat` | `c` | Tooling | Concatenate video files from a directory into a single file without re-encoding |
+| `concat` | `c` | Tooling | Concatenate the video of the files of a directory, which must all declare the same video, into a single file without re-encoding |
 | `remux` | `r` | Tooling | Replace the video track of a file with a new one without re-encoding |
 | `vmaf` | `v` | Tooling | Compute VMAF between a reference and a distorted video |
 | `cache` | — | Tooling | List the persistent QP statistics cache entries and delete them by index |
@@ -114,6 +114,8 @@ sptenc is organized into subcommands. Run `sptenc <command> --help` for detailed
 
 ### Concatenate segments without re-encoding
 ```bash
+# The video of the files is written, nothing else, and they must all declare the same video:
+# take the audio from the original media file with remux, after the merge
 ./sptenc concat ./segments/ merged.mkv
 ```
 
