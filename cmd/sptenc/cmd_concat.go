@@ -26,6 +26,19 @@ var concatCommand = &cli.Command{
 	Description: "Reads all video files (.mkv, .mp4) from the input directory, sorts them alphabetically, and\n" +
 		"concatenates them into a single output file using ffmpeg's concat demuxer.\n\n" +
 		"This is useful for merging segments produced by the split command without re-encoding.\n\n" +
+		"THE FILES\n" +
+		"The video of the files is written, nothing else: their audio, subtitle and other streams are not\n" +
+		"copied. Take the audio from the original media file with the " + remuxCommand.Name + " command, after this one.\n" +
+		"Their packets are copied as they are, so every file must declare what the first one declares: its\n" +
+		"video codec, its picture size, its pixel format, its color range, matrix, primaries and transfer,\n" +
+		"and its frame rate. A file declaring anything else is refused, naming both files and what each of\n" +
+		"them declares, and nothing is written: a stream copy converts nothing, so there is no right\n" +
+		"output to make of files that differ, and the command that converts is encode. An interlaced file,\n" +
+		"a file holding no video stream, and a file whose video stream does not sit at the same index among\n" +
+		"its streams as the first file's, are refused as well: the concat demuxer matches the streams of\n" +
+		"its files by index. Only what each file declares is read and no frame is decoded here: a file\n" +
+		"whose pictures do not match its declarations, and a property changing inside a file, are not\n" +
+		"detected.\n\n" +
 		"ORIGINAL FILE\n" +
 		"--" + originalFileFlagName + " is optional, and without it the difference is minimal: give it the file the\n" +
 		"segments were cut from if you want their timestamps exactly on its frames. Matroska stores the\n" +
@@ -124,6 +137,14 @@ var concatCommand = &cli.Command{
 			)
 		}
 		defer func() {
+			// Nothing is written in the working directory before the merge, so a run that stops
+			// on its files leaves it empty: an empty directory holds nothing to inspect, and
+			// saying it is left for inspection sends the user to look at nothing
+			if entries, readErr := os.ReadDir(workingDir); readErr == nil && len(entries) == 0 {
+				if os.Remove(workingDir) == nil {
+					return
+				}
+			}
 			if (err != nil && ctx.Err() != context.Canceled) || cmd.Bool(debugFlagName) {
 				fmt.Fprintf(bypass, "Temporary directory left for inspection: %s\n",
 					shellescape.Quote(workingDir),
@@ -184,6 +205,8 @@ var concatCommand = &cli.Command{
 			totalDuration     time.Duration
 			segmentsDurations = make([]time.Duration, len(segmentsPaths))
 			segmentsStats     = make([]ffmpeg.FFProbeStats, len(segmentsPaths))
+			firstVideoStream  *ffmpeg.FFProbeBinaryStream // the video stream of the first file
+			otherStreams      bool                        // a file holds a stream that will not be copied
 		)
 		fmt.Fprintln(bypass, "Counting the frames of each file...")
 		for i, path := range segmentsPaths {
@@ -201,9 +224,20 @@ var concatCommand = &cli.Command{
 			if videoStream == nil {
 				return fmt.Errorf("no video stream found in %s", shellescape.Quote(filepath.Base(path)))
 			}
+			// One stream of each file is written, its first video one: every other stream it
+			// holds is left behind, a second video stream as much as its audio
+			for _, stream := range stats.Streams {
+				if stream != videoStream {
+					otherStreams = true
+					break
+				}
+			}
 			fileFrameRate := videoStream.RFrameRate
 			if originalFrameRate != "" {
-				same, sameErr := core.SameFrameRate(originalFrameRate, fileFrameRate)
+				// the original's rate goes second: the tolerance of core.SameFrameRate is
+				// relative to its second argument, and the original is the reference here,
+				// every file being compared against it
+				same, sameErr := core.SameFrameRate(fileFrameRate, originalFrameRate)
 				if sameErr != nil {
 					return fmt.Errorf("failed to compare the frame rate of %s with the original file's: %w",
 						shellescape.Quote(filepath.Base(path)), sameErr)
@@ -213,6 +247,19 @@ var concatCommand = &cli.Command{
 						shellescape.Quote(filepath.Base(path)), fileFrameRate, originalFrameRate)
 				}
 				fileFrameRate = originalFrameRate
+			}
+			// Every file declares what the first one declares: their packets are copied as they
+			// are, and the output declares the first file's properties for all of them (see
+			// concatSameDeclarations)
+			if i == 0 {
+				firstVideoStream = videoStream
+			} else if err = concatSameDeclarations(path, segmentsPaths[0], videoStream, firstVideoStream); err != nil {
+				return
+			}
+			// The scan type of every file, the first one included: one wording covers every
+			// position, and nothing else reads it here
+			if interlaced := checkProgressive(videoStream); interlaced != nil {
+				return fmt.Errorf("%s: %w", shellescape.Quote(filepath.Base(path)), interlaced)
 			}
 			if segmentsDurations[i], err = core.FramesDuration(videoStream.NbReadPackets, fileFrameRate); err != nil {
 				return fmt.Errorf("failed to compute the duration of %s: %w", shellescape.Quote(filepath.Base(path)), err)
@@ -237,6 +284,13 @@ var concatCommand = &cli.Command{
 		fmt.Fprintf(bypass, "\t%d video %s with a total duration of %s and a total size of %s\n",
 			len(segmentsPaths), filesNoun, totalDuration.Round(time.Millisecond), cunits.ImportInBytes(float64(totalSize)),
 		)
+		// One video stream is written: a user whose files carry audio, subtitles or a second
+		// video stream is told where it went, rather than finding it missing from the output
+		if otherStreams {
+			fmt.Fprintf(bypass, "\tThe video of the files is written, nothing else: their audio, subtitle and other streams, a second video stream included, are not copied (take the audio from the original media file with the %s command, after this one)\n",
+				remuxCommand.Name,
+			)
+		}
 		// The video timestamps are snapped to the frame grid when the files allow it
 		frameRate, whyNotSnapped := concatSnapFrameRate(segmentsPaths, segmentsStats, originalFrameRate)
 		if whyNotSnapped != "" {
@@ -269,6 +323,150 @@ var concatCommand = &cli.Command{
 
 		return
 	},
+}
+
+// concatSameDeclarations compares what a file declares with what the first file of the directory
+// declares, and returns why the two can not be concatenated, nil when they agree: the index of its
+// video stream among its streams, its video codec, its picture size, its pixel format, its color
+// range, matrix, primaries and transfer, and its frame rate. video and first are the first video
+// stream of each file, path and firstPath their paths. Nothing is decoded: only what the streams
+// declare is read.
+//
+// # WHY EVERY FILE MUST DECLARE WHAT THE FIRST ONE DECLARES
+//
+// The command copies the packets of its files as they are and writes one video track, which
+// carries one value of each property: the first file's, the concat demuxer taking them from its
+// first input. A file declaring anything else is written under the first file's declaration, and
+// until this check every such difference was merged with status 0, no warning and no error line,
+// measured on three synthetic files per case: the odd file's declaration simply lost (the color
+// range, the matrix, the primaries, the transfer, the field order: the same pictures read another
+// way), its pictures garbage (the picture size, the pixel format, the chroma subsampling), or its
+// packets never decoded at all (the codec). The odd file placed first damages two thirds of the
+// output instead of one. A stream copy converts nothing, so there is no right output to make of
+// files that differ: the command that converts is encode. Hence a refusal, before anything is
+// written.
+//
+// The refusal names both files and what each declares: a directory whose first file is the odd one
+// is refused on the second file, which is the first that differs from the reference, and naming
+// that one alone would point at the wrong file.
+//
+// # WHY THE VIDEO STREAM MUST SIT AT THE SAME INDEX
+//
+// The concat demuxer matches the streams of its files by their index, and the output's streams are
+// the first file's: a file whose video is its second stream, among files whose video is their
+// first, has its other stream poured into the output's video track and its video left out. Mapping
+// the first video stream does not save it, that mapping taking the stream of the demuxer's output
+// and not of each file. Measured on two files of 12 video frames and 24 audio packets each, one
+// holding its video first and the other its audio first: the merge exited 0 and wrote one video
+// track of 36 packets, the first file's 12 video packets then the second file's 24 audio packets,
+// 11 of its timestamps carried by two packets each, and decoding it gave the first file's 12
+// frames and no others, on 36 error lines of which 11 read "Invalid data found" and 24 "slice
+// count 0 is invalid". Hence the index of the video stream is compared before anything it
+// declares: a file whose video is not where the first file's is makes every other comparison
+// meaningless.
+//
+// Equivalent labels are equal, as the rest of the code reads them: unknown and reserved mean "not
+// declared" (see declaredColors), a missing range is limited (see rangeOrLimited), smpte170m and
+// bt470bg are the same matrix (see sameMatrix). For the matrix, the primaries and the transfer
+// "not declared" stays a value of its own: what a decoder assumes for an undeclared matrix is not
+// ffmpeg's rule alone.
+//
+// One rule on the whole pixel format, not on the bit depth alone: ffprobe gives no bit depth for
+// HEVC, and a rule on the depth alone would accept yuv422p10le among yuv420p10le, which corrupts
+// the output the same way. RGB against YUV needs no step of its own, as it has in a pre-split
+// directory (see probePreSplitSegments): this command writes no master, so the difference is a
+// pixel format difference and nothing else.
+//
+// # EDGE CASES
+//
+//   - A comparison is off when the first file's own value is missing, the first file being the
+//     only reference: the later files are then not compared with each other either. A later file
+//     whose value is missing while the first declares one is a difference, and the refusal says
+//     that file declares none.
+//   - The frame rate is compared between the files whether or not the original file is given: two
+//     files may both be at the original's rate up to Matroska's rounding without being at each
+//     other's. The original's own comparison stays where it is, before this one, so that a run
+//     given it keeps that message.
+//   - A frame rate that can not be read is refused, as a difference is: nothing can be said of
+//     the file's duration either.
+//   - Two files declaring the same properties can still hold parameter sets (SPS/PPS) that
+//     disagree, and nothing here would show it: no packet is read.
+//   - A file holding more than one video stream is compared on its first, which is the one the
+//     output holds, the mapping taking the demuxer's first video stream: its other video streams
+//     are left behind like its audio, and the line naming the streams that are not copied says so.
+func concatSameDeclarations(path, firstPath string, video, first *ffmpeg.FFProbeBinaryStream) error {
+	var (
+		name        = shellescape.Quote(filepath.Base(path))
+		firstName   = shellescape.Quote(filepath.Base(firstPath))
+		colors      = declaredColors(video)
+		firstColors = declaredColors(first)
+	)
+	sameRate, rateErr := core.SameFrameRate(video.RFrameRate, first.RFrameRate)
+	// how the value of a property reads in a sentence, an absent one included: "hevc video",
+	// "no video codec", "64x64 pictures", "the bt709 matrix", "no matrix"
+	codec := func(value ffmpeg.CodecName) string {
+		if value == "" {
+			return "no video codec"
+		}
+		return string(value) + " video"
+	}
+	pictures := func(value string) string {
+		if value == "" {
+			return "no pixel format"
+		}
+		return value + " pictures"
+	}
+	size := func(stream *ffmpeg.FFProbeBinaryStream) string {
+		if stream.Width <= 0 || stream.Height <= 0 {
+			return "no picture size"
+		}
+		return fmt.Sprintf("%dx%d pictures", stream.Width, stream.Height)
+	}
+	declares := func(property, value string) string {
+		if value == "" {
+			return "no " + property
+		}
+		return describeColor(property, value)
+	}
+	switch {
+	case video.Index != first.Index:
+		return fmt.Errorf("%s holds its video as stream %d where %s holds its video as stream %d: the files of a directory must all hold their video at the same index, the concat demuxer matching the streams of its files by index",
+			name, video.Index, firstName, first.Index)
+	case first.CodecName != "" && video.CodecName != first.CodecName:
+		return fmt.Errorf("%s holds %s where %s holds %s: the files of a directory must all hold the same video codec",
+			name, codec(video.CodecName), firstName, codec(first.CodecName))
+	case first.Width > 0 && first.Height > 0 && (video.Width != first.Width || video.Height != first.Height):
+		return fmt.Errorf("%s holds %s where %s holds %s: the files of a directory must all have the same picture size",
+			name, size(video), firstName, size(first))
+	case first.PixFmt != "" && video.PixFmt != first.PixFmt:
+		return fmt.Errorf("%s holds %s where %s holds %s: the files of a directory must all hold the same pixel format",
+			name, pictures(video.PixFmt), firstName, pictures(first.PixFmt))
+	// the values compared are the ranges the two files are read in, the message the ranges they
+	// declare: a file declaring none is not said to declare tv, and how such a file is read is
+	// told only where one of the two is in that case
+	case rangeOrLimited(colors.Range) != rangeOrLimited(firstColors.Range):
+		read := ""
+		if colors.Range == "" || firstColors.Range == "" {
+			read = ", a file declaring none being read as limited (tv)"
+		}
+		return fmt.Errorf("%s declares %s where %s declares %s: the files of a directory must all declare the same color range%s",
+			name, declares("color range", colors.Range), firstName, declares("color range", firstColors.Range), read)
+	case !sameMatrix(colors.Matrix, firstColors.Matrix):
+		return fmt.Errorf("%s declares %s where %s declares %s: the files of a directory must all declare the same matrix",
+			name, declares("matrix", colors.Matrix), firstName, declares("matrix", firstColors.Matrix))
+	case colors.Primaries != firstColors.Primaries:
+		return fmt.Errorf("%s declares %s where %s declares %s: the files of a directory must all declare the same primaries",
+			name, declares("primaries", colors.Primaries), firstName, declares("primaries", firstColors.Primaries))
+	case colors.Transfer != firstColors.Transfer:
+		return fmt.Errorf("%s declares %s where %s declares %s: the files of a directory must all declare the same transfer",
+			name, declares("transfer", colors.Transfer), firstName, declares("transfer", firstColors.Transfer))
+	case rateErr != nil:
+		return fmt.Errorf("can not compare the frame rate of %s with %s's: %w", name, firstName, rateErr)
+	case !sameRate:
+		return fmt.Errorf("%s is at %s fps where %s is at %s fps: the files of a directory must all be at the same frame rate",
+			name, video.RFrameRate, firstName, first.RFrameRate)
+	}
+	return nil
 }
 
 // concatSnapFrameRate returns the frame rate the video timestamps of files concatenated in

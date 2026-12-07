@@ -430,7 +430,12 @@ func liveConcatDuration(ctx context.Context, workingDir, outputFile string, segm
 		ConcatListPath: concatList,
 		ConcatUnsafe:   true,
 		OutputPath:     outputFile,
-		FrameRate:      frameRate,
+		// The concat command writes the video of its files and nothing else: one thing is
+		// compared between them and one thing is written. Audio cut on video keyframes is
+		// another matter, and the audio of the output is to come from the original media file,
+		// with the remux command (see the concat command's description)
+		VideoOnly: true,
+		FrameRate: frameRate,
 		Debug: func(s string) {
 			if debug {
 				fmt.Fprintf(liveprogress.Bypass(), "DEBUG: %s\n", s)

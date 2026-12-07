@@ -261,7 +261,8 @@ func colorOf(colors ffmpeg.Colors, property string) string {
 }
 
 // describeColor names the value of a property as a sentence does: "the bt709 matrix", "bt709
-// primaries", "the bt709 transfer".
+// primaries", "the bt709 transfer", "the pc color range". The primaries are the one property
+// read without an article; any other, the color range included, reads with one.
 func describeColor(property, value string) string {
 	if property == "primaries" {
 		return value + " primaries"
