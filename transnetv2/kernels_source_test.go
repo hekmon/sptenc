@@ -4,6 +4,7 @@ package transnetv2
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -258,12 +259,14 @@ const textflagInclude = `#include "textflag.h"`
 // It reads the text, not the instructions the assembler makes of it: an instruction the assembler
 // accepts in a form these lists do not describe, and that their wording lets through, is not
 // caught. It reads one function's text: a second TEXT block of the source is not read. It reads
-// that source alone, so it does not catch what #include "textflag.h" resolves to: the assembler
-// searches the including file's directory first, and a textflag.h placed beside this one shadows
-// GOROOT's: its macros take effect and can put in place of a listed instruction one the kernel may
-// not use, which go build was seen to do. And it reads forms, not sequences: a run of listed
-// instructions that loads the address of another symbol, writes it where a bare RET returns to and
-// returns, seen to assemble, takes control out of this text with no single line doing so.
+// that source alone, so what the one include it accepts resolves to is not read here: the assembler
+// searches the including file's directory before GOROOT, and a textflag.h placed beside this one
+// shadows GOROOT's, its macros then able to put in place of a listed instruction one the kernel may
+// not use, which go build was seen to do; that include is exempt here and
+// TestNoTextflagHeaderBesideTheKernel holds that the kernels' directory carries no file of that
+// name. And it reads forms, not sequences: a run of listed instructions that loads the address of
+// another symbol, writes it where a bare RET returns to and returns, seen to assemble, takes
+// control out of this text with no single line doing so.
 func avxKernelProblems(source, function string) []string {
 	var problems []string
 	text := regexp.MustCompile(`^TEXT\s+·(\w+)\(SB\)`)
@@ -434,6 +437,26 @@ store:
 				t.Errorf("avxKernelProblems: expected %q, got %q", c.want, got)
 			}
 		})
+	}
+}
+
+// TestNoTextflagHeaderBesideTheKernel: the directory of the kernel sources holds no textflag.h of
+// its own, so that the one include avxKernelProblems accepts resolves to GOROOT's header. The
+// assembler searches the including file's directory before GOROOT, so a textflag.h committed beside
+// kernel_amd64.s shadows GOROOT's, and its macros can put in place of an instruction this reading
+// accepts one the kernel may not use: with #define VZEROUPPER VPERMPS Y1, Y2, Y3 added to a copy of
+// GOROOT's header in that directory, a build for linux/amd64 succeeded and the disassembly of the
+// kernel held c4e26d16d9, VPERMPS Y1, Y2, Y3, an instruction AVX2 adds, at the line
+// avxKernelProblems reads as VZEROUPPER. The checker reads one source and cannot see that second
+// file, hence this check of the directory, which covers the other kernels of the package too: they
+// include the same header and sit beside this one.
+func TestNoTextflagHeaderBesideTheKernel(t *testing.T) {
+	header := filepath.Join(filepath.Dir(avxKernelFile), "textflag.h")
+	switch info, err := os.Lstat(header); {
+	case err == nil:
+		t.Errorf("%s exists (%s): the assembler searches the including file's directory before GOROOT, so this file shadows GOROOT's textflag.h and its macros can put an instruction the kernels may not use in place of one the reading of their sources accepts; the #include \"textflag.h\" of a kernel must resolve to GOROOT's header", header, info.Mode())
+	case !errors.Is(err, os.ErrNotExist):
+		t.Fatal(err)
 	}
 }
 
