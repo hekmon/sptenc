@@ -12,16 +12,17 @@ The measurements behind the quality, banding, search time, file size and disk sp
 8. [Synthetic clips](#synthetic-clips)
 9. [Segments of one frame](#segments-of-one-frame)
 10. [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes)
-11. [Minimum picture sizes](#minimum-picture-sizes)
-12. [Scene detectors per shot](#scene-detectors-per-shot)
-13. [TransNetV2's speed](#transnetv2s-speed)
-14. [TransNetV2's threads](#transnetv2s-threads)
-15. [TransNetV2's input frames](#transnetv2s-input-frames)
-16. [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs)
+11. [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property)
+12. [Minimum picture sizes](#minimum-picture-sizes)
+13. [Scene detectors per shot](#scene-detectors-per-shot)
+14. [TransNetV2's speed](#transnetv2s-speed)
+15. [TransNetV2's threads](#transnetv2s-threads)
+16. [TransNetV2's input frames](#transnetv2s-input-frames)
+17. [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs)
 
 ## Setup
 
-- **Machines:** AMD Ryzen 9 9950X3D (16 cores, 32 threads), NVIDIA RTX 5090, Linux under WSL2 on Windows, ffmpeg n9.0.2 with libvmaf f85a8536 (a September 2026 build), for every run but those whose section names another machine: `hevc_vaapi`'s, on an Intel Core i7-14700T and its integrated GPU (Linux, iHD driver 26.3.2, ffmpeg n9.0.2; see [Encoders](#encoders) and [Two encodes at once](#two-encodes-at-once)), and those on an Apple M4 Max, VideoToolbox's (see [VideoToolbox](#videotoolbox)) and the runs of [Segments of one frame](#segments-of-one-frame), [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes), [The same sizes on an Apple M4 Max](#the-same-sizes-on-an-apple-m4-max), [Scene detectors per shot](#scene-detectors-per-shot), [NEON, Apple M4 Max](#neon-apple-m4-max) and [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs).
+- **Machines:** AMD Ryzen 9 9950X3D (16 cores, 32 threads), NVIDIA RTX 5090, Linux under WSL2 on Windows, ffmpeg n9.0.2 with libvmaf f85a8536 (a September 2026 build), for every run but those whose section names another machine: `hevc_vaapi`'s, on an Intel Core i7-14700T and its integrated GPU (Linux, iHD driver 26.3.2, ffmpeg n9.0.2; see [Encoders](#encoders) and [Two encodes at once](#two-encodes-at-once)), and those on an Apple M4 Max, VideoToolbox's (see [VideoToolbox](#videotoolbox)) and the runs of [Segments of one frame](#segments-of-one-frame), [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes), [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property), [The same sizes on an Apple M4 Max](#the-same-sizes-on-an-apple-m4-max), [Scene detectors per shot](#scene-detectors-per-shot), [NEON, Apple M4 Max](#neon-apple-m4-max) and [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs).
 - **Contents:** two 8-bit 1080p Blu-ray remuxes at 23.976 fps. A 26 min anime episode with dark gradients (37,393 frames, cut in 163 segments at threshold 8.0055) and a 101 min live-action film (145,397 frames, 225 segments at threshold 10), both by `scdet` with the 5 s minimum segment length, sptenc's defaults at the time (both since removed: see [Scene detectors per shot](#scene-detectors-per-shot)). Every run of a content on the first machine encoded the very same segments; the runs on the other machines cut the episode from its source, with builds cutting a few segments differently, and are compared on the segments cut the same way. Source files of 4.04 and 23.77 GiB, lossless FFV1 masters of 14.29 and 59.30 GiB (33.0 and 35.2 GiB per hour). A third content, another live-action film, serves the comparison of the scene detectors only (see [Scene detectors per shot](#scene-detectors-per-shot)).
 - **Runs:** `hevc_nvenc` with `-C 6` (in [Encoders](#encoders), `libx265` with `-C 3`, `hevc_vaapi` and `hevc_videotoolbox` with `-C 2`), a cold cache for each run (an empty cache directory), a harmonic mean gate. sptenc v0.1.0 for the v0 runs, development builds of v0.2.0 for the others. NVENC ran with its adaptive quantization on, which sptenc has since turned off, except in the runs labeled AQ off (see [NVENC adaptive quantization](#nvenc-adaptive-quantization)).
 - **Scores of the outputs:** each output scored against its source (or its lossless master, the same pictures), the whole file at once, then split back into its segments.
@@ -394,7 +395,92 @@ In the two runs that failed, each encode kept the size of its segment, and the m
 
 The final VMAF refused the two references that changed size as decoded, and scored the third, which did not. Why the merge of the sources kept the first segment's size in the third run was not established. What these runs do not settle:
 - Synthetic segments, one encoder (`libx265`), one machine, one run per directory and build.
-- Directories whose segments differ in another property (colour range, matrix, primaries or transfer, bit depth, scan type) were not run.
+- Directories whose segments differ in another property are in [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property): the pixel format (both bit depths and 4:4:4), the colour range, the matrix, the scan type and the frame rate were run there, the primaries and the transfer were not. Nothing was run on a directory whose first segment is the odd one, on an encoder other than `libx265`, on RGB segments mixed with another property, on a directory of more than three segments, on a really field-coded interlaced stream or on a frame rate that can not be read.
+
+## Pre-split segments differing in another property
+
+What `encode` did with a pre-split directory whose segments do not all declare the same pixel format, colour range, matrix or scan type, or that holds one at another frame rate, before it compared them (see [Pre-segmented Input](MANUAL.md#pre-segmented-input-optional)); the picture size is in [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes). Run on 2026-12-06.
+
+- **Machine:** the Apple M4 Max of [VideoToolbox](#videotoolbox), libvmaf giving its version as 3.2.0 on every VMAF line these runs printed; besides sptenc's own version tag below, their output holds no other version, and the machine was read a day later, on 2026-12-07, as macOS 27.2.1, Homebrew ffmpeg 9.1 and mkvpropedit v104.0. sptenc built from commit `342e53d` with uncommitted changes, which compared none of these properties: its outputs tag `sptenc_version=v0.1.1-0.20261206185732-342e53db33d5+dirty`.
+- **Runs:** `sptenc --debug encode -e libx265 -f <original> -s <cache directory> -c <case> -t <temporary directory> <directory> <output>`, at the default profile (fidelity harmonic mean 93, the CAMBI gate at a mean of 1), `vmaf_v1.0.16_3d0h`; one run per case, each from an empty cache of its own (a cache profile of its own) and its own temporary directory. Every run was given an original file; that a directory without one is refused before anything is read, with `when input path is a directory, you must specify the --original-file flag`, is read in `cmd/sptenc/cmd_encode.go`, not run here.
+- **Segments:** three FFV1 Matroska segments, 320×192, video only, cut from one `testsrc2` run: 24 frames each (about 1 s at 24000/1001 fps), frames 0 to 23, 24 to 47 and 48 to 71, in every case but the frame rate one, whose odd segment is 25 frames cut from a `testsrc2` run at 25 fps (its frames 24 to 48), so that it lasts about a second as well. Left alone, a segment declares `yuv420p10le`, limited range (`tv`) and the `bt709` matrix, and is progressive; the odd segment is the second of the three in every case, and each case's name below gives what it declares against what the other two do. The original file every run was given is the same 72 frames, FFV1 320×192 `yuv420p10le` `tv` `bt709` at 24000/1001, video only, whatever the case: never the odd segment's properties.
+- **Two traps the figures below are measured around.** ffmpeg pairs the two inputs of its `psnr` filter by timestamp, so comparing files whose frames do not carry the same timestamps pairs the wrong frames: measured on the files of another probe, the last 60 frames of a 1280×720 output of the `concat` command against the 60-frame file they were copied from, brought to the pixel format the output declares, the output's side trimmed and its timestamps reset (`setpts=PTS-STARTPTS`): 25.42 dB on average over those 60 frames, 21.51 dB on the worst of them, where the same 60 frames paired by frame index are 46.43 dB apart, 45.69 dB on the worst. Every PSNR here pairs by frame index instead (`setpts=N` on both branches). And ffmpeg converts an input declaring another matrix or range into the other's: measuring an output declaring `bt709` against a source segment declaring `smpte170m` measures that conversion, 23.99 dB, where the same pictures relabelled alike are 36.54 dB apart. Every PSNR about the pictures therefore has both sides relabelled (`setparams=colorspace=bt709:range=tv`); the ones about a label convert on purpose and say so.
+
+What each run did:
+
+| Directory | Exit status | Encodes | Output | Printed beyond the control's lines |
+|---|---|---|---|---|
+| 3 × `yuv420p10le` (control) | 0 | 12 | written | — |
+| one `yuv420p` among `yuv420p10le` | 0 | 12 | written | 8 `ERROR:` lines of the ffv1 decoder; the final VMAF collapsed |
+| one `yuv420p10le` among `yuv420p` | 0 | 13 | written | nothing; the final VMAF collapsed |
+| one `yuv444p10le` among `yuv420p10le` | 0 | 12, after 3 masters | written | `Writing the 4:2:0 masters of the 3 segments...` |
+| one `pc` among `tv` | 0 | 11 | written | — |
+| one `smpte170m` among `bt709` | 0 | 12 | written | — |
+| one `tb` field order among progressive | 0 | 12 | written | — |
+| one 25 fps among 24000/1001 | 1 | 3 | none | the error below |
+
+No run printed a `WARNING:` line, and the check of the output's colour metadata said nothing in any of them.
+
+Of these properties the frame rate is the only one that was compared, by the search and not by the probe of the segments, so that run was refused at its second segment, after the first had been searched whole (3 encodes): `FATAL ERROR: failed to encode segments: failed to find the right encoding QP for segment 2 (seg_01.mkv): the segment declares a frame rate of 25/1 while its source is at 24000/1001: its frames can not be put back on the source's frame grid`, no output. The last line of the standard output about a segment is `Segment 1: QP 38 selected for this segment of 24 frames (3 attempts)`; after it come three `DEBUG:` lines of the second segment (its search announced, its ffprobe, its frame count) and the line naming the temporary directory left for inspection.
+
+**Every output written is 320×192 `hevc` Main 10 `yuv420p10le` `tv` `bt709` progressive**, 72 packets and 72 frames, all of one size and one pixel format, 21 gaps of 41 ms and 50 of 42 ms from 0 to 2.961 s, and `ffmpeg -v error -i <output> -f null -` exits 0 with no line. The reason is the encoder command, the same in every case: `-c:v libx265 -profile:v main10 -pix_fmt yuv420p10le -preset slow -qp <QP> -x265-params log-level=error`, each segment encoded on its own, from its own file, into one and the same format. PSNR of each third of the output against its source segment, both sides relabelled so that nothing is converted:
+
+| Directory | frames 0 to 23 | frames 24 to 47 (the odd segment) | frames 48 to 71 |
+|---|---|---|---|
+| control | 34.86 | 34.96 | 34.75 |
+| one `yuv420p` among `yuv420p10le` | 34.86 | 34.87 | 34.75 |
+| one `yuv420p10le` among `yuv420p` | 35.01 | 34.96 | 34.05 |
+| one `yuv444p10le` among `yuv420p10le` | 34.86 | 34.70 | 34.75 |
+| one `pc` among `tv` | 34.86 | 34.26 (QP 39, not 38) | 34.75 |
+| one `smpte170m` among `bt709` | 34.86 | 36.54 (QP 36, not 38) | 34.75 |
+| one `tb` field order among progressive | 34.86 | 34.96 | 34.75 |
+
+What the odd segment's encodes do carry over is its colour description, which the merge and the output then drop: they declare `pc`, `smpte170m` and `field_order=tb` where the merge of the encodes and the output declare `tv`, `bt709` and `progressive`. What a lost label costs depends on how the two sides are paired, so both pairings of the odd third are given, on the same frames of the same files:
+
+| Pairing of the odd third of the output against its source segment, in dB | one `pc` among `tv` | one `smpte170m` among `bt709` |
+|---|---|---|
+| each side read as its own file declares it, libavfilter bringing one into the other's label: the encode's own loss and the label together | **26.30** | **23.99** |
+| both sides relabelled alike (`setparams=colorspace=bt709:range=tv`), nothing converted: the encode's loss alone, the table above | 34.26 | 36.54 |
+
+The two thirds whose label was kept are 34.86 and 34.75 dB in both pairings of both runs: what separates the two lines is the label the output no longer carries for its odd third. Which pairing a figure comes from therefore has to be said: read as declared, a sound encode measures as a poor one. The interlaced run came out figure for figure the control's, the same QPs, the same PSNR per third and the same final VMAF: what is lost there is the instruction to deinterlace those 24 frames, not a picture. None of those three runs wrote masters: of the eight, only the full chroma case printed a masters line.
+
+**The two pixel format cases completed with status 0 and an output whose pictures are sound, and a final VMAF that is meaningless and is written into that output's tags.** The reference of the final VMAF is the stream-copy merge of the user's own segments, which declares the first segment's pixel format for all 72 frames:
+
+| Directory | the reference declares | its thirds against the source segments |
+|---|---|---|
+| control | `ffv1` `yuv420p10le` | the three identical to them (PSNR `inf`) |
+| one `yuv420p` among `yuv420p10le` | `ffv1` `yuv420p10le` | the first and the last identical, **the odd one not the segment's pictures** |
+| one `yuv420p10le` among `yuv420p` | `ffv1` `yuv420p` | the same |
+
+What each reference declares is what the probe run beside them printed; the comparison of its thirds was made on 2026-12-07 from the merges the runs left, each third against the source segment it was cut from, paired by frame index and nothing relabelled (the two declare the same colours here, only the pixel format differs): `ffmpeg -i <source_segments_merged.mkv> -i <in/seg_0N.mkv> -lavfi "[0:v]trim=start_frame=24:end_frame=48,setpts=N[d];[1:v]setpts=N[r];[d][r]psnr" -f null -` for the odd third, and the same with the other two spans. Every third whose pixel format is the reference's came back identical to its segment (`inf`), the odd third of the two mixed directories never did.
+
+No dB figure is given for that odd third, because a damaged stream decoded twice does not give the same pictures. On the 8-bit-among-10-bit reference, the one the ffv1 decoder prints `bytestream end mismatching by -7` on (the run printed that line too), the command above gave 14.57, 14.58 and 14.58 dB on average over its 24 frames in three runs and, in a fourth at `-threads 1`, 9.68 dB with other per-frame extremes: the decoder does not put the same garbage in those frames twice, so a figure measured there says nothing about another decode of the same file. The reverse case, whose decode printed no line at all, was measured once and gets no figure either.
+
+Frame 34 of each reference looked at: in the first it is the picture of frame 23, the last frame of the previous segment, instead of frame 34; in the second it is visibly corrupt, green streaks across the right half, the bars at the wrong widths, a band of garbage at the top. The same frame of each output is clean. What the two runs then reported, against the control:
+
+| Fidelity | control | one `yuv420p` among `yuv420p10le` | one `yuv420p10le` among `yuv420p` |
+|---|---|---|---|
+| minimum, p1, p5, p10, p25 | 90.68, 90.68, 91.25, 91.52, 92.96 | **0, 0, 0, 0, 0** | **0, 0, 0, 0, 0** |
+| median | 93.615451 | 92.643687 | 92.665892 |
+| harmonic mean | **93.456614** | **2.516169** | **1.937766** |
+| mean | 93.46993 | 62.816137 | 62.280986 |
+| maximum | 95.612213 | 95.745224 | 95.44569 |
+| the original score's harmonic mean | 93.134456 | 2.46893 | 1.937589 |
+
+Those figures went into the output: `SPTENC_VMAF_RESULT_MIN` to `SPTENC_VMAF_RESULT_P25` at 0, `SPTENC_VMAF_RESULT_MEDIAN=92.643687`, `SPTENC_VMAF_RESULT_HMEAN=2.516169`, `SPTENC_VMAF_RESULT_MEAN=62.816137`, `SPTENC_VMAF_RESULT_MAX=95.745224` and `SPTENC_VMAF_ORIGINAL_RESULT_HMEAN=2.46893` for the 8-bit-among-10-bit run. All the run said about it was eight `ERROR:` lines: four while the frame counts were verified, each `[ffv1 @ ...] [error] bytestream end mismatching by -7`, and four while the final VMAF ran, two of that message without its `[error]` tag, each followed by `Last message repeated 1 times`. The reverse case printed no decoder line at all.
+
+The search itself is not affected in any of these runs: every segment is encoded and scored against its own file, so the gate held on each of them and the QPs are the control's or within 2 of them.
+
+The one case the run came out sound in every figure is **`yuv444p10le` among `yuv420p10le`**: a full chroma segment makes sptenc write a 4:2:0 master for all three segments (`-c:v ffv1 -g 1 -pix_fmt yuv420p10le` each, `Masters written in 0s (752.08 KiB)`), so the search, both merges, the final VMAF and the output are all in one format, the reference decoding as 72 frames of `yuv420p10le` without an error, at a fidelity harmonic mean of 93.435746 against the control's 93.456614. The three colour and scan cases scored 93.923940, 93.734402 and 93.456614, their references decoding as 72 uniform frames without an error: neither the per-segment gate nor the final VMAF reads a label.
+
+What these runs do not settle:
+- Synthetic segments, one encoder (`libx265`), one machine, one ffmpeg, one run per case, the decoders ffmpeg's software ones. Whether another encoder normalises the format of its encodes as libx265's `-profile:v main10 -pix_fmt yuv420p10le` does here was not checked.
+- The odd segment is the second of three: a directory whose **first** segment is the odd one was not run (that an interlaced first segment is refused by `checkProgressive`, which reads that segment alone, is read in the code, not run), and neither was a directory of more than three segments.
+- The primaries and the transfer were not run, nor a segment holding no video stream, nor RGB segments mixed with another property, nor a frame rate that can not be read.
+- The scan type case is a stream declaring the `tb` field order; a really field-coded stream (field pictures) was not run.
+- Every run was given the same original file: one matching the odd segment's properties was not run.
+- Why the reference of the 8-bit-among-10-bit run shows the previous segment's picture at frame 34 where the reverse case's is corrupt, and why that reverse case printed no decoder line at all, was not established.
+- Whether a mislabelled range or matrix looks wrong in a real player: only the PSNR between the two readings and pictures of a saturated test pattern on one display were looked at.
 
 ## Minimum picture sizes
 

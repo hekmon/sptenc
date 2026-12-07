@@ -602,7 +602,8 @@ func testSegmentDeclaring(t *testing.T, ctx context.Context, dir, name, source s
 // none is the mpeg4 one in MP4, and ffprobe prints the reserved value for mpeg2video alone of the
 // codecs tried: only what the stream declares is compared, not what holds it. A refusal names the
 // range each segment declares, not the range it is read in: a segment declaring none is said to
-// declare none.
+// declare none, and that such a segment is read as limited is told only where one of the two
+// segments declares no range.
 func TestProbePreSplitSegmentsColors(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -641,17 +642,23 @@ func TestProbePreSplitSegmentsColors(t *testing.T) {
 	for _, tc := range []struct {
 		segments []string
 		refusal  string
+		absent   string // what the refusal must not say, holding for another case than this one
 	}{
-		{[]string{plain, fullRange}, "segment seg_03.mkv declares the pc color range where seg_01.mkv declares the tv color range: the segments of a directory must all declare the same color range"},
-		{[]string{noRange, fullRangeMPEG4}, "segment seg_11.mkv declares the pc color range where seg_09.mp4 declares no color range: the segments of a directory must all declare the same color range"},
-		{[]string{fullRangeMPEG4, noRange}, "segment seg_09.mp4 declares no color range where seg_11.mkv declares the pc color range: the segments of a directory must all declare the same color range"},
-		{[]string{plain, bt709}, "segment seg_04.mkv declares the bt709 matrix where seg_01.mkv declares no matrix: the segments of a directory must all declare the same matrix"},
-		{[]string{bt709, smpte170m}, "segment seg_05.mkv declares the smpte170m matrix where seg_04.mkv declares the bt709 matrix: the segments of a directory must all declare the same matrix"},
-		{[]string{plain, primaries}, "segment seg_07.mkv declares smpte170m primaries where seg_01.mkv declares no primaries: the segments of a directory must all declare the same primaries"},
-		{[]string{plain, transfer}, "segment seg_08.mkv declares the smpte170m transfer where seg_01.mkv declares no transfer: the segments of a directory must all declare the same transfer"},
+		{segments: []string{plain, fullRange}, absent: "declaring none", refusal: "segment seg_03.mkv declares the pc color range where seg_01.mkv declares the tv color range: the segments of a directory must all declare the same color range"},
+		{segments: []string{noRange, fullRangeMPEG4}, refusal: "segment seg_11.mkv declares the pc color range where seg_09.mp4 declares no color range: the segments of a directory must all declare the same color range, a segment declaring none being read as limited (tv)"},
+		{segments: []string{fullRangeMPEG4, noRange}, refusal: "segment seg_09.mp4 declares no color range where seg_11.mkv declares the pc color range: the segments of a directory must all declare the same color range, a segment declaring none being read as limited (tv)"},
+		{segments: []string{plain, bt709}, refusal: "segment seg_04.mkv declares the bt709 matrix where seg_01.mkv declares no matrix: the segments of a directory must all declare the same matrix"},
+		{segments: []string{bt709, smpte170m}, refusal: "segment seg_05.mkv declares the smpte170m matrix where seg_04.mkv declares the bt709 matrix: the segments of a directory must all declare the same matrix"},
+		{segments: []string{plain, primaries}, refusal: "segment seg_07.mkv declares smpte170m primaries where seg_01.mkv declares no primaries: the segments of a directory must all declare the same primaries"},
+		{segments: []string{plain, transfer}, refusal: "segment seg_08.mkv declares the smpte170m transfer where seg_01.mkv declares no transfer: the segments of a directory must all declare the same transfer"},
 	} {
-		if _, _, err := probePreSplitSegments(ctx, tc.segments, false); err == nil || !strings.Contains(err.Error(), tc.refusal) {
+		_, _, err := probePreSplitSegments(ctx, tc.segments, false)
+		if err == nil || !strings.Contains(err.Error(), tc.refusal) {
 			t.Errorf("want %q, got %v", tc.refusal, err)
+			continue
+		}
+		if tc.absent != "" && strings.Contains(err.Error(), tc.absent) {
+			t.Errorf("%q: must not say %q", err, tc.absent)
 		}
 	}
 }

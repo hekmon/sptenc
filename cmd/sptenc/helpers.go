@@ -520,22 +520,23 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 //
 // # WHY ANOTHER COLOR DESCRIPTION, AN INTERLACED SEGMENT OR NO VIDEO STREAM IS REFUSED
 //
-// The color range, the matrix, the primaries and the transfer were read from the first segment alone,
-// and the output carries one value of each for its single video track: the odd segment's label was
-// lost. Measured the same way, one full range (pc) segment among limited range (tv) ones and one
-// smpte170m among bt709 ones: status 0, no warning, fidelity 93.923940 and 93.734402 (neither the
-// per-segment gate nor the final VMAF reads a label), and the odd third of the output, read as each
-// file declares it, at 26.30 dB (range) and 23.99 dB (matrix) against its source where relabelled it
-// is 35.01 and 36.54 dB, the order of the other thirds. Equivalent labels are equal, as the rest of
-// the code reads them: unknown and reserved mean "not declared" (see declaredColors), a missing range
-// is limited (see rangeOrLimited), smpte170m and bt470bg are the same matrix (see sameMatrix). For
-// the matrix, the primaries and the transfer "not declared" stays a value of its own: what a decoder
-// assumes for an undeclared matrix is not ffmpeg's rule alone. An interlaced segment lost its flag
-// the same way, and checkProgressive reads the first segment alone, so an interlaced segment anywhere
-// else went through where a first one is refused. A segment holding no video stream reached the
-// encoder, which failed on it, and in an RGB directory it was refused as holding YUV pictures, naming
-// the wrong reason. Nothing is decoded here: a segment whose pictures do not match what it declares
-// is not detected.
+// The color range, the matrix, the primaries and the transfer were read from the first segment
+// alone, and the output carries one value of each for its single video track: the odd segment's
+// label was lost. Measured that way for two of them, the primaries and the transfer not run: one
+// full range (pc) segment among limited range (tv) ones and one smpte170m among bt709 ones gave
+// status 0, no warning, fidelity 93.923940 and 93.734402 (neither the per-segment gate nor the
+// final VMAF reads a label), and the odd third of the output, read as each file declares it, which
+// lets ffmpeg bring one into the other's label, at 26.30 dB (range) and 23.99 dB (matrix) against
+// its source where relabelled alike it is 34.26 and 36.54 dB, the order of the other thirds.
+// Equivalent labels are equal, as the rest of the code reads them: unknown and reserved mean "not
+// declared" (see declaredColors), a missing range is limited (see rangeOrLimited), smpte170m and
+// bt470bg are the same matrix (see sameMatrix). For the matrix, the primaries and the transfer "not
+// declared" stays a value of its own: what a decoder assumes for an undeclared matrix is not
+// ffmpeg's rule alone. An interlaced segment lost its flag the same way, and checkProgressive reads
+// the first segment alone, so an interlaced segment anywhere else went through where a first one is
+// refused. A segment holding no video stream reached the encoder, which failed on it, and in an RGB
+// directory it was refused as holding YUV pictures, naming the wrong reason. Nothing is decoded
+// here: a segment whose pictures do not match what it declares is not detected.
 func probePreSplitSegments(ctx context.Context, segmentPaths []string, debug bool) (durations []time.Duration, fullChroma bool, err error) {
 	var (
 		stats       ffmpeg.FFProbeStats
@@ -598,10 +599,15 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, debug boo
 				err = fmt.Errorf("segment %s holds %s pictures where %s holds %s ones: the segments of a directory must all hold the same pixel format",
 					name, video.PixFmt, firstName, first.PixFmt)
 			// the values compared are the ranges the two segments are read in, the message the
-			// ranges they declare: a segment declaring none is not said to declare tv
+			// ranges they declare: a segment declaring none is not said to declare tv, and how
+			// such a segment is read is told only where one of the two is in that case
 			case rangeOrLimited(colors.Range) != rangeOrLimited(firstColors.Range):
-				err = fmt.Errorf("segment %s declares %s where %s declares %s: the segments of a directory must all declare the same color range, a segment declaring none being read as limited (tv)",
-					name, declares("color range", colors.Range), firstName, declares("color range", firstColors.Range))
+				read := ""
+				if colors.Range == "" || firstColors.Range == "" {
+					read = ", a segment declaring none being read as limited (tv)"
+				}
+				err = fmt.Errorf("segment %s declares %s where %s declares %s: the segments of a directory must all declare the same color range%s",
+					name, declares("color range", colors.Range), firstName, declares("color range", firstColors.Range), read)
 			case !sameMatrix(colors.Matrix, firstColors.Matrix):
 				err = fmt.Errorf("segment %s declares %s where %s declares %s: the segments of a directory must all declare the same matrix",
 					name, declares("matrix", colors.Matrix), firstName, declares("matrix", firstColors.Matrix))

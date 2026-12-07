@@ -422,10 +422,10 @@ var encodeCommand = &cli.Command{
 				}
 			}
 			// Calculate total duration of all segments for accurate progress bar, refusing a
-			// directory whose segments do not declare the same video properties: a mix of RGB and
-			// YUV pictures, another codec, picture size, pixel format, color range, matrix,
-			// primaries, transfer or frame rate, a segment holding no video stream and an
-			// interlaced one (see probePreSplitSegments)
+			// directory whose segments do not go together: RGB pictures among YUV ones or the
+			// reverse, a segment holding no video stream, an interlaced one, and a segment
+			// declaring another codec, picture size, pixel format, color range, matrix,
+			// primaries, transfer or frame rate than the first (see probePreSplitSegments)
 			fmt.Fprintln(bypass, "Calculating total duration of segments...")
 			var fullChroma bool
 			if segmentsDurations, fullChroma, err = probePreSplitSegments(ctx, segmentsPaths, cmd.Bool(debugFlagName)); err != nil {
