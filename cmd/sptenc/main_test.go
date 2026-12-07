@@ -269,8 +269,8 @@ func runBeforeOnly(name string) int {
 // TestVersion: --version prints the version of sptenc, then TransNetV2's notice (its licence, its
 // copyright and the SHA-256 of the weights embedded), then which code computes the network (the NEON
 // kernel on arm64 in the build with the kernels; on amd64 the AVX512 kernel when the CPU has AVX2 and
-// AVX512F, the AVX2 kernel when it has AVX2 alone, the Go code otherwise), then where the licence
-// texts are.
+// AVX512F, the AVX kernel when it has AVX without both of those, the Go code otherwise), then where
+// the licence texts are.
 func TestVersion(t *testing.T) {
 	var out bytes.Buffer
 	cmd := rootCommand()
@@ -298,16 +298,16 @@ func TestVersion(t *testing.T) {
 		t.Errorf("third line, on arm64 with the kernels: expected %q, got %q", want, lines[2])
 	}
 	if runtime.GOARCH == "amd64" && kernelsBuild {
-		want := "TransNetV2 runs on its Go code, not accelerated: this CPU has no AVX2"
+		want := "TransNetV2 runs on its Go code, not accelerated: this CPU has no AVX"
 		switch {
 		case cpu.X86.HasAVX2 && cpu.X86.HasAVX512F:
 			want = "TransNetV2 runs on its AVX512 assembly kernel"
-		case cpu.X86.HasAVX2:
-			want = "TransNetV2 runs on its AVX2 assembly kernel"
+		case cpu.X86.HasAVX:
+			want = "TransNetV2 runs on its AVX assembly kernel"
 		}
 		if lines[2] != want {
-			t.Errorf("third line, on amd64 with the kernels, AVX2 %t, AVX512F %t: expected %q, got %q",
-				cpu.X86.HasAVX2, cpu.X86.HasAVX512F, want, lines[2])
+			t.Errorf("third line, on amd64 with the kernels, AVX %t, AVX2 %t, AVX512F %t: expected %q, got %q",
+				cpu.X86.HasAVX, cpu.X86.HasAVX2, cpu.X86.HasAVX512F, want, lines[2])
 		}
 	}
 	if !strings.Contains(lines[3], "--license") {
@@ -319,9 +319,9 @@ func TestVersion(t *testing.T) {
 func TestKernelSentence(t *testing.T) {
 	for _, c := range []struct{ name, reason, want string }{
 		{"NEON", "", "TransNetV2 runs on its NEON assembly kernel"},
-		{"AVX2", "", "TransNetV2 runs on its AVX2 assembly kernel"},
+		{"AVX", "", "TransNetV2 runs on its AVX assembly kernel"},
 		{"AVX512", "", "TransNetV2 runs on its AVX512 assembly kernel"},
-		{"", "this CPU has no AVX2", "TransNetV2 runs on its Go code, not accelerated: this CPU has no AVX2"},
+		{"", "this CPU has no AVX", "TransNetV2 runs on its Go code, not accelerated: this CPU has no AVX"},
 		{"", "no assembly kernel for riscv64 in this build",
 			"TransNetV2 runs on its Go code, not accelerated: no assembly kernel for riscv64 in this build"},
 	} {

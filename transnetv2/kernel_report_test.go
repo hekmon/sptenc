@@ -14,9 +14,9 @@ import (
 // kernel's instructions when kernelAsm is nil and the build holds a kernel for the architecture
 // (kernelName set); no name and the reason shared by every build without a kernel otherwise. On
 // arm64, the build with the kernels holds the NEON kernel; on amd64 it holds the AVX-512 and the
-// AVX2 kernels: the AVX-512 one runs when cpu.X86 says this CPU has AVX2 and AVX512F, the AVX2 one
-// when it has AVX2 alone, and the AVX2 kernel is reported missing otherwise; the build tagged
-// transnetv2_nokernels runs the Go code (TestFallback runs this test there).
+// AVX kernels: the AVX-512 one runs when cpu.X86 says this CPU has AVX2 and AVX512F, the AVX one
+// when it has AVX without both of those, and the AVX kernel is reported missing otherwise; the build
+// tagged transnetv2_nokernels runs the Go code (TestFallback runs this test there).
 //
 // Where kernelFunctions holds the function of the name Kernel gives, kernelAsm must be that
 // function: a name alone could be set beside another kernel.
@@ -44,16 +44,16 @@ func TestKernelReported(t *testing.T) {
 		switch {
 		case buildTags == "" && cpu.X86.HasAVX2 && cpu.X86.HasAVX512F:
 			want, kernelExpected = [2]string{"AVX512", ""}, true
-		case buildTags == "" && cpu.X86.HasAVX2:
-			want, kernelExpected = [2]string{"AVX2", ""}, true
+		case buildTags == "" && cpu.X86.HasAVX:
+			want, kernelExpected = [2]string{"AVX", ""}, true
 		case buildTags == "":
-			want = [2]string{"", "this CPU has no AVX2"}
+			want = [2]string{"", "this CPU has no AVX"}
 		}
 	default:
 		t.Logf("Kernel() = (%q, %q), the expected values of arm64 and amd64 alone are written", name, reason)
 		return
 	}
-	t.Logf("Kernel() = (%q, %q), cpu.X86.HasAVX2 %t, cpu.X86.HasAVX512F %t", name, reason, cpu.X86.HasAVX2, cpu.X86.HasAVX512F)
+	t.Logf("Kernel() = (%q, %q), cpu.X86.HasAVX %t, cpu.X86.HasAVX2 %t, cpu.X86.HasAVX512F %t", name, reason, cpu.X86.HasAVX, cpu.X86.HasAVX2, cpu.X86.HasAVX512F)
 	if got := [2]string{name, reason}; got != want {
 		t.Errorf("on %s, in the build tagged %q: expected Kernel() = (%q, %q), got (%q, %q)", runtime.GOARCH, buildTags, want[0], want[1], name, reason)
 	}
@@ -81,9 +81,9 @@ func TestKernelReportCases(t *testing.T) {
 		wantName, wantReason string
 	}{
 		{true, "NEON", "arm64", "NEON", ""},
-		{true, "AVX2", "amd64", "AVX2", ""},
+		{true, "AVX", "amd64", "AVX", ""},
 		{true, "AVX512", "amd64", "AVX512", ""},
-		{false, "AVX2", "amd64", "", "this CPU has no AVX2"},
+		{false, "AVX", "amd64", "", "this CPU has no AVX"},
 		{false, "", "amd64", "", "no assembly kernel for amd64 in this build"},
 		{false, "", "riscv64", "", "no assembly kernel for riscv64 in this build"},
 	} {

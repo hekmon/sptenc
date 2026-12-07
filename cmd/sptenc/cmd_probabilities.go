@@ -61,13 +61,13 @@ var probabilitiesCommand = &cli.Command{
 // ffmpeg decodes the frames while the network computes, and both need the CPU. Measured on an AMD
 // Ryzen 9 9950X3D (16 cores, 32 logical CPUs) under WSL2, one source decoded by NVDEC (BENCHMARKS.md,
 // TransNetV2's threads): with the child's GOMAXPROCS from 32 down to 8, the detection of its 37,393
-// frames ran at 435 frames per second on 32 threads, 536 on 20, 528 on 16, 460 on 12 (the AVX2
-// kernel); with Threads, 579 on 16 against 472 on 32 (the AVX-512 kernel, medians of 3), the
-// scenes the same. The network alone ran about 10% faster on 32 threads than on 16: the second
-// logical CPU of each core is worth more to ffmpeg than to the network. The rule is one thread per
-// physical core, a rule for any machine, not 20, the best count measured on that machine alone; it
-// is measured on that machine only. What else runs on the CPU (ffmpeg decoding in software, another
-// program) is not looked at.
+// frames ran at 435 frames per second on 32 threads, 536 on 20, 528 on 16, 460 on 12 (the kernel
+// of kernel_amd64.s, named the AVX2 kernel when it was measured); with Threads, 579 on 16 against
+// 472 on 32 (the AVX-512 kernel, medians of 3), the scenes the same. The network alone ran about
+// 10% faster on 32 threads than on 16: the second logical CPU of each core is worth more to ffmpeg
+// than to the network. The rule is one thread per physical core, a rule for any machine, not 20,
+// the best count measured on that machine alone; it is measured on that machine only. What else
+// runs on the CPU (ffmpeg decoding in software, another program) is not looked at.
 //
 // # WHY GOMAXPROCS WINS
 //

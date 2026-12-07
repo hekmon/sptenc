@@ -2,7 +2,7 @@
 
 #include "textflag.h"
 
-// func kernelAVX2(a, pb []float32, c [][]float32, k, j int)
+// func kernelAVX(a, pb []float32, c [][]float32, k, j int)
 //
 // The 8 lanes of an accumulator are the 4 rows of panel 2p of the group (lanes 0 to 3) and of panel
 // 2p+1 (lanes 4 to 7), for one column j+q: Y(4p+q). Each step kk loads column kk of the 4 panels
@@ -16,7 +16,7 @@
 // AX: the panels of the group, R8 to R11 the start of each of its 4 panels. BX: pb. CX: the rows
 // of c of the group. DX: k*16, the bytes of a panel and of pb. SI: j*4. DI: kk*16. R12: the
 // groups left. R13: the row being stored.
-TEXT ·kernelAVX2(SB), NOSPLIT, $0-88
+TEXT ·kernelAVX(SB), NOSPLIT, $0-88
 	MOVQ a_base+0(FP), AX
 	MOVQ pb_base+24(FP), BX
 	MOVQ c_base+48(FP), CX

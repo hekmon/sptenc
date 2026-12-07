@@ -382,7 +382,7 @@ func TestProbabilitiesSHA256AtEveryThreadCount(t *testing.T) {
 // TestProbabilitiesSHA256OnThreads: the probabilities of the full fixture are the committed bits
 // with DetectConfig.Threads at 1, 3 and 16, at the default GOMAXPROCS: the work of a forward pass is
 // shared among that many goroutines, and none may change a bit. It is in none of the lists of the
-// reruns (fallbackTests, withoutAVX2Tests, withoutAVX512Tests): the worker count takes the same
+// reruns (fallbackTests, withoutAVXTests, withoutAVX512Tests): the worker count takes the same
 // path in every build, and the Go code alone at one or three workers would add minutes to them.
 func TestProbabilitiesSHA256OnThreads(t *testing.T) {
 	frames := loadFixture(t)

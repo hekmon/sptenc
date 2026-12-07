@@ -22,7 +22,7 @@ type testedKernel struct {
 
 // testedKernels holds the kernels of the architecture, added by the init of its test file
 // (kernel_arm64_test.go, kernel_amd64_test.go): none on an architecture without kernels, nor on an
-// amd64 CPU without AVX2.
+// amd64 CPU without AVX.
 var testedKernels []testedKernel
 
 // The sizes every kernel is tested at: k from 0 to 64 terms, 0 to 4 groups of panels, the 4

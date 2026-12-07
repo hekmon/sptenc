@@ -65,9 +65,9 @@ var shortModeSkips = map[string]struct{ file, message string }{
 		"transnetv2/fallback_test.go",
 		"short mode: the tests of the build tagged transnetv2_nokernels are not run; run without -short",
 	},
-	"TestWithoutAVX2": {
+	"TestWithoutAVX": {
 		"transnetv2/kernel_amd64_test.go",
-		"short mode: the tests with AVX2 masked are not run; run without -short",
+		"short mode: the tests with AVX, AVX2 and AVX512F masked are not run; run without -short",
 	},
 	"TestWithoutAVX512": {
 		"transnetv2/kernel_amd64_test.go",
@@ -246,7 +246,7 @@ func isSelector(expr ast.Expr, x, sel string) bool {
 // goTestRunners are the tests of the package that run tests with go test in a process of their own:
 // TestGoTestChildrenTimeout requires to find each of them, so that a reading that no longer
 // recognises their calls fails instead of finding nothing to check.
-var goTestRunners = []string{"TestFallback", "TestWithoutAVX2", "TestWithoutAVX512", "TestProbabilitiesSHA256WithoutFusion"}
+var goTestRunners = []string{"TestFallback", "TestWithoutAVX", "TestWithoutAVX512", "TestProbabilitiesSHA256WithoutFusion"}
 
 // TestGoTestChildrenTimeout reads the test files of the package, whatever their build constraints,
 // and requires every start of the go command with test as its first argument to pass the -timeout
