@@ -37,10 +37,12 @@ var encodeCommand = &cli.Command{
 		"    scene-aligned segments, and encodes each one (one-shot process).\n" +
 		"  * Directory of pre-split video files: every file is treated as an already-segmented scene.\n" +
 		"    Files are processed in alphabetical order — name them accordingly (e.g. seg_01.mkv,\n" +
-		"    seg_02.mkv) to preserve scene order. All files must have the same codec, frame rate and\n" +
-		"    picture size, and be all RGB or all YUV: RGB ones, an upscaler's for instance, are\n" +
-		"    converted to YUV first, and 4:4:4 ones subsampled to 4:2:0, as the master of a file is\n" +
-		"    (see MANUAL.md, RGB sources).\n\n" +
+		"    seg_02.mkv) to preserve scene order. All files must hold a video stream, declare the same\n" +
+		"    codec, picture size, pixel format, color range, matrix, primaries, transfer and frame\n" +
+		"    rate, and none may be interlaced: a directory that disagrees is refused before anything\n" +
+		"    is encoded, naming the file and both values. They must also be all RGB or all YUV: RGB\n" +
+		"    ones, an upscaler's for instance, are converted to YUV first, and 4:4:4 ones subsampled\n" +
+		"    to 4:2:0, as the master of a file is (see MANUAL.md, RGB sources).\n\n" +
 		"SCENE DETECTION\n" +
 		"A single video file is cut at every cut TransNetV2, a neural network built into sptenc, finds\n" +
 		"with a score at or above --" + thresholdFlagName + " (" + pipeline.FormatSceneThreshold(pipeline.SceneThresholdDefault) + " by default, every cut it finds). Every cut is a\n" +
@@ -419,8 +421,11 @@ var encodeCommand = &cli.Command{
 					}
 				}
 			}
-			// Calculate total duration of all segments for accurate progress bar, refusing a mix of
-			// RGB and YUV segments (see probePreSplitSegments)
+			// Calculate total duration of all segments for accurate progress bar, refusing a
+			// directory whose segments do not declare the same video properties: a mix of RGB and
+			// YUV pictures, another codec, picture size, pixel format, color range, matrix,
+			// primaries, transfer or frame rate, a segment holding no video stream and an
+			// interlaced one (see probePreSplitSegments)
 			fmt.Fprintln(bypass, "Calculating total duration of segments...")
 			var fullChroma bool
 			if segmentsDurations, fullChroma, err = probePreSplitSegments(ctx, segmentsPaths, cmd.Bool(debugFlagName)); err != nil {

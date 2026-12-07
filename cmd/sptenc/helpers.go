@@ -469,10 +469,18 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // probePreSplitSegments probes every segment of a pre-split directory and returns their durations,
 // and whether one holds full chroma YUV pictures (see ffmpeg.IsFullChromaYUV), which encode subsamples
 // before the search, as it converts RGB ones (see writeSegmentsMasters). Segments must all hold RGB
-// pictures, or all YUV ones: the kind of the first one is the kind of the directory. They must also
-// all hold the same video codec and the same picture size, as the encode command requires of a
-// pre-split directory: the frame rate is enforced again by the search itself, the codec and the
-// picture size only here.
+// pictures, or all YUV ones: the kind of the first one is the kind of the directory. Every segment
+// must also declare what the first one declares, as the encode command requires of a pre-split
+// directory: its video codec, its picture size, its pixel format, its color range, matrix, primaries
+// and transfer, and its frame rate, which the search compares again with the original file's. None
+// of them may hold no video stream at all, or be interlaced.
+//
+// The comparisons are one chain, so that a directory breaking two rules is refused on the first of
+// them: per segment, no video stream, the kind of pictures (RGB or YUV), the codec, the picture size,
+// the pixel format, the color range, the matrix, the primaries, the transfer and the frame rate, the
+// scan type being read of every segment, the first one included. A comparison needing a value the
+// first segment does not declare is off, as the codec's and the picture size's have always been: a
+// first segment holding no video stream at all is refused by checkSourceVideo, which runs after this.
 //
 // # WHY A MIX IS REFUSED
 //
@@ -493,12 +501,47 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // visibly corrupt in the one frame of it looked at (BENCHMARKS.md, Pre-split segments of different
 // picture sizes). A size is the mistake of an upscaler run with other settings: the segment is
 // refused, not scaled.
+//
+// # WHY ANOTHER PIXEL FORMAT IS REFUSED
+//
+// The reference of the final VMAF is the stream-copy merge of the user's own segments (see
+// ffmpeg.ConcatConfig), which declares the first segment's pixel format for the whole file: a segment
+// of another one holds garbage there, which nothing sees, since ffmpeg.VMAFCompute only refuses a
+// reference whose properties change as it is decoded. Measured on three segments of about 1 s with
+// libx265, the second one yuv420p where the others were yuv420p10le, and the reverse: status 0,
+// pictures sound in the output (every encode is normalised to 10-bit 4:2:0), and a final VMAF of
+// 2.516169 and 1.937766 of fidelity, where three segments of one format scored 93.456614, written
+// into the file as its VMAF tags. The pixel format is compared whole, bit depth and chroma together:
+// ffprobe gives no bit depth for HEVC (bits_per_raw_sample was absent from every HEVC file of 193
+// probed), and 4:2:2 among 4:2:0 corrupts that reference the same way. One case worked, 4:4:4 among
+// 4:2:0 (fidelity 93.435746), because a full chroma segment gives every segment of the directory a
+// master, all 10-bit 4:2:0, so the reference becomes those masters: it is refused all the same, one
+// rule on the pixel format rather than a rule depending on what the directory happens to contain.
+//
+// # WHY ANOTHER COLOR DESCRIPTION, AN INTERLACED SEGMENT OR NO VIDEO STREAM IS REFUSED
+//
+// The color range, the matrix, the primaries and the transfer were read from the first segment alone,
+// and the output carries one value of each for its single video track: the odd segment's label was
+// lost. Measured the same way, one full range (pc) segment among limited range (tv) ones and one
+// smpte170m among bt709 ones: status 0, no warning, fidelity 93.923940 and 93.734402 (neither the
+// per-segment gate nor the final VMAF reads a label), and the odd third of the output, read as each
+// file declares it, at 26.30 dB (range) and 23.99 dB (matrix) against its source where relabelled it
+// is 35.01 and 36.54 dB, the order of the other thirds. Equivalent labels are equal, as the rest of
+// the code reads them: unknown and reserved mean "not declared" (see declaredColors), a missing range
+// is limited (see rangeOrLimited), smpte170m and bt470bg are the same matrix (see sameMatrix). For
+// the matrix, the primaries and the transfer "not declared" stays a value of its own: what a decoder
+// assumes for an undeclared matrix is not ffmpeg's rule alone. An interlaced segment lost its flag
+// the same way, and checkProgressive reads the first segment alone, so an interlaced segment anywhere
+// else went through where a first one is refused. A segment holding no video stream reached the
+// encoder, which failed on it, and in an RGB directory it was refused as holding YUV pictures, naming
+// the wrong reason. Nothing is decoded here: a segment whose pictures do not match what it declares
+// is not detected.
 func probePreSplitSegments(ctx context.Context, segmentPaths []string, debug bool) (durations []time.Duration, fullChroma bool, err error) {
 	var (
-		stats                   ffmpeg.FFProbeStats
-		rgb                     bool // the kind of the first segment
-		firstCodec              ffmpeg.CodecName
-		firstWidth, firstHeight int // the picture size of the first segment
+		stats       ffmpeg.FFProbeStats
+		rgb         bool                        // the kind of the first segment
+		first       *ffmpeg.FFProbeBinaryStream // the video stream of the first segment, nil when it has none
+		firstColors ffmpeg.Colors               // the colors the first segment declares
 	)
 	durations = make([]time.Duration, len(segmentPaths))
 	for i, path := range segmentPaths {
@@ -508,30 +551,84 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, debug boo
 		}
 		video := stats.VideoTrack()
 		segmentRGB := video != nil && ffmpeg.IsRGBPixelFormat(video.PixFmt)
+		name, firstName := shellescape.Quote(filepath.Base(path)), shellescape.Quote(filepath.Base(segmentPaths[0]))
 		if i == 0 {
-			rgb = segmentRGB
+			rgb, first = segmentRGB, video
 			if video != nil {
-				firstCodec = video.CodecName
-				firstWidth, firstHeight = video.Width, video.Height
+				firstColors = declaredColors(video)
 			}
-		} else if segmentRGB != rgb {
-			kind := func(rgb bool) string {
-				if rgb {
-					return "RGB"
+		} else {
+			var (
+				colors   ffmpeg.Colors // the colors the segment declares
+				sameRate bool          // its frame rate is the first segment's
+				rateErr  error         // or one of the two can not be read, which is refused as well
+			)
+			if video != nil && first != nil {
+				colors = declaredColors(video)
+				sameRate, rateErr = core.SameFrameRate(video.RFrameRate, first.RFrameRate)
+			}
+			// how the value of a color property reads in a sentence (see describeColor), a missing
+			// one included: "the bt709 matrix", "bt709 primaries", "no transfer"
+			declares := func(property, value string) string {
+				if value == "" {
+					return "no " + property
 				}
-				return "YUV"
+				return describeColor(property, value)
 			}
-			err = fmt.Errorf("segment %s holds %s pictures where %s holds %s ones: the segments of a directory must all be RGB, or all YUV",
-				shellescape.Quote(filepath.Base(path)), kind(segmentRGB), shellescape.Quote(filepath.Base(segmentPaths[0])), kind(rgb))
-			return
-		} else if video != nil && firstCodec != "" && video.CodecName != firstCodec {
-			err = fmt.Errorf("segment %s holds %s video where %s holds %s: the segments of a directory must all hold the same codec",
-				shellescape.Quote(filepath.Base(path)), video.CodecName, shellescape.Quote(filepath.Base(segmentPaths[0])), firstCodec)
-			return
-		} else if video != nil && firstWidth > 0 && firstHeight > 0 && (video.Width != firstWidth || video.Height != firstHeight) {
-			err = fmt.Errorf("segment %s holds %dx%d pictures where %s holds %dx%d ones: the segments of a directory must all have the same picture size",
-				shellescape.Quote(filepath.Base(path)), video.Width, video.Height, shellescape.Quote(filepath.Base(segmentPaths[0])), firstWidth, firstHeight)
-			return
+			switch {
+			case video == nil:
+				err = fmt.Errorf("segment %s holds no video stream: every segment of a directory must hold one", name)
+			case segmentRGB != rgb:
+				kind := func(rgb bool) string {
+					if rgb {
+						return "RGB"
+					}
+					return "YUV"
+				}
+				err = fmt.Errorf("segment %s holds %s pictures where %s holds %s ones: the segments of a directory must all be RGB, or all YUV",
+					name, kind(segmentRGB), firstName, kind(rgb))
+			case first == nil: // the first segment holds no video stream: checkSourceVideo refuses it, nothing is compared with it
+			case first.CodecName != "" && video.CodecName != first.CodecName:
+				err = fmt.Errorf("segment %s holds %s video where %s holds %s: the segments of a directory must all hold the same codec",
+					name, video.CodecName, firstName, first.CodecName)
+			case first.Width > 0 && first.Height > 0 && (video.Width != first.Width || video.Height != first.Height):
+				err = fmt.Errorf("segment %s holds %dx%d pictures where %s holds %dx%d ones: the segments of a directory must all have the same picture size",
+					name, video.Width, video.Height, firstName, first.Width, first.Height)
+			case first.PixFmt != "" && video.PixFmt != first.PixFmt:
+				err = fmt.Errorf("segment %s holds %s pictures where %s holds %s ones: the segments of a directory must all hold the same pixel format",
+					name, video.PixFmt, firstName, first.PixFmt)
+			// the values compared are the ranges the two segments are read in, the message the
+			// ranges they declare: a segment declaring none is not said to declare tv
+			case rangeOrLimited(colors.Range) != rangeOrLimited(firstColors.Range):
+				err = fmt.Errorf("segment %s declares %s where %s declares %s: the segments of a directory must all declare the same color range, a segment declaring none being read as limited (tv)",
+					name, declares("color range", colors.Range), firstName, declares("color range", firstColors.Range))
+			case !sameMatrix(colors.Matrix, firstColors.Matrix):
+				err = fmt.Errorf("segment %s declares %s where %s declares %s: the segments of a directory must all declare the same matrix",
+					name, declares("matrix", colors.Matrix), firstName, declares("matrix", firstColors.Matrix))
+			case colors.Primaries != firstColors.Primaries:
+				err = fmt.Errorf("segment %s declares %s where %s declares %s: the segments of a directory must all declare the same primaries",
+					name, declares("primaries", colors.Primaries), firstName, declares("primaries", firstColors.Primaries))
+			case colors.Transfer != firstColors.Transfer:
+				err = fmt.Errorf("segment %s declares %s where %s declares %s: the segments of a directory must all declare the same transfer",
+					name, declares("transfer", colors.Transfer), firstName, declares("transfer", firstColors.Transfer))
+			case rateErr != nil:
+				err = fmt.Errorf("can not compare the frame rate of segment %s with %s's: %w", name, firstName, rateErr)
+			case !sameRate:
+				err = fmt.Errorf("segment %s is at %s fps where %s is at %s fps: the segments of a directory must all be at the same frame rate",
+					name, video.RFrameRate, firstName, first.RFrameRate)
+			}
+			if err != nil {
+				return
+			}
+		}
+		// the scan type of every segment, the first one included: checkProgressive reads the first
+		// segment alone (see checkSourceVideo, which runs after this), so one wording covers every
+		// position
+		if video != nil {
+			if interlaced := checkProgressive(video); interlaced != nil {
+				err = fmt.Errorf("segment %s: %w", name, interlaced)
+				return
+			}
 		}
 		fullChroma = fullChroma || video != nil && ffmpeg.IsFullChromaYUV(video.PixFmt)
 		durations[i] = stats.Format.Duration

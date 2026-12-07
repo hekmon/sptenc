@@ -437,8 +437,11 @@ func TestPlanVMAFColors(t *testing.T) {
 	}
 }
 
-// TestProbePreSplitSegments probes real segments: their durations, and a directory mixing RGB and
-// YUV segments, or video codecs, refused, whichever comes first.
+// TestProbePreSplitSegments probes real segments: the durations of a directory whose segments agree,
+// and a directory mixing RGB and YUV segments, video codecs or pixel formats refused, whichever
+// comes first. A pixel format is compared whole: 8-bit among 10-bit, 4:4:4 among 4:2:0 and two RGB
+// formats are all refused, the last two although their directories would have worked (a 4:4:4
+// segment gives every segment a master, and RGB segments always get one).
 func TestProbePreSplitSegments(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -446,10 +449,13 @@ func TestProbePreSplitSegments(t *testing.T) {
 	rgb1, rgb2 := testSegment(t, ctx, dir, "seg_03.mkv", "gbrp10le"), testSegment(t, ctx, dir, "seg_04.mkv", "gbrp16le")
 	full := testSegment(t, ctx, dir, "seg_05.mkv", "yuv444p10le")
 	mpeg4 := testSegment(t, ctx, dir, "seg_06.mkv", "yuv420p", "mpeg4")
+	// the same formats again, for the directories that agree
+	yuv1Again, rgb1Again := testSegment(t, ctx, dir, "seg_07.mkv", "yuv420p10le"), testSegment(t, ctx, dir, "seg_08.mkv", "gbrp10le")
+	fullAgain := testSegment(t, ctx, dir, "seg_09.mkv", "yuv444p10le")
 	for _, tc := range []struct {
 		segments   []string
 		fullChroma bool
-	}{{[]string{yuv1, yuv2}, false}, {[]string{rgb1, rgb2}, false}, {[]string{yuv1, full}, true}} {
+	}{{[]string{yuv1, yuv1Again}, false}, {[]string{rgb1, rgb1Again}, false}, {[]string{full, fullAgain}, true}} {
 		durations, fullChroma, err := probePreSplitSegments(ctx, tc.segments, false)
 		if err != nil {
 			t.Fatalf("%v: %s", tc.segments, err)
@@ -463,8 +469,11 @@ func TestProbePreSplitSegments(t *testing.T) {
 		refusal  string
 	}{
 		{[]string{yuv1, rgb1}, "segment seg_03.mkv holds RGB pictures where seg_01.mkv holds YUV ones"},
-		{[]string{rgb1, rgb2, yuv2}, "segment seg_02.mkv holds YUV pictures where seg_03.mkv holds RGB ones"},
+		{[]string{rgb1, rgb2, yuv2}, "segment seg_04.mkv holds gbrp16le pictures where seg_03.mkv holds gbrp10le ones: the segments of a directory must all hold the same pixel format"},
 		{[]string{yuv1, mpeg4}, "segment seg_06.mkv holds mpeg4 video where seg_01.mkv holds ffv1: the segments of a directory must all hold the same codec"},
+		{[]string{yuv1, yuv2}, "segment seg_02.mkv holds yuv420p pictures where seg_01.mkv holds yuv420p10le ones: the segments of a directory must all hold the same pixel format"},
+		{[]string{yuv1, full}, "segment seg_05.mkv holds yuv444p10le pictures where seg_01.mkv holds yuv420p10le ones: the segments of a directory must all hold the same pixel format"},
+		{[]string{rgb1, rgb2}, "segment seg_04.mkv holds gbrp16le pictures where seg_03.mkv holds gbrp10le ones: the segments of a directory must all hold the same pixel format"},
 	} {
 		if _, _, err := probePreSplitSegments(ctx, tc.segments, false); err == nil || !strings.Contains(err.Error(), tc.refusal) {
 			t.Errorf("want %q, got %v", tc.refusal, err)
@@ -520,8 +529,11 @@ func TestWriteSegmentsMasters(t *testing.T) {
 	}
 }
 
-// testSegment writes a segment of 12 frames (0.5 s at 24 fps) in the pixel format given, declaring
-// BT.709 primaries, as an upscaler of a BT.709 source does.
+// testSegment writes a segment of 12 frames (0.5 s at 24 fps) in the pixel format given. It asks
+// ffmpeg for the BT.709 primaries and transfer an upscaler of a BT.709 source would state, which
+// ffmpeg 9.1 on darwin/arm64 wrote into none of these files: the segment declares neither, ffprobe
+// printing no primaries and no transfer for it (see testSegmentDeclaring, which makes a segment
+// declare them with the setparams filter).
 func testSegment(t *testing.T, ctx context.Context, dir, name, pixFmt string, codec ...string) string {
 	t.Helper()
 	for _, bin := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary} {
@@ -557,6 +569,156 @@ func testSegmentSized(t *testing.T, ctx context.Context, dir, name string, width
 		t.Fatalf("failed to create %s: %s\n%s", name, err, output)
 	}
 	return path
+}
+
+// testSegmentDeclaring makes a segment out of the lavfi source given (half a second of 64x64
+// testsrc2 at 24 fps for the tests of what the segments of a directory must share, the picture size
+// and the frame rate being the source's), written with the ffmpeg output options given: its codec,
+// its pixel format, its color range and its matrix are output options (-c:v, -pix_fmt,
+// -color_range, -colorspace), while its primaries, its transfer and its field order are only
+// declared when the frames carry them, which the setparams filter does (ffmpeg 9.1 on darwin/arm64
+// wrote none of those three from -color_primaries, -color_trc or an encoder's own interlacing: the
+// file came out with no primaries and no transfer in its report at all, and progressive).
+func testSegmentDeclaring(t *testing.T, ctx context.Context, dir, name, source string, options ...string) string {
+	t.Helper()
+	for _, bin := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	path := filepath.Join(dir, name)
+	args := append([]string{"-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i", source}, options...)
+	if output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, append(args, path)...).CombinedOutput(); err != nil {
+		t.Fatalf("failed to create %s: %s\n%s", name, err, output)
+	}
+	return path
+}
+
+// TestProbePreSplitSegmentsColors probes real segments of several color descriptions: a segment
+// declaring another color range, matrix, primaries or transfer than the first one is refused, naming
+// the property, its file and both values, where labels the rest of the code reads as one value are
+// accepted (a missing range against tv, smpte170m against bt470bg, and the reserved value against a
+// segment declaring nothing). FFV1 in Matroska always declares a range, so the segment declaring
+// none is the mpeg4 one in MP4, and ffprobe prints the reserved value for mpeg2video alone of the
+// codecs tried: only what the stream declares is compared, not what holds it. A refusal names the
+// range each segment declares, not the range it is read in: a segment declaring none is said to
+// declare none.
+func TestProbePreSplitSegmentsColors(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	seg := func(name string, options ...string) string {
+		return testSegmentDeclaring(t, ctx, dir, name, "testsrc2=size=64x64:rate=24:duration=0.5",
+			append(options, "-pix_fmt", "yuv420p", "-c:v", "ffv1")...)
+	}
+	var (
+		plain      = seg("seg_01.mkv")                                               // tv, no matrix, primaries or transfer
+		plainAgain = seg("seg_02.mkv")                                               //
+		fullRange  = seg("seg_03.mkv", "-color_range", "pc")                         //
+		bt709      = seg("seg_04.mkv", "-colorspace", "bt709")                       //
+		smpte170m  = seg("seg_05.mkv", "-colorspace", "smpte170m")                   //
+		bt470bg    = seg("seg_06.mkv", "-colorspace", "bt470bg")                     //
+		primaries  = seg("seg_07.mkv", "-vf", "setparams=color_primaries=smpte170m") //
+		transfer   = seg("seg_08.mkv", "-vf", "setparams=color_trc=smpte170m")       //
+		// mpeg4 in MP4 declares no range where mpeg4 in Matroska declares tv
+		noRange = testSegmentDeclaring(t, ctx, dir, "seg_09.mp4", "testsrc2=size=64x64:rate=24:duration=0.5", "-pix_fmt", "yuv420p", "-c:v", "mpeg4")
+		limited = testSegmentDeclaring(t, ctx, dir, "seg_10.mkv", "testsrc2=size=64x64:rate=24:duration=0.5", "-pix_fmt", "yuv420p", "-c:v", "mpeg4")
+		// mpeg4 in Matroska declares the full range (pc) where the MP4 one declares none, both read
+		// as a declaration of its own and as limited
+		fullRangeMPEG4 = testSegmentDeclaring(t, ctx, dir, "seg_11.mkv", "testsrc2=size=64x64:rate=24:duration=0.5", "-color_range", "pc", "-pix_fmt", "yuv420p", "-c:v", "mpeg4")
+		// mpeg2video keeps the reserved primaries and transfer the setparams filter gives it, where
+		// ffv1, mpeg4, libx264 and libvpx-vp9 wrote neither and libx265 refused the value: reserved
+		// means "not declared" as unknown does, which ffprobe prints only under
+		// -show_optional_fields, an option the probe does not pass
+		reserved   = testSegmentDeclaring(t, ctx, dir, "seg_12.mkv", "testsrc2=size=64x64:rate=24:duration=0.5", "-vf", "setparams=color_primaries=3:color_trc=3", "-pix_fmt", "yuv420p", "-c:v", "mpeg2video")
+		undeclared = testSegmentDeclaring(t, ctx, dir, "seg_13.mkv", "testsrc2=size=64x64:rate=24:duration=0.5", "-pix_fmt", "yuv420p", "-c:v", "mpeg2video")
+	)
+	for _, segments := range [][]string{{plain, plainAgain}, {smpte170m, bt470bg}, {limited, noRange},
+		{undeclared, reserved}, {reserved, undeclared}} {
+		if _, _, err := probePreSplitSegments(ctx, segments, false); err != nil {
+			t.Errorf("%v: %s", segments, err)
+		}
+	}
+	for _, tc := range []struct {
+		segments []string
+		refusal  string
+	}{
+		{[]string{plain, fullRange}, "segment seg_03.mkv declares the pc color range where seg_01.mkv declares the tv color range: the segments of a directory must all declare the same color range"},
+		{[]string{noRange, fullRangeMPEG4}, "segment seg_11.mkv declares the pc color range where seg_09.mp4 declares no color range: the segments of a directory must all declare the same color range"},
+		{[]string{fullRangeMPEG4, noRange}, "segment seg_09.mp4 declares no color range where seg_11.mkv declares the pc color range: the segments of a directory must all declare the same color range"},
+		{[]string{plain, bt709}, "segment seg_04.mkv declares the bt709 matrix where seg_01.mkv declares no matrix: the segments of a directory must all declare the same matrix"},
+		{[]string{bt709, smpte170m}, "segment seg_05.mkv declares the smpte170m matrix where seg_04.mkv declares the bt709 matrix: the segments of a directory must all declare the same matrix"},
+		{[]string{plain, primaries}, "segment seg_07.mkv declares smpte170m primaries where seg_01.mkv declares no primaries: the segments of a directory must all declare the same primaries"},
+		{[]string{plain, transfer}, "segment seg_08.mkv declares the smpte170m transfer where seg_01.mkv declares no transfer: the segments of a directory must all declare the same transfer"},
+	} {
+		if _, _, err := probePreSplitSegments(ctx, tc.segments, false); err == nil || !strings.Contains(err.Error(), tc.refusal) {
+			t.Errorf("want %q, got %v", tc.refusal, err)
+		}
+	}
+}
+
+// TestProbePreSplitSegmentsInterlaced probes a real interlaced segment: it is refused wherever it
+// sits in the directory, its file and its field order named, where the first segment alone used to
+// be read (by checkProgressive, after this probe).
+func TestProbePreSplitSegmentsInterlaced(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	source := "testsrc2=size=64x64:rate=24:duration=0.5"
+	progressive := testSegmentDeclaring(t, ctx, dir, "seg_01.mkv", source, "-pix_fmt", "yuv420p", "-c:v", "ffv1")
+	interlaced := testSegmentDeclaring(t, ctx, dir, "seg_02.mkv", source, "-vf", "setparams=field_mode=tff",
+		"-flags", "+ilme+ildct", "-pix_fmt", "yuv420p", "-c:v", "ffv1")
+	if _, _, err := probePreSplitSegments(ctx, []string{progressive, progressive}, false); err != nil {
+		t.Fatalf("progressive segments: %s", err)
+	}
+	refusal := "segment seg_02.mkv: interlaced content is not supported (field order: tb)"
+	for _, segments := range [][]string{{progressive, interlaced}, {interlaced, progressive}} {
+		if _, _, err := probePreSplitSegments(ctx, segments, false); err == nil || !strings.Contains(err.Error(), refusal) {
+			t.Errorf("%v: want %q, got %v", segments, refusal, err)
+		}
+	}
+}
+
+// TestProbePreSplitSegmentsFrameRate probes real segments of two frame rates: a segment at another
+// rate than the first is refused here, before anything is encoded, where the search refused it only
+// after the first segment had been encoded three times. Two rates the same up to Matroska's
+// rounding are accepted (core.SameFrameRate): Matroska writes 60000/1001 as 19001/317, so the two
+// declarations only differ in a container that keeps the exact one, MP4 here.
+func TestProbePreSplitSegmentsFrameRate(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	seg := func(name, rate string) string {
+		return testSegmentDeclaring(t, ctx, dir, name, "testsrc2=size=64x64:rate="+rate+":duration=0.5",
+			"-pix_fmt", "yuv420p", "-c:v", "ffv1")
+	}
+	at24, at24Again, at25 := seg("seg_01.mkv", "24/1"), seg("seg_02.mkv", "24/1"), seg("seg_03.mkv", "25/1")
+	exact := testSegmentDeclaring(t, ctx, dir, "seg_04.mp4", "testsrc2=size=64x64:rate=60000/1001:duration=0.5",
+		"-pix_fmt", "yuv420p", "-c:v", "mpeg4")
+	rounded := testSegmentDeclaring(t, ctx, dir, "seg_05.mp4", "testsrc2=size=64x64:rate=19001/317:duration=0.5",
+		"-pix_fmt", "yuv420p", "-c:v", "mpeg4")
+	for _, segments := range [][]string{{at24, at24Again}, {exact, rounded}} {
+		if _, _, err := probePreSplitSegments(ctx, segments, false); err != nil {
+			t.Errorf("%v: %s", segments, err)
+		}
+	}
+	refusal := "segment seg_03.mkv is at 25/1 fps where seg_01.mkv is at 24/1 fps: the segments of a directory must all be at the same frame rate"
+	if _, _, err := probePreSplitSegments(ctx, []string{at24, at24Again, at25}, false); err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Errorf("want %q, got %v", refusal, err)
+	}
+}
+
+// TestProbePreSplitSegmentsNoVideoStream probes a real file holding no video stream: in second
+// position it is refused for what it is, in a YUV directory as in an RGB one, where it reached the
+// encoder in the first case and was refused as holding YUV pictures in the second.
+func TestProbePreSplitSegmentsNoVideoStream(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	yuv, rgb := testSegment(t, ctx, dir, "seg_01.mkv", "yuv420p"), testSegment(t, ctx, dir, "seg_02.mkv", "gbrp10le")
+	audio := testSegmentDeclaring(t, ctx, dir, "seg_03.mkv", "sine=frequency=440:duration=0.5", "-c:a", "flac")
+	refusal := "segment seg_03.mkv holds no video stream: every segment of a directory must hold one"
+	for _, segments := range [][]string{{yuv, audio}, {rgb, audio}} {
+		if _, _, err := probePreSplitSegments(ctx, segments, false); err == nil || !strings.Contains(err.Error(), refusal) {
+			t.Errorf("%v: want %q, got %v", segments, refusal, err)
+		}
+	}
 }
 
 // TestProbePreSplitSegmentsPictureSize probes real segments of several picture sizes: three of one
