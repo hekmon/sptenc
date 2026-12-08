@@ -13,17 +13,18 @@ The measurements behind the quality, banding, search time, file size and disk sp
 9. [Segments of one frame](#segments-of-one-frame)
 10. [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes)
 11. [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property)
-12. [Files of a concat differing in a property](#files-of-a-concat-differing-in-a-property)
-13. [Minimum picture sizes](#minimum-picture-sizes)
-14. [Scene detectors per shot](#scene-detectors-per-shot)
-15. [TransNetV2's speed](#transnetv2s-speed)
-16. [TransNetV2's threads](#transnetv2s-threads)
-17. [TransNetV2's input frames](#transnetv2s-input-frames)
-18. [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs)
+12. [Pre-split segments holding their video at another index](#pre-split-segments-holding-their-video-at-another-index)
+13. [Files of a concat differing in a property](#files-of-a-concat-differing-in-a-property)
+14. [Minimum picture sizes](#minimum-picture-sizes)
+15. [Scene detectors per shot](#scene-detectors-per-shot)
+16. [TransNetV2's speed](#transnetv2s-speed)
+17. [TransNetV2's threads](#transnetv2s-threads)
+18. [TransNetV2's input frames](#transnetv2s-input-frames)
+19. [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs)
 
 ## Setup
 
-- **Machines:** AMD Ryzen 9 9950X3D (16 cores, 32 threads), NVIDIA RTX 5090, Linux under WSL2 on Windows, ffmpeg n9.0.2 with libvmaf f85a8536 (a September 2026 build), for every run but those whose section names another machine: `hevc_vaapi`'s, on an Intel Core i7-14700T and its integrated GPU (Linux, iHD driver 26.3.2, ffmpeg n9.0.2; see [Encoders](#encoders) and [Two encodes at once](#two-encodes-at-once)), and those on an Apple M4 Max, VideoToolbox's (see [VideoToolbox](#videotoolbox)) and the runs of [Segments of one frame](#segments-of-one-frame), [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes), [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property), [Files of a concat differing in a property](#files-of-a-concat-differing-in-a-property), [The same sizes on an Apple M4 Max](#the-same-sizes-on-an-apple-m4-max), [Scene detectors per shot](#scene-detectors-per-shot), [NEON, Apple M4 Max](#neon-apple-m4-max) and [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs).
+- **Machines:** AMD Ryzen 9 9950X3D (16 cores, 32 threads), NVIDIA RTX 5090, Linux under WSL2 on Windows, ffmpeg n9.0.2 with libvmaf f85a8536 (a September 2026 build), for every run but those whose section names another machine: `hevc_vaapi`'s, on an Intel Core i7-14700T and its integrated GPU (Linux, iHD driver 26.3.2, ffmpeg n9.0.2; see [Encoders](#encoders) and [Two encodes at once](#two-encodes-at-once)), and those on an Apple M4 Max, VideoToolbox's (see [VideoToolbox](#videotoolbox)) and the runs of [Segments of one frame](#segments-of-one-frame), [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes), [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property), [Pre-split segments holding their video at another index](#pre-split-segments-holding-their-video-at-another-index), [Files of a concat differing in a property](#files-of-a-concat-differing-in-a-property), [The same sizes on an Apple M4 Max](#the-same-sizes-on-an-apple-m4-max), [Scene detectors per shot](#scene-detectors-per-shot), [NEON, Apple M4 Max](#neon-apple-m4-max) and [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs).
 - **Contents:** two 8-bit 1080p Blu-ray remuxes at 23.976 fps. A 26 min anime episode with dark gradients (37,393 frames, cut in 163 segments at threshold 8.0055) and a 101 min live-action film (145,397 frames, 225 segments at threshold 10), both by `scdet` with the 5 s minimum segment length, sptenc's defaults at the time (both since removed: see [Scene detectors per shot](#scene-detectors-per-shot)). Every run of a content on the first machine encoded the very same segments; the runs on the other machines cut the episode from its source, with builds cutting a few segments differently, and are compared on the segments cut the same way. Source files of 4.04 and 23.77 GiB, lossless FFV1 masters of 14.29 and 59.30 GiB (33.0 and 35.2 GiB per hour). A third content, another live-action film, serves the comparison of the scene detectors only (see [Scene detectors per shot](#scene-detectors-per-shot)).
 - **Runs:** `hevc_nvenc` with `-C 6` (in [Encoders](#encoders), `libx265` with `-C 3`, `hevc_vaapi` and `hevc_videotoolbox` with `-C 2`), a cold cache for each run (an empty cache directory), a harmonic mean gate. sptenc v0.1.0 for the v0 runs, development builds of v0.2.0 for the others. NVENC ran with its adaptive quantization on, which sptenc has since turned off, except in the runs labeled AQ off (see [NVENC adaptive quantization](#nvenc-adaptive-quantization)).
 - **Scores of the outputs:** each output scored against its source (or its lossless master, the same pictures), the whole file at once, then split back into its segments.
@@ -482,6 +483,89 @@ What these runs do not settle:
 - Every run was given the same original file: one matching the odd segment's properties was not run.
 - Why the reference of the 8-bit-among-10-bit run shows the previous segment's picture at frame 34 where the reverse case's is corrupt, and why that reverse case printed no decoder line at all, was not established.
 - Whether a mislabelled range or matrix looks wrong in a real player: only the PSNR between the two readings and pictures of a saturated test pattern on one display were looked at.
+
+## Pre-split segments holding their video at another index
+
+What `encode` did with a pre-split directory whose segments do not all hold their video stream at the same index among their streams, before it compared those indexes (see [Pre-segmented Input](MANUAL.md#pre-segmented-input-optional)); the properties they declare are in [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property). Run the night of 2026-12-07 into 2026-12-08.
+
+- **Machine:** the Apple M4 Max of [VideoToolbox](#videotoolbox), ffmpeg and ffprobe 9.1 (Homebrew), libvmaf giving its version as 3.2.0 on every VMAF line these runs printed, the only version besides sptenc's own tag below that their output holds; the machine itself was read on 2026-12-08, the day they ended, as macOS 27.2.1 (build 26B131), kernel `RELEASE_ARM64_T6041`, darwin/arm64, with go1.27.4. sptenc built from commit `de01f87` with two files uncommitted, neither of them in the encode path (`AGENTS.md`, and the check of the forms TransNetV2's AVX kernel may use, `transnetv2/kernels_source_test.go`): the outputs tag `sptenc_version=v0.1.1-0.20261207223120-de01f87363b9+dirty`.
+- **Runs:** `sptenc --debug encode -e libx265 -f <original> -s <cache directory> -c <case> -t <temporary directory> <directory> <output>`, at the default profile (fidelity harmonic mean 93, the CAMBI gate at a mean of 1), `vmaf_v1.0.16_3d0h`; one run per directory, each from an empty cache of its own (a cache profile of its own) and its own temporary directory, then each of them run a second time the same way. No duration is given: another program was loading the machine.
+- **Segments:** five directories of three Matroska segments of about 1 s, 320×192 at 24 fps, FFV1 10-bit 4:2:0 video and FLAC audio, 24 video packets and 47 audio packets each, cut from one 3 s original with the segment muxer and their streams reordered with `-map` where a case needs it. Every segment declares what the first one declares (`yuv420p10le`, `tv`, `bt709`, no primaries, no transfer, progressive, `24/1`), so the rest of the comparison chain has nothing to say about any of them. The original file every run was given is that same 3 s file, its video at index 0 and its audio at index 1.
+
+| Directory | seg000 | seg001 | seg002 |
+|---|---|---|---|
+| control | video, audio | video, audio | video, audio |
+| the odd segment second | video, audio | **audio, video** | video, audio |
+| the odd segment first | **audio, video** | video, audio | video, audio |
+| all audio first | audio, video | audio, video | audio, video |
+| a second video stream | audio, video | **its own video, then the same pictures negated, no audio** | audio, video |
+
+The last directory is a construction and not a likely mistake: its second segment holds two video streams of identical declarations, its own at index 0 and the decoy at index 1. Its purpose is to show that the frame count check below is a side effect and not a rule.
+
+**The search is untouched in every case.** All five runs chose QP 37, 39, 39 in 4, 6 and 4 attempts, a mean of 38.33 with a standard deviation of 1.15, 14 attempts for 336 encoded frames: every encoder call maps `0:v:0` of the segment **file**, which takes that file's video whatever its index, and each segment's own VMAF pass reads the same file. Only the merge of the source segments is hit, and with it the final VMAF, its report and its tags.
+
+**What that merge holds.** `encode` merges the user's own segments to make the reference of the final VMAF, with the concat demuxer and `-map 0:v:0 -c copy`. That mapping takes the first video stream of the **demuxer's** output, whose layout is the first file's, and the demuxer pours each later file's stream *i* into output stream *i*:
+
+| Directory | video packets in the merge | timestamps carried by 2 packets | frames decoded | decode error lines |
+|---|---|---|---|---|
+| control | 72 | 0 | 72 | 0 |
+| the odd segment second | 95 (24 + 47 + 24) | 23 | 48 | 94 |
+| the odd segment first | 118 (24 + 47 + 47) | 45 | 24 | 191, ffmpeg exiting 69 |
+| all audio first | 72 | 0 | 72 | 0 |
+| a second video stream | 72 | 0 | 72 | 0 |
+
+The error kinds, repeats not collapsed: with the odd segment second, 47 `slice count 0 is invalid (max=4)` and 47 `Error submitting packet to decoder: Invalid data found when processing input`, one pair per audio packet of the odd segment; with it first, 94 `slice count 0 is invalid (max=4)`, 80 `Error submitting packet to decoder`, 14 `Decoding error: Invalid data found`, then `Decode error rate 0.79661 exceeds maximum 0.666667` (94 bad packets of 118) and the decoder thread terminating. Both merges still declare one `ffv1` 320×192 `yuv420p10le` video stream: nothing about the file says it is broken.
+
+What each run did:
+
+| Directory | Exit status | Output | How it ended |
+|---|---|---|---|
+| control | 0 | written | — |
+| the odd segment second | 1 | none | 94 `ERROR:` lines, then `FATAL ERROR: frame count mismatch: source has 48 frames but encoded output has 72 frames. This will cause VMAF misalignment` |
+| the odd segment first | 1 | none | 191 `ERROR:` lines, then `FATAL ERROR: could not count frames in source for verification: error during ffmpeg execution: exit status 69` |
+| all audio first | 0 | written | — |
+| a second video stream | 0 | written | no warning, and the final VMAF below |
+
+No run of the five printed a `WARNING:` line, and the two that failed printed no `ERROR:` line before their search was over either: both printed the banner, the gate, their `DEBUG:` lines and then the same three per-segment result lines and the same search summary as the control, word for word, paid the 14 attempts and wrote both merges, and only then did their first `ERROR:` line come out. Which message comes out depends on where the odd segment sits — second, sptenc's own frame count check with a readable number; first, the frame counter itself on ffmpeg's `exit status 69`, the merge being worse there, since the demuxer's video index is then the odd segment's (1) and **every other** segment contributes its audio and loses its video (48 of 72 frames gone, against 24 of 72).
+
+**A uniform layout is sound.** Three segments all holding their audio first exited 0 and gave the control's figures, figure for figure: fidelity minimum 90.49792, p1 90.49792, p5 91.426128, p10 91.529626, p25 92.781978, median 93.913109, harmonic mean 93.636501, mean 93.653185, maximum 96.483337, the original score's harmonic mean 93.202298, banding added +0.284833 on average over the frames and +0.641253 on the worst, and the same tags in both outputs. What costs is a disagreement between the files, not an index other than 0 — the rule the `concat` command already enforces (see [Files of a concat differing in a property](#files-of-a-concat-differing-in-a-property)).
+
+**The run that completes and reports a score 92 points off.** With the second segment holding two video streams, the chain compares its *first*, which agrees with everything, and accepts the directory; the encoder encodes index 0, its real video, and the merge takes each file's stream 1, so the middle third of the reference is the decoy. Exit status 0, no warning, 72 packets, 72 frames and no decode error line in the merge, and this final VMAF:
+
+| Fidelity | control, and all audio first | a second video stream |
+|---|---|---|
+| minimum, p1, p5, p10, p25 | 90.49792, 90.49792, 91.426128, 91.529626, 92.781978 | **0, 0, 0, 0, 0** |
+| median | 93.913109 | 92.91113 |
+| harmonic mean | **93.636501** | **1.93811** |
+| mean | 93.653185 | 62.63985 |
+| maximum | 96.483337 | 96.483337 |
+| the original score's harmonic mean | 93.202298 | 1.93779 |
+
+Those figures went into the output: `SPTENC_VMAF_RESULT_MIN` to `SPTENC_VMAF_RESULT_P25` at 0, `SPTENC_VMAF_RESULT_MEDIAN=92.91113`, `SPTENC_VMAF_RESULT_HMEAN=1.93811`, `SPTENC_VMAF_RESULT_MEAN=62.63985`, `SPTENC_VMAF_RESULT_MAX=96.483337` and `SPTENC_VMAF_ORIGINAL_RESULT_HMEAN=1.93779`.
+
+**The output of that run is sound; the report is what lies.** PSNR of its middle third (frames 24 to 47), paired by frame index:
+
+| Pair | PSNR average |
+|---|---|
+| the merge's middle third against the decoy | **inf** (bit-identical) |
+| the merge's middle third against the real segment video | 4.806049 dB |
+| the output's middle third against the real segment video | **34.202183 dB** |
+| the output's middle third against the decoy | 4.816998 dB |
+| the control's output against its three segment videos merged | 34.675855 dB |
+
+So every segment was encoded from its own video and passed its own gate at the control's QPs, and the user is handed a harmonic mean 92 points away from what the file holds. **That the encodes are right whatever the index is measured on this run alone**: the two failing directories wrote no output, and for them the claim rests on their identical QPs and on each encoder call mapping `0:v:0` of the segment file — an inference, not a measurement.
+
+**Why the frame count check caught two of the three, and is no rule.** It compares the frames **decoded** from the merge with the frame counts the search verified. Audio packets poured into a video track decode to nothing, so the count comes out short by exactly the frames the odd segment lost (48 against 72) and the check fires. It fires only because those packets are undecodable: where they decode, as the second video stream does, the counts match and nothing is left to notice. Read from the code and from the two measured counts; no other kind of foreign stream was run.
+
+**The `concat` command refuses the same three directories**, each after counting the frames of its files and before anything is written: `seg001.mkv holds its video as stream 1 where seg000.mkv holds its video as stream 0: the files of a directory must all hold their video at the same index, the concat demuxer matching the streams of its files by index`, the indexes the other way round for the two directories whose first segment holds its audio first, where the control and the uniform directory merge with exit 0. Two code paths feeding one demuxer disagreed, which is what the comparison added to the pre-split chain closes.
+
+What these runs do not settle:
+- Synthetic segments, one encoder (`libx265`), one machine, darwin/arm64, ffmpeg 9.1, three segments per directory, the odd segment second or first and never last, no MP4 input, and no directory of more than three files. Each case was run twice: the same exit status, the same fatal message and the same final VMAF row both times.
+- The foreign stream poured into the video track was FLAC audio or a second FFV1 video stream. No subtitle or data stream was run.
+- No directory whose segments hold **different numbers** of streams, their videos all at one index, was run: that shape maps each video to the right output stream by index.
+- Where masters are written (an RGB directory, or one holding a full chroma segment), the reference of the final VMAF becomes sptenc's masters, each written video only and so each holding its video at index 0, and the demuxer cannot mix: read in the code, not run.
+- Whether a segment holding a second video stream beside its own, where every segment's video sits at index 0, takes the right stream into the merge: read in the code, the mapping taking the demuxer's first video stream, not run.
+- Only what each segment declares, plus the index of its video stream, is compared, and nothing is decoded: a segment whose pictures do not match its declarations is not detected, and neither is a property changing inside a segment.
 
 ## Files of a concat differing in a property
 

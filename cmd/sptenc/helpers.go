@@ -470,17 +470,57 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // and whether one holds full chroma YUV pictures (see ffmpeg.IsFullChromaYUV), which encode subsamples
 // before the search, as it converts RGB ones (see writeSegmentsMasters). Segments must all hold RGB
 // pictures, or all YUV ones: the kind of the first one is the kind of the directory. Every segment
-// must also declare what the first one declares, as the encode command requires of a pre-split
-// directory: its video codec, its picture size, its pixel format, its color range, matrix, primaries
-// and transfer, and its frame rate, which the search compares again with the original file's. None
-// of them may hold no video stream at all, or be interlaced.
+// must also hold its video stream at the index the first one holds its own at, and declare what the
+// first one declares, as the encode command requires of a pre-split directory: its video codec, its
+// picture size, its pixel format, its color range, matrix, primaries and transfer, and its frame
+// rate, which the search compares again with the original file's. None of them may hold no video
+// stream at all, or be interlaced.
 //
 // The comparisons are one chain, so that a directory breaking two rules is refused on the first of
-// them: per segment, no video stream, the kind of pictures (RGB or YUV), the codec, the picture size,
-// the pixel format, the color range, the matrix, the primaries, the transfer and the frame rate, the
-// scan type being read of every segment, the first one included. A comparison needing a value the
-// first segment does not declare is off, as the codec's and the picture size's have always been: a
-// first segment holding no video stream at all is refused by checkSourceVideo, which runs after this.
+// them: per segment, no video stream, the index of its video stream, the kind of pictures (RGB or
+// YUV), the codec, the picture size, the pixel format, the color range, the matrix, the primaries,
+// the transfer and the frame rate, the scan type being read of every segment, the first one
+// included. A comparison needing a value the first segment does not declare is off, as the codec's
+// and the picture size's have always been: a first segment holding no video stream at all is refused
+// by checkSourceVideo, which runs after this, and the index comparison, which sits before the case
+// switching the others off, carries that guard itself.
+//
+// # WHY A VIDEO STREAM AT ANOTHER INDEX IS REFUSED
+//
+// The concat demuxer matches the streams of its files by index, and the merge of the segments is
+// the reference of the final VMAF (see ffmpeg.ConcatConfig and its VideoOnly): its -map 0:v:0 takes
+// the first video stream of the demuxer's output, which is each file's stream at the first file's
+// video index. So a segment holding its audio first among segments holding their video first has
+// that audio poured into the reference's video track and its own video left out. Measured on three
+// Matroska segments of 24 video and 47 audio packets each (FFV1 10-bit 4:2:0 and FLAC, 320x192 at
+// 24 fps), cut from one source and declaring everything alike, with libx265: the search chose QP
+// 37, 39, 39 in 14 attempts in every case, so only the reference is hit. With the odd segment
+// second, that reference came out with 95 video packets instead of 72 (24 + 47 + 24), 23 timestamps
+// carried by two packets and 48 frames decoded, and the run paid the whole search, wrote both merges
+// and then failed on "source has 48 frames but encoded output has 72 frames", after 94 decode error
+// lines of ffv1 jargon naming no segment. With the odd segment first, the demuxer's video index
+// becomes 1 and every other segment loses its video (118 packets, 24 frames decoded of 72, 191 error
+// lines): ffmpeg exits 69 and the run fails on that status. Neither wrote an output. What is refused
+// is a disagreement, not an index: three segments all holding their audio first completed at a
+// fidelity harmonic mean of 93.636501 and a minimum of 90.49792, figure for figure the control's.
+//
+// The frame count check that caught those two is no rule of this: it fires only because audio
+// packets decode to nothing. Where the foreign packets decode, the counts agree and nothing is left
+// to notice: a segment holding two video streams of the same declarations, whose first this chain
+// compares, among segments holding their audio first let a run complete with status 0 and no
+// warning on a reference whose middle third was the other pictures (72 packets, 72 frames, no
+// decode error, that third bit-identical to the other stream and 4.806049 dB of PSNR against the
+// real segment video), and write a fidelity harmonic mean of 1.93811 into the output as its tags,
+// its minimum to p25 at 0, where that output's own middle third stands at 34.202183 dB against the
+// real segment video, the order of the control's 34.675855 dB. That very directory is now refused
+// by this comparison: its first and third segments hold their video at index 1 and the odd one at
+// index 0, so they disagree. What survives is the narrower shape alone, a segment holding a second
+// video stream beside its own where every segment's video sits at the same index: it is still
+// compared on its first and its others are dropped, and there the demuxer's stream at that common
+// index is the video of every file, so the merge takes the right one — read in the code, not run. The encodes are right
+// whatever the index, each encoder call mapping 0:v:0 of the segment file: measured on the
+// directory above that completed, an inference for the two that failed, which wrote no output
+// (BENCHMARKS.md, Pre-split segments holding their video at another index).
 //
 // # WHY A MIX IS REFUSED
 //
@@ -579,6 +619,13 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, debug boo
 			switch {
 			case video == nil:
 				err = fmt.Errorf("segment %s holds no video stream: every segment of a directory must hold one", name)
+			// before the kind of pictures: a segment whose video does not reach the merge makes
+			// every later comparison meaningless about what that merge holds. It sits before the
+			// case switching the others off, so it carries that guard itself: a first segment
+			// holding no video stream has no index to compare, and reading one would panic
+			case first != nil && video.Index != first.Index:
+				err = fmt.Errorf("segment %s holds its video as stream %d where %s holds its video as stream %d: the segments of a directory must all hold their video at the same index, the concat demuxer matching the streams of its files by index",
+					name, video.Index, firstName, first.Index)
 			case segmentRGB != rgb:
 				kind := func(rgb bool) string {
 					if rgb {

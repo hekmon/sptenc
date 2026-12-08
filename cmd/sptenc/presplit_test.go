@@ -53,6 +53,48 @@ func TestEncodePreSplitPixelFormat(t *testing.T) {
 	}
 }
 
+// TestEncodePreSplitVideoStreamIndex runs encode for real on a pre-split directory whose second
+// segment holds its audio first, its video therefore at another index than the first segment's: the
+// run fails at once with the error naming both segments and both indexes, nothing was encoded and
+// no output was written, where it paid the whole search, wrote the merge of the segments that is
+// the reference of the final VMAF with the odd segment's audio in its video track, and failed on a
+// frame count that named nothing. Nothing having been written, the temporary directory of the run
+// is gone and nothing says it was left for inspection.
+func TestEncodePreSplitVideoStreamIndex(t *testing.T) {
+	encodeTools(t)
+	ctx := context.Background()
+	original := testSegmentSized(t, ctx, t.TempDir(), "original.mkv", 320, 192)
+	dir, work := t.TempDir(), t.TempDir()
+	const source = "testsrc2=size=320x192:rate=24:duration=0.5"
+	_, videoFirstIndex := testSegmentWithAudio(t, ctx, dir, "seg_01.mkv", source, "yuv420p", false)
+	_, audioFirstIndex := testSegmentWithAudio(t, ctx, dir, "seg_02.mkv", source, "yuv420p", true)
+	testSegmentWithAudio(t, ctx, dir, "seg_03.mkv", source, "yuv420p", false)
+	if videoFirstIndex != 0 || audioFirstIndex != 1 {
+		t.Fatalf("the video streams of the segments sit at index %d and %d, want 0 and 1", videoFirstIndex, audioFirstIndex)
+	}
+	log, err := runSptenc(t, nil, "--"+debugFlagName, "encode", "--"+encoderFlagName, string(ffmpeg.HEVCEncoderLibx265),
+		"--"+statsCacheDirFlagName, filepath.Join(work, "cache"), "--"+cacheProfileFlagName, "test",
+		"--"+tmpDirFlagName, work, "--"+originalFileFlagName, original, dir, filepath.Join(work, "output.mkv"))
+	if err == nil {
+		t.Fatalf("expected the directory refused, the run completed\n%s", log)
+	}
+	if want := "segment seg_02.mkv holds its video as stream 1 where seg_01.mkv holds its video as stream 0: the segments of a directory must all hold their video at the same index, the concat demuxer matching the streams of its files by index"; !strings.Contains(log, want) {
+		t.Errorf("expected %q in:\n%s", want, log)
+	}
+	if written, _ := filepath.Glob(filepath.Join(work, "sptenc-*", "*")); len(written) > 0 {
+		t.Errorf("expected nothing written in the temporary directory of the run, found %v", written)
+	}
+	if dirs, globErr := filepath.Glob(filepath.Join(work, "sptenc-*")); globErr != nil || len(dirs) != 0 {
+		t.Errorf("nothing was written, expected no temporary directory left, got %v (%v)", dirs, globErr)
+	}
+	if left := "Temporary directory left for inspection"; strings.Contains(log, left) {
+		t.Errorf("nothing was written, expected no %q in:\n%s", left, log)
+	}
+	if _, statErr := os.Stat(filepath.Join(work, "output.mkv")); statErr == nil {
+		t.Error("expected no output")
+	}
+}
+
 // TestEncodePreSplitFrameRate runs encode for real on a pre-split directory whose second segment is
 // at another frame rate than the first: the run fails at once with the error naming the segment and
 // both rates, and nothing was encoded, where the search refused such a directory only after the

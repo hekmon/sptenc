@@ -137,6 +137,14 @@ var vmafCommand = &cli.Command{
 			)
 		}
 		defer func() {
+			// Nothing is written in the working directory before the VMAF pass, so a run that stops
+			// on its files leaves it empty: an empty directory holds nothing to inspect, and saying
+			// it is left for inspection sends the user to look at nothing
+			if entries, readErr := os.ReadDir(workingDir); readErr == nil && len(entries) == 0 {
+				if os.Remove(workingDir) == nil {
+					return
+				}
+			}
 			if (err != nil && ctx.Err() != context.Canceled) || cmd.Bool(debugFlagName) {
 				fmt.Fprintf(bypass, "Temporary directory left for inspection: %s\n",
 					shellescape.Quote(workingDir),

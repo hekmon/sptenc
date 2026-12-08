@@ -171,9 +171,11 @@ func TestSetupVMAF(t *testing.T) {
 // TestPicturesCAMBIWindowRefused runs encode and vmaf for real on a 1920x160 source, pictures
 // CAMBI's window does not fit (see ffmpeg.VMAFProbeConfig): both stop at the check of the picture
 // size, with a fatal error naming the size, encode before its master is written (no master nor
-// segment in its temporary directory, kept by --debug) and vmaf before any VMAF pass (the error the
-// check's, not the pass's, the distorted file not counted, no report). The error of the check wraps
-// the probe's, starts with it, and says what a run computing no CAMBI is.
+// segment in its temporary directory) and vmaf before any VMAF pass (the error the check's, not the
+// pass's, the distorted file not counted, no report). Neither leaves that temporary directory
+// behind: both stop before anything is written in it, so each removes it for being empty, under
+// --debug as well, and says nothing of it. The error of the check wraps the probe's, starts with
+// it, and says what a run computing no CAMBI is.
 func TestPicturesCAMBIWindowRefused(t *testing.T) {
 	encodeTools(t)
 	work := t.TempDir()
@@ -184,14 +186,26 @@ func TestPicturesCAMBIWindowRefused(t *testing.T) {
 	}
 	// what the picture size check adds to the probe's refusal of a score pass
 	const checkHint = "A run computing no CAMBI is not refused"
-	// the command's temporary directory, alone in its own
-	workingDir := func(base, log string) string {
+	// what a command left in the temporary directory it was given: the payload it may not have
+	// written, globbed through that directory rather than through the directory itself, so the
+	// check holds whether the directory is still there or not, and the directory itself, which
+	// must be gone, with nothing saying it was left for inspection and sending the user to look
+	// at nothing. A directory still there, one holding the payload, or that line is a failure,
+	// not a check that falls silent. What these three prove is that nothing is there now and that
+	// nothing was written under it; that the command removes the directory only when it is empty,
+	// before the branch that keeps it, is read in the code and not visible from outside it: a
+	// command writing a payload and then removing the directory whatever it holds would pass
+	leftNothing := func(command, base, payload, log string) {
 		t.Helper()
-		dirs, err := filepath.Glob(filepath.Join(base, "sptenc-*"))
-		if err != nil || len(dirs) != 1 {
-			t.Fatalf("expected the temporary directory of the command in %s, got %v (%v)\n%s", base, dirs, err, log)
+		if written, err := filepath.Glob(filepath.Join(base, "sptenc-*", payload)); err != nil || len(written) != 0 {
+			t.Errorf("%s wrote %v (%v) before refusing the source\n%s", command, written, err, log)
 		}
-		return dirs[0]
+		if dirs, err := filepath.Glob(filepath.Join(base, "sptenc-*")); err != nil || len(dirs) != 0 {
+			t.Errorf("%s: want its empty temporary directory removed, got %v (%v)\n%s", command, dirs, err, log)
+		}
+		if left := "Temporary directory left for inspection"; strings.Contains(log, left) {
+			t.Errorf("%s: nothing was written, want no %q in:\n%s", command, left, log)
+		}
 	}
 	// encode
 	encodeTmp := t.TempDir()
@@ -202,15 +216,7 @@ func TestPicturesCAMBIWindowRefused(t *testing.T) {
 	if err == nil || !strings.Contains(log, "at 1920x160") || !strings.Contains(log, ffmpeg.ErrVMAFCAMBIWindow.Error()) {
 		t.Errorf("encode: want a failure naming 1920x160 and CAMBI's window, got %v\n%s", err, log)
 	}
-	entries, err := os.ReadDir(workingDir(encodeTmp, log))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".mkv") {
-			t.Errorf("encode wrote %s before refusing the source", entry.Name())
-		}
-	}
+	leftNothing("encode", encodeTmp, "*.mkv", log)
 	if _, err := os.Stat(output); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("encode wrote its output (%v)", err)
 	}
@@ -232,9 +238,7 @@ func TestPicturesCAMBIWindowRefused(t *testing.T) {
 			t.Errorf("vmaf: %q printed, the check should have stopped it before\n%s", later, log)
 		}
 	}
-	if reports, err := filepath.Glob(filepath.Join(workingDir(vmafTmp, log), "*.json")); err != nil || len(reports) != 0 {
-		t.Errorf("vmaf wrote a report before refusing the source: %v (%v)", reports, err)
-	}
+	leftNothing("vmaf", vmafTmp, "*.json", log)
 	// the error of the check, as the commands get it: the refusal of the score pass of a model
 	// feeding on CAMBI, and of the banding pass of a v0 model with the CAMBI gate on, each starting
 	// with the window's refusal, which is sptenc's and not libvmaf's
@@ -267,6 +271,35 @@ func TestPicturesCAMBIWindowRefused(t *testing.T) {
 			t.Errorf("checkVMAFPictures with %s: want an error starting with ErrVMAFCAMBIWindow, naming 1920x160 and %s, got %v",
 				tc.setup.model, tc.hint, checkErr)
 		}
+	}
+}
+
+// TestVMAFLeavesNoEmptyTemporaryDirectory runs vmaf for real on files it refuses, a reference of 24
+// frames against a distorted file of 6: nothing is written in its temporary directory before the
+// VMAF pass, so the run removes it for being empty and says nothing of it, where it printed that
+// the directory was left for inspection and sent the user to look at nothing.
+func TestVMAFLeavesNoEmptyTemporaryDirectory(t *testing.T) {
+	encodeTools(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	clip := func(name, duration string) string {
+		return testSegmentDeclaring(t, ctx, dir, name, "testsrc2=size=320x192:rate=24:duration="+duration,
+			"-pix_fmt", "yuv420p10le", "-c:v", "ffv1")
+	}
+	reference, distorted := clip("reference.mkv", "1"), clip("distorted.mkv", "0.25")
+	work := t.TempDir()
+	log, err := runSptenc(t, nil, "--"+debugFlagName, "vmaf", "--"+tmpDirFlagName, work, reference, distorted)
+	if err == nil {
+		t.Fatalf("expected the files refused, the run completed\n%s", log)
+	}
+	if want := "frame count mismatch: reference has 24 frames, distorted has 6 frames"; !strings.Contains(log, want) {
+		t.Fatalf("expected %q in:\n%s", want, log)
+	}
+	if left := "Temporary directory left for inspection"; strings.Contains(log, left) {
+		t.Errorf("nothing was written, expected no %q in:\n%s", left, log)
+	}
+	if dirs, globErr := filepath.Glob(filepath.Join(work, "sptenc-*")); globErr != nil || len(dirs) != 0 {
+		t.Errorf("nothing was written, expected no temporary directory left, got %v (%v)", dirs, globErr)
 	}
 }
 
@@ -594,6 +627,113 @@ func testSegmentDeclaring(t *testing.T, ctx context.Context, dir, name, source s
 	return path
 }
 
+// testSegmentWithAudio makes a segment of the lavfi source given in the pixel format given (FFV1 in
+// Matroska, as testSegment makes them) carrying FLAC audio beside its video, its two streams
+// written in the order asked, and returns its path and the index its video stream sits at, probed
+// and not assumed. The order of the streams of a file is the order of the -map options, which takes
+// a second input: testSegmentDeclaring takes one lavfi source and writes its video first.
+func testSegmentWithAudio(t *testing.T, ctx context.Context, dir, name, source, pixFmt string, audioFirst bool) (string, int) {
+	t.Helper()
+	maps := []string{"-map", "0:v", "-map", "1:a"}
+	if audioFirst {
+		maps = []string{"-map", "1:a", "-map", "0:v"}
+	}
+	options := append([]string{"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.5"}, maps...)
+	path := testSegmentDeclaring(t, ctx, dir, name, source,
+		append(options, "-pix_fmt", pixFmt, "-c:v", "ffv1", "-c:a", "flac")...)
+	stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: path})
+	if err != nil {
+		t.Fatalf("failed to probe %s: %s", name, err)
+	}
+	video := stats.VideoTrack()
+	if video == nil {
+		t.Fatalf("%s holds no video stream", name)
+	}
+	return path, video.Index
+}
+
+// TestProbePreSplitSegmentsVideoStreamIndex probes real segments holding their video at two
+// different indexes: a segment whose video does not sit where the first segment's does is refused,
+// naming both files and both indexes, wherever it sits in the directory. What is refused is a
+// disagreement and not an index: segments all holding their audio first are accepted, their video
+// all at index 1. The concat demuxer matches the streams of its files by index, so the merge of the
+// segments, the reference of the final VMAF, took the odd segment's audio into its video track and
+// left that segment's video out, which nothing compared.
+func TestProbePreSplitSegmentsVideoStreamIndex(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	const source = "testsrc2=size=64x64:rate=24:duration=0.5"
+	seg := func(name string, audioFirst bool) (string, int) {
+		return testSegmentWithAudio(t, ctx, dir, name, source, "yuv420p", audioFirst)
+	}
+	videoFirst, videoFirstIndex := seg("seg_01.mkv", false)
+	videoFirstAgain, _ := seg("seg_02.mkv", false)
+	audioFirst, audioFirstIndex := seg("seg_03.mkv", true)
+	audioFirstAgain, _ := seg("seg_04.mkv", true)
+	audioFirstThird, _ := seg("seg_05.mkv", true)
+	if videoFirstIndex != 0 || audioFirstIndex != 1 {
+		t.Fatalf("the video streams of the segments sit at index %d and %d, want 0 and 1", videoFirstIndex, audioFirstIndex)
+	}
+	for _, segments := range [][]string{{videoFirst, videoFirstAgain}, {audioFirst, audioFirstAgain, audioFirstThird}} {
+		if _, _, err := probePreSplitSegments(ctx, segments, false); err != nil {
+			t.Errorf("%v: %s", segments, err)
+		}
+	}
+	const why = ": the segments of a directory must all hold their video at the same index, the concat demuxer matching the streams of its files by index"
+	for _, tc := range []struct {
+		segments []string
+		refusal  string
+	}{
+		{[]string{videoFirst, audioFirst, videoFirstAgain},
+			"segment seg_03.mkv holds its video as stream 1 where seg_01.mkv holds its video as stream 0" + why},
+		{[]string{audioFirst, videoFirst, audioFirstAgain},
+			"segment seg_01.mkv holds its video as stream 0 where seg_03.mkv holds its video as stream 1" + why},
+	} {
+		if _, _, err := probePreSplitSegments(ctx, tc.segments, false); err == nil || !strings.Contains(err.Error(), tc.refusal) {
+			t.Errorf("want %q, got %v", tc.refusal, err)
+		}
+	}
+}
+
+// TestProbePreSplitSegmentsRefusalOrder probes directories breaking the index of the video stream
+// and another rule at once: the index decides, before the kind of pictures and before everything
+// after it. A segment whose video does not reach the merge makes every later comparison meaningless
+// about what that merge holds, which is why it is compared first of the comparisons with the first
+// segment.
+func TestProbePreSplitSegmentsRefusalOrder(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	const source = "testsrc2=size=64x64:rate=24:duration=0.5"
+	yuv, yuvIndex := testSegmentWithAudio(t, ctx, dir, "seg_01.mkv", source, "yuv420p10le", false)
+	// audio first, and another pixel format than the first segment: a later comparison
+	otherFormat, otherFormatIndex := testSegmentWithAudio(t, ctx, dir, "seg_02.mkv", source, "yuv420p", true)
+	// audio first, and RGB where the first segment is YUV: the comparison right after the index
+	rgb, rgbIndex := testSegmentWithAudio(t, ctx, dir, "seg_03.mkv", source, "gbrp10le", true)
+	if yuvIndex != 0 || otherFormatIndex != 1 || rgbIndex != 1 {
+		t.Fatalf("the video streams of the segments sit at index %d, %d and %d, want 0, 1 and 1",
+			yuvIndex, otherFormatIndex, rgbIndex)
+	}
+	for _, tc := range []struct {
+		segments []string
+		refusal  string
+		absent   string // the refusal of the rule the index comes before
+	}{
+		{segments: []string{yuv, otherFormat}, absent: "pixel format",
+			refusal: "segment seg_02.mkv holds its video as stream 1 where seg_01.mkv holds its video as stream 0"},
+		{segments: []string{yuv, rgb}, absent: "RGB, or all YUV",
+			refusal: "segment seg_03.mkv holds its video as stream 1 where seg_01.mkv holds its video as stream 0"},
+	} {
+		_, _, err := probePreSplitSegments(ctx, tc.segments, false)
+		if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+			t.Errorf("want %q, got %v", tc.refusal, err)
+			continue
+		}
+		if strings.Contains(err.Error(), tc.absent) {
+			t.Errorf("%q: must not say %q, the index decides first", err, tc.absent)
+		}
+	}
+}
+
 // TestProbePreSplitSegmentsColors probes real segments of several color descriptions: a segment
 // declaring another color range, matrix, primaries or transfer than the first one is refused, naming
 // the property, its file and both values, where labels the rest of the code reads as one value are
@@ -714,7 +854,10 @@ func TestProbePreSplitSegmentsFrameRate(t *testing.T) {
 
 // TestProbePreSplitSegmentsNoVideoStream probes a real file holding no video stream: in second
 // position it is refused for what it is, in a YUV directory as in an RGB one, where it reached the
-// encoder in the first case and was refused as holding YUV pictures in the second.
+// encoder in the first case and was refused as holding YUV pictures in the second. In first
+// position nothing is compared with it, checkSourceVideo refusing it after this probe: the chain
+// returns without an error of its own and without reading a stream it does not hold, which the
+// comparisons sitting before the case that switches the others off have to guard themselves.
 func TestProbePreSplitSegmentsNoVideoStream(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -725,6 +868,10 @@ func TestProbePreSplitSegmentsNoVideoStream(t *testing.T) {
 		if _, _, err := probePreSplitSegments(ctx, segments, false); err == nil || !strings.Contains(err.Error(), refusal) {
 			t.Errorf("%v: want %q, got %v", segments, refusal, err)
 		}
+	}
+	// the first segment holding no video stream, a directory this probe goes through to its end
+	if _, _, err := probePreSplitSegments(ctx, []string{audio, yuv}, false); err != nil {
+		t.Errorf("the first segment holding no video stream: %s", err)
 	}
 }
 
