@@ -50,9 +50,13 @@ func kernelAVX(a, pb []float32, c [][]float32, k, j int)
 // the order kk = 0, 1, ..., each product rounded to float32 by a VMULPS before a VADDPS adds it (no
 // fused multiply-add, no rounding override, no mask), into one accumulator starting at +0: the
 // operations of madd in kernelGo, on the same values in the same order, so the same bits. Its
-// instructions are all of AVX512F, the foundation of AVX-512. It checks no bound: a must hold
-// len(c)/16 groups, pb k*4 floats and each row of c j+4 floats (kernel cuts and checks them), and it
-// reads and writes no float outside them.
+// vector instructions are AVX512F ones at 512 bits, but for the five VMOVUPS moving 16 bytes
+// through an X register and VZEROUPPER, VEX forms of plain AVX the dispatch permits, this kernel
+// being chosen on a CPU with AVX2 and AVX512F; the forms it may use are held by
+// avx512KernelProblems, which refuses a mnemonic outside its lists, a mnemonic carrying a suffix,
+// a mask register, an encoded word and an X or Y register the kernel may not name there. It checks
+// no bound: a must hold len(c)/16 groups, pb k*4 floats and each row of c j+4 floats (kernel cuts
+// and checks them), and it reads and writes no float outside them.
 //
 //go:noescape
 func kernelAVX512(a, pb []float32, c [][]float32, k, j int)

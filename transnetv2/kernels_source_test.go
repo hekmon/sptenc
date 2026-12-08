@@ -94,44 +94,208 @@ var avx512OtherMnemonics = []string{
 // maskRegister matches an operand naming an opmask register, K0 to K7.
 var maskRegister = regexp.MustCompile(`(^|[^A-Za-z0-9_])K[0-7]($|[^A-Za-z0-9_])`)
 
-// checkAVX512KernelText checks the text of the AVX-512 kernel in its source, from its TEXT line to
-// the next one or the end of the file: no line holding a ; (one statement a line), no BYTE, WORD,
-// LONG or QUAD directive, and every instruction (a line that is not empty, a label alone, a comment
-// or the TEXT line) one of avx512Mnemonics or avx512OtherMnemonics, its mnemonic without a suffix
-// (no embedded rounding, no suppressed exceptions, no zeroing) and no operand a mask register (no
-// merging). It returns the number of instructions read.
-func checkAVX512KernelText(t *testing.T) int {
-	t.Helper()
-	for mnemonic, feature := range avx512Mnemonics {
-		if feature != "AVX512F" {
-			t.Errorf("avx512Mnemonics: %s listed with %s, not AVX512F", mnemonic, feature)
+// avx512VEXRegisterWidths gives, for each mnemonic of avx512Mnemonics that has a VEX form naming a
+// vector register, the widths of that form: 128 for an X operand, 256 for a Y one. Eleven of the
+// twenty-one have one, ten do not, every form of theirs being EVEX. Read mnemonic by mnemonic in
+// Intel's instruction set reference (325383-057US), and seen in the encodings the Go assembler
+// makes of them (go1.27.4, GOOS=linux GOARCH=amd64): each of the eleven assembles to a VEX
+// instruction (a leading c4 or c5) at the widths listed here, and each of the ten to an EVEX one (a
+// leading 62) at every width it has, VINSERTF64X4 and VEXTRACTF64X4 having none below 512 bits.
+// VPERMPS is the one of the eleven with no 128-bit form, VPERMPS X1, X2, X3 being "invalid
+// instruction", and its 256-bit VEX form is an AVX2 one, as is the register form of VBROADCASTSS,
+// where the memory form of that broadcast is AVX: both are allowed here, this kernel being chosen
+// on a CPU with AVX2 and AVX512F.
+//
+// Why the widths matter: the feature an EVEX form needs follows its vector length (EVEX.L'L), so a
+// narrow EVEX form of an AVX512F instruction needs AVX512VL, which AVX512F does not imply. VMULPS
+// Y20, Y21, Y22 assembles to 62a1542059f4, VMOVUPS (R8), X16 to 62c17c081000 and VPXORD X0, X0, X0
+// to 62f17d08efc0, each EVEX with P2 = 0x20 or 0x08, L'L = 256 or 128 bits, where the 512-bit forms
+// of the same instructions carry P2 = 0x48. A mnemonic that is not in this map has no VEX form
+// naming a vector register at any width, the general-purpose ones of avx512OtherMnemonics
+// included: MOVQ X0, AX, a legacy SSE2 form (66480f7ec0), is refused through it.
+var avx512VEXRegisterWidths = map[string][]int{
+	"VMOVUPS":      {128, 256},
+	"VBROADCASTSS": {128, 256},
+	"VMULPS":       {128, 256},
+	"VADDPS":       {128, 256},
+	"VUNPCKLPS":    {128, 256},
+	"VUNPCKHPS":    {128, 256},
+	"VUNPCKLPD":    {128, 256},
+	"VUNPCKHPD":    {128, 256},
+	"VSHUFPS":      {128, 256},
+	"VPERMILPS":    {128, 256},
+	"VPERMPS":      {256},
+}
+
+// operandWord matches one word of the operands of a statement: the letters, digits and underscores
+// between the characters that separate them, so that a register is read whole and a register
+// pattern is never read inside another word. vectorRegisterWord matches such a word that is a
+// vector register, with its letter and its number. The operands are read word by word rather than
+// by a pattern with boundaries around it, because six of the mnemonics of avx512Mnemonics end in
+// X4, one boundary character away from a register pattern, and because two registers can sit
+// side by side with one separator between them (X4,X5), which a pattern consuming its boundary
+// reads once.
+var (
+	operandWord        = regexp.MustCompile(`[0-9A-Za-z_]+`)
+	vectorRegisterWord = regexp.MustCompile(`^([XYZ])(3[01]|[12]?[0-9])$`)
+)
+
+// avx512NarrowVectorRegister returns the first X or Y register of operands the AVX-512 kernel may
+// not name there and the width of the form it makes, or "" and 0 when it may name every one of
+// them. It may, on either of two conditions:
+//
+//   - the instruction also names a Z register, which makes the narrow operand the lane of a
+//     512-bit form, whatever its number: VINSERTF32X4 $1, X2, Z4, Z4 is 62f35d4818e201,
+//     VEXTRACTF32X4 $1, Z12, X3 is 62737d4819e301, VINSERTF64X4 $1, Y2, Z4, Z4 is 62f3dd481ae201,
+//     VBROADCASTSS X2, Z5 is 62f27d4818ea and VINSERTF32X4 $1, X20, Z4, Z4 is 62b35d4818e401,
+//     each with P2 = 0x48, L'L = 512 bits, so each AVX512F. Of the twenty-one mnemonics of
+//     avx512Mnemonics, the inserts, the extracts and the broadcasts are the only ones the Go
+//     assembler takes with a narrow operand beside a Z register at all, every other one being
+//     "invalid instruction" (VMULPS X1, Z2, Z3, VMOVUPS X1, Z2, VPXORD X1, Z2, Z3, VUNPCKLPS X1,
+//     Z2, Z3, VSHUFPS $1, X1, Z2, Z3, VSHUFF32X4 $1, Y1, Z2, Z3, VPERMPS Y1, Z2, Z3,
+//     VPERMILPS X1, Z2, Z3, VPERMT2PS X1, Z2, Z3, VPERMI2PS Y1, Z2, Z3 and the others of their
+//     shapes, through go tool asm). A Z register is the mark of a lane operand for these
+//     twenty-one and for no others: a mnemonic added to avx512Mnemonics must be checked against
+//     this, by assembling its narrow forms and reading the vector length of each.
+//   - the mnemonic has a VEX form at that width (avx512VEXRegisterWidths) and the register is
+//     numbered below 16. A VEX encoding cannot name a register 16 or above, so an X16 or a Y16 with
+//     no Z beside it is EVEX at a narrow width and needs AVX512VL, which is why the number counts
+//     here and does not in the condition above.
+//
+// The Z register of the first condition is matched on the words of the operands, so a word that
+// reads as a Z register and is no register sets the mark too and turns this rule off for that
+// line: VMOVUPS ·Z0(SB), X16 assembles to 62e17c08100500000000, P2 = 0x08, 128 bits, so
+// AVX512VL, and this function returns "" for it. Such a line is refused all the same, by
+// symbolOperand in avx512KernelProblems and not here, and every other spelling measured either
+// names a symbol too (·Z0<>(SB), $·Z0(SB)) or does not assemble (Z0<>(SB) is "expected end of
+// operand, found <", 0(Z0) "bad address"), while a Z0 written in a // comment or as a label
+// never reaches the operands, the comment being cut and the label stripped before they are
+// read. So no form the assembler takes and this mark lets through is left accepted by this
+// reading, needing more than AVX512F as the one above does; the rule that carries that case is
+// another one.
+//
+// The five VMOVUPS of this kernel on X4 and X12 to X15 are the second condition: they assemble to
+// VEX instructions (VMOVUPS (R8)(DI*1), X4 is c4c178102438 and VMOVUPS X12, (R13)(SI*1) is
+// c4417811643500), plain AVX, which the dispatch permits, this kernel being chosen on a CPU with
+// AVX2 and AVX512F.
+func avx512NarrowVectorRegister(mnemonic, operands string) (string, int) {
+	words := operandWord.FindAllString(operands, -1)
+	for _, word := range words {
+		if m := vectorRegisterWord.FindStringSubmatch(word); m != nil && m[1] == "Z" {
+			return "", 0 // a lane of a 512-bit form
 		}
 	}
-	raw, err := os.ReadFile(avx512KernelFile)
-	if err != nil {
-		t.Fatal(err)
+	widths := avx512VEXRegisterWidths[mnemonic]
+	for _, word := range words {
+		m := vectorRegisterWord.FindStringSubmatch(word)
+		if m == nil || m[1] == "Z" {
+			continue
+		}
+		width := 128
+		if m[1] == "Y" {
+			width = 256
+		}
+		number, _ := strconv.Atoi(m[2])
+		if !slices.Contains(widths, width) || number >= 16 {
+			return word, width
+		}
 	}
+	return "", 0
+}
+
+// avx512KernelProblems reads an assembly source and returns one line per form the AVX-512 kernel
+// may not use, each giving the line of source it was read on, and no line when every instruction is
+// one of the forms the kernel uses. It reads the text of function, from its TEXT line to the next
+// one or the end of the source (as the check of the AVX kernel reads its own), and refuses, of that
+// text and of its TEXT line: a line holding a ; (one statement a line, so that a statement written
+// after the TEXT line's own is read too), a BYTE, WORD, LONG or QUAD directive (an encoded
+// instruction), a mnemonic carrying a suffix (no embedded rounding, no suppressed exceptions, no
+// zeroing), an X or Y register the kernel may not name, the form it makes needing AVX512VL and not
+// AVX512F alone (avx512NarrowVectorRegister), an operand naming an opmask register (K0 to K7, no
+// merging), a jump whose target is not a label of that text, a RET carrying a target, which the
+// assembler turns into a jump to it, a mnemonic outside avx512Mnemonics and avx512OtherMnemonics,
+// and last an operand naming a symbol, which this kernel does nowhere: that refusal comes after the
+// others, so a jump or a RET carrying a symbol is still reported as a jump or a RET. Of the whole
+// source, wherever the line sits, it refuses a #define, an #include that is not exactly
+// #include "textflag.h", a /* */ comment and a DATA or GLOBL directive. Of the text as a whole it
+// refuses a last instruction that is not a RET and a text holding no instruction, and of the source
+// as a whole one holding no TEXT line of function: those three are reported after the lines rather
+// than among them, and the first of them names the line of that last instruction. One problem a
+// line, the first that holds, save that the refusal of the last instruction names its line too.
+//
+// The values of the four rules of the whole source (macroDefinition, macroInclude, blockComment,
+// dataDirective), of the opmask registers (maskRegister), of the jump targets (jumpTarget), of the
+// symbols (symbolOperand) and the mnemonic closing a text (textLastMnemonic) are the ones the
+// reading of the AVX kernel uses, where the measurements behind each are written: they are the
+// lexical mechanics of the Go assembler and of this reading, the same for both sources, where what
+// each kernel may compute with is its own list and its own switch. Both readings must refuse all of
+// them, which TestKernelReadingsShareTheirMechanics holds.
+//
+// The register rule reads the operands and not the encoding the assembler makes of the whole
+// statement, so a line whose mnemonic names a vector register in a form that is not EVEX at all
+// matches it too and is then reported as an EVEX form needing AVX512VL, which is not what that
+// line is: MOVQ X0, AX is 66480f7ec0, a legacy SSE2 instruction, as are MOVQ AX, X0 (66480f6ec0)
+// and MOVQ X0, X1 (f30f7ec8), where VPERMPS X1, X2, X3 is "invalid instruction" to the assembler
+// and has no 128-bit form under any feature (assembled with go tool asm, go1.27.4, GOOS=linux
+// GOARCH=amd64). Such a line is refused either way and is a form this kernel may not hold; only
+// the reason given is the wrong one, as for a DATA or a GLOBL matched outside a directive
+// (dataDirective). The cases of TestAVX512KernelForms that hold such a form expect the problem
+// this reading reports, not a claim about the form.
+//
+// It reads the text, not the instructions the assembler makes of it: an instruction the assembler
+// accepts in a form these lists do not describe, and that their wording lets through, is not
+// caught. It reads one function's text: a second TEXT block of the source is not read, and what it
+// holds is not judged, though control no longer runs into it from this text, whose last instruction
+// must be a RET. It reads that source alone, so what the one include it accepts resolves to is not
+// read here, which TestNoTextflagHeaderBesideTheKernel covers for the directory of the kernels. Of
+// a line outside the text and outside its TEXT line, it reads the four refusals of the whole source
+// alone, and a ; there is not refused: a statement written after one on another function's TEXT
+// line lands in that function, which is a text this reading does not cover. A run of accepted lines
+// that names no symbol and holds no comment is still not judged, as for the AVX kernel.
+func avx512KernelProblems(source, function string) []string {
+	var problems []string
 	text := regexp.MustCompile(`^TEXT\s+·(\w+)\(SB\)`)
 	label := regexp.MustCompile(`^\w+:`)
 	directive := regexp.MustCompile(`\b(BYTE|WORD|LONG|QUAD)\b`)
-	inside, found, instructions := false, false, 0
-	for n, line := range strings.Split(string(raw), "\n") {
-		where := fmt.Sprintf("%s:%d", avx512KernelFile, n+1)
-		if m := text.FindStringSubmatch(line); m != nil {
-			inside = m[1] == avx512KernelFunction
-			found = found || inside
+	inside, found := false, false
+	lastWhere, lastCode, lastMnemonic := "", "", ""
+	for n, line := range strings.Split(source, "\n") {
+		where := fmt.Sprintf("line %d", n+1)
+		if macroDefinition.MatchString(line) {
+			problems = append(problems, fmt.Sprintf("%s: a macro, which could hide an instruction from this reading: %s", where, strings.TrimSpace(line)))
 			continue
+		}
+		if macroInclude.MatchString(line) && strings.TrimSpace(line) != textflagInclude {
+			problems = append(problems, fmt.Sprintf("%s: an include that is not exactly #include \"textflag.h\", which could bring in a macro hiding an instruction from this reading: %s", where, strings.TrimSpace(line)))
+			continue
+		}
+		code, _, _ := strings.Cut(line, "//")
+		code = strings.TrimSpace(code)
+		if blockComment.MatchString(code) {
+			problems = append(problems, fmt.Sprintf("%s: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: %s", where, code))
+			continue
+		}
+		if dataDirective.MatchString(code) {
+			problems = append(problems, fmt.Sprintf("%s: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: %s", where, code))
+			continue
+		}
+		start := text.FindStringSubmatch(line)
+		if start != nil {
+			inside = start[1] == function
+			found = found || inside
 		}
 		if !inside {
 			continue
 		}
-		if strings.Contains(line, ";") {
-			t.Errorf("%s: a ; in the kernel's text, one statement a line: %s", where, strings.TrimSpace(line))
+		if strings.Contains(code, ";") {
+			problems = append(problems, fmt.Sprintf("%s: a ; in the kernel's text, one statement a line: %s", where, code))
+			continue
 		}
-		code, _, _ := strings.Cut(line, "//")
-		code = strings.TrimSpace(code)
+		if start != nil {
+			continue
+		}
 		if directive.MatchString(code) {
-			t.Errorf("%s: an encoded instruction in the kernel's text: %s", where, code)
+			problems = append(problems, fmt.Sprintf("%s: an encoded instruction in the kernel's text: %s", where, code))
 			continue
 		}
 		if l := label.FindString(code); l != "" {
@@ -140,21 +304,232 @@ func checkAVX512KernelText(t *testing.T) int {
 		if code == "" {
 			continue
 		}
-		instructions++
-		mnemonic, operands, _ := strings.Cut(code, " ")
-		switch {
+		mnemonic, operands := code, ""
+		if i := strings.IndexAny(code, " \t"); i != -1 {
+			mnemonic, operands = code[:i], code[i:]
+		}
+		lastWhere, lastCode, lastMnemonic = where, code, mnemonic
+		switch narrow, width := avx512NarrowVectorRegister(mnemonic, operands); {
 		case strings.Contains(mnemonic, "."):
-			t.Errorf("%s: %s carries a suffix: %s", where, mnemonic, code)
+			problems = append(problems, fmt.Sprintf("%s: %s carries a suffix: %s", where, mnemonic, code))
+		case narrow != "":
+			problems = append(problems, fmt.Sprintf("%s: an operand naming %s, which makes this an EVEX instruction at %d bits, a form that needs AVX512VL and not AVX512F alone: %s", where, narrow, width, code))
 		case maskRegister.MatchString(operands):
-			t.Errorf("%s: a mask register operand: %s", where, code)
+			problems = append(problems, fmt.Sprintf("%s: a mask register operand: %s", where, code))
+		case strings.HasPrefix(mnemonic, "J") && !jumpTarget.MatchString(strings.TrimSpace(operands)):
+			problems = append(problems, fmt.Sprintf("%s: a jump whose target is not a label of this text: %s", where, code))
+		case mnemonic == "RET" && strings.TrimSpace(operands) != "":
+			problems = append(problems, fmt.Sprintf("%s: a RET carrying a target, which the assembler turns into a jump to it: %s", where, code))
 		case avx512Mnemonics[mnemonic] == "" && !slices.Contains(avx512OtherMnemonics, mnemonic):
-			t.Errorf("%s: %s is not an instruction the AVX-512 kernel may use: %s", where, mnemonic, code)
+			problems = append(problems, fmt.Sprintf("%s: %s is not an instruction the AVX-512 kernel may use: %s", where, mnemonic, code))
+		case symbolOperand.MatchString(operands):
+			problems = append(problems, fmt.Sprintf("%s: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: %s", where, code))
 		}
 	}
-	if !found {
-		t.Errorf("%s: no TEXT line of %s", avx512KernelFile, avx512KernelFunction)
+	switch {
+	case !found:
+		problems = append(problems, fmt.Sprintf("no TEXT line of %s", function))
+	case lastMnemonic == "":
+		problems = append(problems, fmt.Sprintf("the text of %s holds no instruction, so no %s closes it and control runs on into what the assembler lays after the text", function, textLastMnemonic))
+	case lastMnemonic != textLastMnemonic:
+		problems = append(problems, fmt.Sprintf("%s: the last instruction of this text is not a %s, so control runs on past it into what the assembler lays after the text: %s", lastWhere, textLastMnemonic, lastCode))
 	}
-	return instructions
+	return problems
+}
+
+// TestAVX512KernelForms: the AVX-512 kernel uses the instructions of AVX512F listed in
+// avx512Mnemonics, general-purpose ones, jumps, VZEROUPPER and RET, in the widths AVX512F alone
+// gives them, so that a CPU with AVX2 and AVX512F runs it, and avx512KernelProblems refuses every
+// other form. Each refusal is a case of its own on a literal source, so that the check itself is
+// tested wherever the tests run, amd64 or not, and the last case is the text of
+// kernel_avx512_amd64.s, which must give no problem; every feature of avx512Mnemonics is AVX512F.
+// A form is a mnemonic with the kind and the width of its operands: the widths are refused by the
+// operands (an X or Y register whose form needs AVX512VL, a mask register), the rest by the lists.
+// The cases of the jumps, of the RET and of the two macro directives hold each spelling the
+// assembler accepts of the form they refuse, since a rule written for one spelling of such a form
+// lets the others through; those of the operands naming a symbol hold the spellings written without
+// a /* */ comment, the ones holding one being refused as comments, which the cases of the comment
+// hold for each rule a comment was measured to defeat and for the TEXT line. The cases of the DATA
+// and GLOBL directives hold the four positions measured to assemble, before the TEXT line and after
+// it, after a label and after a ; on another function's TEXT line, and a fifth where a // inside the
+// string literal of a DATA cuts the line at a place the assembler reads no comment, which the
+// directive refuses all the same. Those of the last instruction of the text hold a text ending on
+// another form before another function's text and at the end of the source, past a label, a blank
+// line and a comment, and a text holding no instruction. The cases of the narrow registers hold the
+// two conditions under which the kernel may name one (a lane of a 512-bit form, a VEX form at that
+// width below register 16) and the forms neither condition covers, two of which the reading
+// refuses with a reason that is not theirs: MOVQ X0, AX is a legacy SSE2 form and VPERMPS X1, X2,
+// X3 no form the assembler takes at all, each reported as an EVEX form needing AVX512VL
+// (avx512KernelProblems, where this is written), so what each case holds is the problem reported
+// and not a claim about the form.
+func TestAVX512KernelForms(t *testing.T) {
+	for mnemonic, feature := range avx512Mnemonics {
+		if feature != "AVX512F" {
+			t.Errorf("avx512Mnemonics: %s listed with %s, not AVX512F", mnemonic, feature)
+		}
+	}
+	const header = "TEXT ·kernelAVX512(SB), NOSPLIT, $0-88\n"
+	raw, err := os.ReadFile(avx512KernelFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, source string
+		want         []string
+	}{
+		{"the forms of the kernel", header + `	MOVQ a_base+0(FP), AX
+	VPXORD Z0, Z0, Z0
+	TESTQ DX, DX
+	JZ   store
+kk:
+	VMOVUPS      (R8)(DI*1), X4
+	VINSERTF32X4 $1, (R9)(DI*1), Z4, Z4
+	VBROADCASTSS 0(BX)(DI*1), Z5
+	VMULPS       Z5, Z4, Z9
+	VADDPS       Z9, Z0, Z0
+	JNE          kk
+store:
+	VUNPCKLPS Z1, Z0, Z8   // r0q0 r0q1 r1q0 r1q1, in each block
+	VUNPCKHPD Z11, Z9, Z15
+	VMOVUPS       X12, (R13)(SI*1)
+	VEXTRACTF32X4 $1, Z12, (R13)(SI*1)
+	VZEROUPPER
+	RET
+`, nil},
+		{"an instruction needing AVX512DQ on ZMM registers", header + "\tVXORPS Z0, Z0, Z0\n\tRET\n",
+			[]string{"line 2: VXORPS is not an instruction the AVX-512 kernel may use: VXORPS Z0, Z0, Z0"}},
+		{"a fused multiply-add", header + "\tVFMADD231PS Z1, Z2, Z3\n\tRET\n",
+			[]string{"line 2: VFMADD231PS is not an instruction the AVX-512 kernel may use: VFMADD231PS Z1, Z2, Z3"}},
+		{"a mnemonic carrying a suffix", header + "\tVMULPS.RU_SAE Z5, Z4, Z9\n\tRET\n",
+			[]string{"line 2: VMULPS.RU_SAE carries a suffix: VMULPS.RU_SAE Z5, Z4, Z9"}},
+		{"a mask register", header + "\tVMULPS Z10, Z8, K1, Z14\n\tRET\n",
+			[]string{"line 2: a mask register operand: VMULPS Z10, Z8, K1, Z14"}},
+		{"a mask register on a move", header + "\tVMOVUPS (R8), K1, Z8\n\tRET\n",
+			[]string{"line 2: a mask register operand: VMOVUPS (R8), K1, Z8"}},
+		{"an X register of an instruction that has no VEX form", header + "\tVPXORD X1, X2, X3\n\tRET\n",
+			[]string{"line 2: an operand naming X1, which makes this an EVEX instruction at 128 bits, a form that needs AVX512VL and not AVX512F alone: VPXORD X1, X2, X3"}},
+		{"a Y register of an instruction that has no VEX form", header + "\tVPERMT2PS Y1, Y2, Y3\n\tRET\n",
+			[]string{"line 2: an operand naming Y1, which makes this an EVEX instruction at 256 bits, a form that needs AVX512VL and not AVX512F alone: VPERMT2PS Y1, Y2, Y3"}},
+		{"a Y register numbered 16 or above", header + "\tVMULPS Y20, Y21, Y22\n\tRET\n",
+			[]string{"line 2: an operand naming Y20, which makes this an EVEX instruction at 256 bits, a form that needs AVX512VL and not AVX512F alone: VMULPS Y20, Y21, Y22"}},
+		{"a Y register numbered 16 or above in the destination alone", header + "\tVADDPS Y1, Y2, Y16\n\tRET\n",
+			[]string{"line 2: an operand naming Y16, which makes this an EVEX instruction at 256 bits, a form that needs AVX512VL and not AVX512F alone: VADDPS Y1, Y2, Y16"}},
+		{"an X register numbered 16 or above", header + "\tVMOVUPS (R8), X16\n\tRET\n",
+			[]string{"line 2: an operand naming X16, which makes this an EVEX instruction at 128 bits, a form that needs AVX512VL and not AVX512F alone: VMOVUPS (R8), X16"}},
+		{"a Y register of an instruction whose VEX form is 256-bit alone", header + "\tVPERMPS Y1, Y2, Y3\n\tRET\n", nil},
+		{"an X register of an instruction whose VEX form is 256-bit alone", header + "\tVPERMPS X1, X2, X3\n\tRET\n",
+			[]string{"line 2: an operand naming X1, which makes this an EVEX instruction at 128 bits, a form that needs AVX512VL and not AVX512F alone: VPERMPS X1, X2, X3"}},
+		{"a general-purpose instruction naming a vector register", header + "\tMOVQ X0, AX\n\tRET\n",
+			[]string{"line 2: an operand naming X0, which makes this an EVEX instruction at 128 bits, a form that needs AVX512VL and not AVX512F alone: MOVQ X0, AX"}},
+		{"the lane of an insert", header + "\tVINSERTF32X4 $1, X2, Z4, Z4\n\tRET\n", nil},
+		{"the lane of an insert numbered 16 or above", header + "\tVINSERTF32X4 $1, X20, Z4, Z4\n\tRET\n", nil},
+		{"the lane of an extract", header + "\tVEXTRACTF32X4 $1, Z12, X3\n\tRET\n", nil},
+		{"the lane of an extract of four doubles", header + "\tVEXTRACTF64X4 $1, Z12, Y3\n\tRET\n", nil},
+		{"the register form of a broadcast", header + "\tVBROADCASTSS X2, Z5\n\tRET\n", nil},
+		{"an encoded instruction", header + "\tWORD $0x4f809000 // fmul v0.4s, v0.4s, v0.s[0]\n\tRET\n",
+			[]string{"line 2: an encoded instruction in the kernel's text: WORD $0x4f809000"}},
+		{"an encoded instruction written as a QUAD", header + "\tQUAD $0x9090909090909090\n\tRET\n",
+			[]string{"line 2: an encoded instruction in the kernel's text: QUAD $0x9090909090909090"}},
+		{"a macro", "#define MADD(x, y, z) VMULPS x, y, z\n" + header + "\tRET\n",
+			[]string{"line 1: a macro, which could hide an instruction from this reading: #define MADD(x, y, z) VMULPS x, y, z"}},
+		{"a macro defined with a space after the #", "# define VZEROUPPER VXORPS Z1, Z2, Z3\n" + header + "\tRET\n",
+			[]string{"line 1: a macro, which could hide an instruction from this reading: # define VZEROUPPER VXORPS Z1, Z2, Z3"}},
+		{"an include bringing a macro in", "#include \"textflag.h\"\n#include \"macros.h\"\n" + header + "\tVZEROUPPER\n\tRET\n",
+			[]string{"line 2: an include that is not exactly #include \"textflag.h\", which could bring in a macro hiding an instruction from this reading: #include \"macros.h\""}},
+		{"an include with a space after the #", "#include \"textflag.h\"\n# include \"macros.h\"\n" + header + "\tVZEROUPPER\n\tRET\n",
+			[]string{"line 2: an include that is not exactly #include \"textflag.h\", which could bring in a macro hiding an instruction from this reading: # include \"macros.h\""}},
+		{"an include naming textflag.h in a comment", "#include \"textflag.h\"\n#include \"macros.h\" // not \"textflag.h\"\n" + header + "\tVZEROUPPER\n\tRET\n",
+			[]string{"line 2: an include that is not exactly #include \"textflag.h\", which could bring in a macro hiding an instruction from this reading: #include \"macros.h\" // not \"textflag.h\""}},
+		{"an include naming textflag.h in a block comment", "#include \"textflag.h\"\n#include \"macros.h\" /* \"textflag.h\" */\n" + header + "\tVZEROUPPER\n\tRET\n",
+			[]string{"line 2: an include that is not exactly #include \"textflag.h\", which could bring in a macro hiding an instruction from this reading: #include \"macros.h\" /* \"textflag.h\" */"}},
+		{"a jump to another symbol", header + "\tJMP ·kernelAVX(SB)\n\tRET\n",
+			[]string{"line 2: a jump whose target is not a label of this text: JMP ·kernelAVX(SB)"}},
+		{"a jump through a register", header + "\tJMP AX\n\tRET\n",
+			[]string{"line 2: a jump whose target is not a label of this text: JMP AX"}},
+		{"a jump through a register, tab separated", header + "\tJMP\tR8\n\tRET\n",
+			[]string{"line 2: a jump whose target is not a label of this text: JMP\tR8"}},
+		{"a jump to an absolute address", header + "\tJMP 1\n\tRET\n",
+			[]string{"line 2: a jump whose target is not a label of this text: JMP 1"}},
+		{"a RET carrying another symbol", header + "\tRET ·kernelAVX(SB)\n",
+			[]string{"line 2: a RET carrying a target, which the assembler turns into a jump to it: RET ·kernelAVX(SB)"}},
+		{"a RET carrying a register", header + "\tRET AX\n",
+			[]string{"line 2: a RET carrying a target, which the assembler turns into a jump to it: RET AX"}},
+		{"a RET carrying a register, tab separated", header + "\tRET\tAX\n",
+			[]string{"line 2: a RET carrying a target, which the assembler turns into a jump to it: RET\tAX"}},
+		{"two statements on a line", header + "\tADDQ $16, DI; CMPQ DI, DX\n\tRET\n",
+			[]string{"line 2: a ; in the kernel's text, one statement a line: ADDQ $16, DI; CMPQ DI, DX"}},
+		{"a symbol loaded into a register, the run that takes control out of this text", header + "\tMOVQ $·other(SB), AX\n\tMOVQ AX, (SP)\n\tRET\n",
+			[]string{"line 2: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: MOVQ $·other(SB), AX"}},
+		{"a symbol read by an instruction", header + "\tVMOVUPS mask<>(SB), Z0\n\tRET\n",
+			[]string{"line 2: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: VMOVUPS mask<>(SB), Z0"}},
+		{"a file-local symbol of the package", header + "\tMOVQ $·other<>(SB), AX\n\tRET\n",
+			[]string{"line 2: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: MOVQ $·other<>(SB), AX"}},
+		{"a file-local symbol without the package's middle dot", header + "\tMOVQ $other<>(SB), AX\n\tRET\n",
+			[]string{"line 2: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: MOVQ $other<>(SB), AX"}},
+		{"a symbol named with spaces inside its parentheses", header + "\tMOVQ $·other( SB ), AX\n\tRET\n",
+			[]string{"line 2: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: MOVQ $·other( SB ), AX"}},
+		{"a block comment inside the parentheses of SB, the spelling of that run symbolOperand does not match", header + "\tMOVQ $·other(/*x*/SB), AX\n\tMOVQ AX, (SP)\n\tRET\n",
+			[]string{"line 2: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: MOVQ $·other(/*x*/SB), AX"}},
+		{"a block comment holding a //, which this reading cuts the line at", header + "\tMOVQ $·other(/*//*/SB), AX\n\tRET\n",
+			[]string{"line 2: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: MOVQ $·other(/*"}},
+		{"a block comment opening a statement whose operands sit on the next line", header + "\tVMULPS /* a\n\t// b */ Z10, Z8, K1, Z14\n\tRET\n",
+			[]string{"line 2: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: VMULPS /* a"}},
+		{"a block comment closing on a line of its own, both lines read", header + "\tVMULPS /* a\n\t*/ Z10, Z8, K1, Z14\n\tRET\n",
+			[]string{
+				"line 2: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: VMULPS /* a",
+				"line 3: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: */ Z10, Z8, K1, Z14",
+			}},
+		{"a block comment after the # of a define", "#/*x*/define VZEROUPPER VXORPS Z1, Z2, Z3\n" + header + "\tVZEROUPPER\n\tRET\n",
+			[]string{"line 1: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: #/*x*/define VZEROUPPER VXORPS Z1, Z2, Z3"}},
+		{"a block comment after the # of an include", "#include \"textflag.h\"\n#/*x*/include \"macros.h\"\n" + header + "\tVZEROUPPER\n\tRET\n",
+			[]string{"line 2: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: #/*x*/include \"macros.h\""}},
+		{"a block comment on the TEXT line, which is then no TEXT line this reading finds", "TEXT ·kernelAVX512(SB), NOSPLIT, $0-88 /*x*/\n\tRET\n",
+			[]string{"line 1: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: TEXT ·kernelAVX512(SB), NOSPLIT, $0-88 /*x*/", "no TEXT line of kernelAVX512"}},
+		{"a statement after a ; on the TEXT line", "TEXT ·kernelAVX512(SB), NOSPLIT, $0-88; MOVQ $·other(SB), AX\n\tMOVQ AX, (SP)\n\tRET\n",
+			[]string{"line 1: a ; in the kernel's text, one statement a line: TEXT ·kernelAVX512(SB), NOSPLIT, $0-88; MOVQ $·other(SB), AX"}},
+		{"a constant table written before the TEXT line, and the operand reading it", "DATA mask<>+0(SB)/4, $1.0\nGLOBL mask<>(SB), RODATA, $4\n" + header + "\tVMOVUPS mask<>(SB), Z0\n\tRET\n",
+			[]string{
+				"line 1: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: DATA mask<>+0(SB)/4, $1.0",
+				"line 2: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: GLOBL mask<>(SB), RODATA, $4",
+				"line 4: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: VMOVUPS mask<>(SB), Z0",
+			}},
+		{"a constant table written after the TEXT line", header + "\tRET\n\nDATA mask<>+0(SB)/4, $1.0\nGLOBL mask<>(SB), RODATA, $4\n",
+			[]string{
+				"line 4: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: DATA mask<>+0(SB)/4, $1.0",
+				"line 5: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: GLOBL mask<>(SB), RODATA, $4",
+			}},
+		{"a constant table written after a label, and the operand reading it", "x: DATA mask<>+0(SB)/4, $1.0\ny: GLOBL mask<>(SB), RODATA, $4\n" + header + "\tVMOVUPS mask<>(SB), Z0\n\tRET\n",
+			[]string{
+				"line 1: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: x: DATA mask<>+0(SB)/4, $1.0",
+				"line 2: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: y: GLOBL mask<>(SB), RODATA, $4",
+				"line 4: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: VMOVUPS mask<>(SB), Z0",
+			}},
+		{"a constant table written after a ; on another function's TEXT line, and the operand reading it", "TEXT ·other(SB), NOSPLIT, $0-0; DATA mask<>+0(SB)/4, $1.0; GLOBL mask<>(SB), RODATA, $4\n\tRET\n\n" + header + "\tVMOVUPS mask<>(SB), Z0\n\tRET\n",
+			[]string{
+				"line 1: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: TEXT ·other(SB), NOSPLIT, $0-0; DATA mask<>+0(SB)/4, $1.0; GLOBL mask<>(SB), RODATA, $4",
+				"line 5: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: VMOVUPS mask<>(SB), Z0",
+			}},
+		{"a // inside a string literal, which this reading cuts the line at and the directive refuses all the same", header + "\tMOVQ AX, BX\ny: DATA x<>+0(SB)/2, $\"//\"; VXORPS Z1, Z2, Z3\n\tRET\n",
+			[]string{"line 3: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: y: DATA x<>+0(SB)/2, $\""}},
+		{"a text that does not end with a RET, another function's text next", header + "\tVZEROUPPER\nTEXT ·sneaky(SB), NOSPLIT, $0-0\n\tVXORPS Z1, Z2, Z3\n\tRET\n",
+			[]string{"line 2: the last instruction of this text is not a RET, so control runs on past it into what the assembler lays after the text: VZEROUPPER"}},
+		{"a text that does not end with a RET, at the end of the source", header + "\tVZEROUPPER\n\ndone:\n\t// nothing\n",
+			[]string{"line 2: the last instruction of this text is not a RET, so control runs on past it into what the assembler lays after the text: VZEROUPPER"}},
+		{"a text holding no instruction", header + "\nTEXT ·sneaky(SB), NOSPLIT, $0-0\n\tVXORPS Z1, Z2, Z3\n\tRET\n",
+			[]string{"the text of kernelAVX512 holds no instruction, so no RET closes it and control runs on into what the assembler lays after the text"}},
+		{"a // comment naming a /*, which the assembler reads as no comment", header + "\tVZEROUPPER // /*\n\tRET\n", nil},
+		{"another function's text", header + "\tRET\n\nTEXT ·kernelAVX(SB), NOSPLIT, $0-88\n\tVXORPS Z1, Z2, Z3\n\tRET\n", nil},
+		{"no text of the function", "TEXT ·kernelGo(SB), NOSPLIT, $0-88\n\tRET\n",
+			[]string{"no TEXT line of kernelAVX512"}},
+		{avx512KernelFile, string(raw), nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := avx512KernelProblems(c.source, avx512KernelFunction)
+			if !slices.Equal(got, c.want) {
+				t.Errorf("avx512KernelProblems: expected %q, got %q", c.want, got)
+			}
+		})
+	}
 }
 
 // avxKernel is the AVX kernel: its file, and the function whose text avxMnemonics holds.
@@ -691,6 +1066,82 @@ store:
 	}
 }
 
+// TestKernelReadingsShareTheirMechanics: the two readings of an amd64 kernel's source, the AVX
+// kernel's (avxKernelProblems) and the AVX-512 kernel's (avx512KernelProblems), hold one list and
+// one switch each, since what each kernel may compute with is its own policy; the mechanics of the
+// Go assembler and of the reading itself are the same for both sources, and this holds that both
+// refuse every one of them. The AVX-512 kernel's reading was written from the AVX kernel's and let
+// each of these through for a year: a /* */ comment, which the assembler takes wherever a token
+// separator may go and which hides what it holds from a reading of the text, one spanning lines
+// hiding the operands of a statement behind the // of the next line; a macro and an include, which
+// can put an instruction into the source without writing it there; a ; on the TEXT line of the
+// function, which writes a statement inside the kernel's text; a DATA or GLOBL pair, the constant
+// table of the file, before the TEXT line as after it; a text its RET does not close, control then
+// running on into what the assembler lays after it; and a text holding no instruction at all. A
+// rule one reading gains and the other does not then fails here instead of waiting for a reader.
+//
+// Each case is the text of the function the reading covers, named in its TEXT line, so that one
+// source serves both; the instructions around the mechanic are ones both kernels may use (MOVQ, a
+// RET, VZEROUPPER), so that the problem reported is the mechanic's and not a mnemonic refusal. What
+// is required of each reading is a problem, not which one: the wording of each is its own, and the
+// cases of both forms tests hold what each says. Nothing here reads the assembler: what these texts
+// assemble to is measured on the rules of the two readings, where the reasons of each are written.
+//
+// What this does not pin: each row asks for a problem and not for which one, so a row whose text
+// another rule of the same reading also refuses still passes with the rule it was written for
+// turned off. Measured by disabling one rule at a time in the AVX-512 reading alone: with the
+// refusal of a text holding no instruction off, that row still passes, the neighbouring refusal of
+// a last instruction that is not a RET reporting it, and no row of this table isolates that rule,
+// that neighbour being a catch-all over every last mnemonic that is not a RET, the empty one
+// included; with blockComment off the row of a comment closing on a line of its own passes on
+// "line 3: */ is not an instruction the AVX-512 kernel may use: */ AX, BX", and with dataDirective
+// off the row of a constant table written after the TEXT line passes on "line 4: DATA is not an
+// instruction the AVX-512 kernel may use: DATA mask<>+0(SB)/4, $1.0" (each quoted whole, as the
+// reading reports it, the second row reporting two more problems after that one). Those two rules
+// still fail this table through a sibling row (the six other comment rows, and the table written
+// before the TEXT line), so of the mechanics here only the refusal of a text holding no
+// instruction is left unpinned by every row. What holds each rule of either reading one case at a
+// time, that one included, is TestAVXKernelForms and TestAVX512KernelForms.
+func TestKernelReadingsShareTheirMechanics(t *testing.T) {
+	const header = "TEXT ·%s(SB), NOSPLIT, $0-0\n"
+	for _, c := range []struct{ name, source string }{
+		{"a /* */ comment in an operand", header + "\tMOVQ $·other(/*x*/SB), AX\n\tRET\n"},
+		{"a /* */ comment holding a //", header + "\tMOVQ $·other(/*//*/SB), AX\n\tRET\n"},
+		{"a /* */ comment spanning lines behind a //", header + "\tMOVQ /* a\n\t// b */ AX, BX\n\tRET\n"},
+		{"a /* */ comment closing on a line of its own", header + "\tMOVQ /* a\n\t*/ AX, BX\n\tRET\n"},
+		{"a /* */ comment after the # of a define", "#/*x*/define VZEROUPPER MOVQ AX, BX\n" + header + "\tRET\n"},
+		{"a /* */ comment after the # of an include", "#include \"textflag.h\"\n#/*x*/include \"macros.h\"\n" + header + "\tRET\n"},
+		{"a /* */ comment on the TEXT line", "TEXT ·%s(SB), NOSPLIT, $0-0 /*x*/\n\tRET\n"},
+		{"a macro", "#define MADD(x, y, z) MOVQ x, y\n" + header + "\tRET\n"},
+		{"a macro defined with a space after the #", "# define VZEROUPPER MOVQ AX, BX\n" + header + "\tRET\n"},
+		{"an include that is not textflag.h", "#include \"textflag.h\"\n#include \"macros.h\"\n" + header + "\tRET\n"},
+		{"an include with a space after the #", "#include \"textflag.h\"\n# include \"macros.h\"\n" + header + "\tRET\n"},
+		{"a ; on the TEXT line", "TEXT ·%s(SB), NOSPLIT, $0-0; MOVQ AX, BX\n\tRET\n"},
+		{"a constant table written before the TEXT line", "DATA mask<>+0(SB)/4, $1.0\nGLOBL mask<>(SB), RODATA, $4\n" + header + "\tRET\n"},
+		{"a constant table written after the TEXT line", header + "\tRET\n\nDATA mask<>+0(SB)/4, $1.0\nGLOBL mask<>(SB), RODATA, $4\n"},
+		{"a text no RET closes", header + "\tMOVQ AX, BX\n"},
+		{"a text holding no instruction", header + "\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, reading := range []struct {
+				name, function string
+				problems       func(source, function string) []string
+			}{
+				{"the AVX kernel's reading", avxKernelFunction, avxKernelProblems},
+				{"the AVX-512 kernel's reading", avx512KernelFunction, avx512KernelProblems},
+			} {
+				source := fmt.Sprintf(c.source, reading.function)
+				problems := reading.problems(source, reading.function)
+				if len(problems) == 0 {
+					t.Errorf("%s reports no problem of:\n%s", reading.name, source)
+					continue
+				}
+				t.Logf("%s: %q", reading.name, problems)
+			}
+		})
+	}
+}
+
 // TestNoTextflagHeaderBesideTheKernel: the directory of the kernel sources holds no textflag.h of
 // its own, so that the one include avxKernelProblems accepts resolves to GOROOT's header. The
 // assembler searches the including file's directory before GOROOT, so a textflag.h committed beside
@@ -737,21 +1188,32 @@ func kernelSources(t *testing.T, goarch string) map[string][]string {
 }
 
 // TestKernelsNotFused: (a) the kernels of the build of the tests, built again and disassembled by
-// go tool objdump, hold no fused multiply-add instruction; (b) every instruction a kernel's source writes as
-// an encoded WORD or BYTE is one of encodedInstructions, and the comment after it names the
-// instruction it encodes; (c) the text of the AVX-512 kernel uses only the instructions of AVX512F
-// listed in avx512Mnemonics, general-purpose ones, jumps, VZEROUPPER and RET, without a suffix nor a
-// mask register, one statement a line (checkAVX512KernelText), and on amd64 no instruction of a
-// kernel is left undecoded by the disassembler, which would hide it from (a). The order of the terms
+// go tool objdump, hold no fused multiply-add instruction; (b) every instruction a kernel's source
+// writes as an encoded WORD, BYTE, LONG or QUAD is one of encodedInstructions, and the comment
+// after it names the instruction it encodes, no macro being written in a kernel's source, which
+// could hide such an instruction from this reading; and on amd64 no instruction of a kernel is left
+// undecoded by the disassembler, which would hide it from (a). The forms the texts of the two amd64
+// kernels may hold are read by TestAVXKernelForms and TestAVX512KernelForms. The order of the terms
 // of each output is held by TestKernelEqualsGo and by the SHA-256 of the fixture's probabilities.
-// Needs the go command in the PATH for (a).
+// Needs the go command in the PATH for (a). Two of the forms (b) reads are unverified: no .s file
+// of this package holds a macro written as "# define", with a space after the #, nor a LONG or a
+// QUAD, so nothing exercises either the #\s*define spelling this reads (macroDefinition, where the
+// measurement that a space after the # still defines a macro is written) or the LONG and QUAD of
+// its two patterns, and reverting both to "#define" read literally and to WORD and BYTE alone
+// leaves this test passing. What would exercise them is a case of its own on a literal text, as
+// TestAVXKernelForms and TestAVX512KernelForms have for every rule of theirs, which would mean
+// this reader taking a source rather than reading the files of the package itself.
 func TestKernelsNotFused(t *testing.T) {
 	// (b) the encoded instructions of every kernel source, whatever the architecture
 	files, err := filepath.Glob("*.s")
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded := regexp.MustCompile(`^\s*(WORD|BYTE)\s+\$(\S+)\s*(?://\s*(.*))?$`)
+	encoded := regexp.MustCompile(`^\s*(WORD|BYTE|LONG|QUAD)\s+\$(\S+)\s*(?://\s*(.*))?$`)
+	// the same four words wherever they sit on the line, so that a directive written in a form the
+	// pattern above does not read is reported instead of passed over. No source holds a LONG or a
+	// QUAD, so those two words of both patterns are unverified: see the limit above.
+	directive := regexp.MustCompile(`\b(WORD|BYTE|LONG|QUAD)\b`)
 	words := 0
 	for _, file := range files {
 		goarch := strings.TrimSuffix(file[strings.LastIndex(file, "_")+1:], ".s")
@@ -765,19 +1227,21 @@ func TestKernelsNotFused(t *testing.T) {
 			if strings.HasPrefix(strings.TrimSpace(line), "//") {
 				continue
 			}
-			if strings.Contains(line, "#define") {
-				t.Errorf("%s:%d: a macro, which could hide an encoded instruction from this test", file, n)
+			// macroDefinition reads the # \s* define spelling, a space after the # defining a macro
+			// all the same; no source holds one, so that spelling is unverified: see the limit above.
+			if macroDefinition.MatchString(line) {
+				t.Errorf("%s:%d: a macro, which could hide an encoded instruction from this test: %s", file, n, strings.TrimSpace(line))
 			}
 			m := encoded.FindStringSubmatch(line)
 			if m == nil {
-				if strings.Contains(line, "WORD") || strings.Contains(line, "BYTE") {
+				if directive.MatchString(line) {
 					t.Errorf("%s:%d: an encoded instruction this test does not read: %s", file, n, strings.TrimSpace(line))
 				}
 				continue
 			}
 			words++
-			if m[1] == "BYTE" {
-				t.Errorf("%s:%d: a BYTE, none listed: %s", file, n, strings.TrimSpace(line))
+			if m[1] != "WORD" {
+				t.Errorf("%s:%d: a %s, none listed: %s", file, n, m[1], strings.TrimSpace(line))
 				continue
 			}
 			w, err := strconv.ParseUint(m[2], 0, 32)
@@ -805,9 +1269,6 @@ func TestKernelsNotFused(t *testing.T) {
 		f.Close()
 	}
 	t.Logf("%d encoded instructions read in %d assembly files", words, len(files))
-
-	// (c) the instructions of the AVX-512 kernel, whatever the architecture
-	t.Logf("%s: %d instructions of %s read", avx512KernelFile, checkAVX512KernelText(t), avx512KernelFunction)
 
 	// (a) the disassembly of the kernels of this build
 	sources := kernelSources(t, runtime.GOARCH)

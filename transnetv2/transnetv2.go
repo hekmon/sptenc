@@ -60,12 +60,16 @@
 // every size and offset), TestKernelEqualsGoOnAnyPanelCount (the dispatching kernel against
 // kernelGo over 0 to 9 panels, its inputs left as they were), TestKernelStaysInsideItsSlices and
 // TestKernelReadsInsideItsPages (no access outside the slices given), TestKernelsNotFused (no fused
-// instruction in the disassembly or among the encoded ones, no instruction left undecoded on amd64,
-// and the AVX-512 kernel written with listed AVX512F instructions alone, without rounding override
-// nor mask), TestAVXKernelForms (the AVX kernel written with listed AVX and general-purpose
-// instructions alone, no operand naming a ZMM or a mask register nor an X or Y register numbered 16
-// or above (EVEX, which needs AVX-512), no register form of VBROADCASTSS, no macro and no jump
-// leaving that text, the refusals on literal texts so that they are checked on any architecture),
+// instruction in the disassembly or among the encoded ones, no instruction left undecoded on
+// amd64), TestAVX512KernelForms (the AVX-512 kernel written with listed AVX512F, AVX and
+// general-purpose instructions alone, its AVX-512 forms at 512 bits, without rounding override nor
+// mask, no X or Y register but the lane of a 512-bit form or a VEX form numbered below 16, the
+// refusals on literal texts), TestKernelReadingsShareTheirMechanics (both readings of an amd64
+// kernel's source refusing the mechanics they share), TestAVXKernelForms (the AVX kernel written
+// with listed AVX and general-purpose instructions alone, no operand naming a ZMM or a mask
+// register nor an X or Y register numbered 16 or above (EVEX, which needs AVX-512), no register
+// form of VBROADCASTSS, no macro and no jump leaving that text, the refusals on literal texts so
+// that they are checked on any architecture),
 // TestKernelChosenOnce, TestKernelReported and TestKernelReportCases (what Kernel says, in both
 // builds), TestWithoutAVX (on amd64, the bits and what Kernel says with AVX, AVX2 and AVX512F
 // masked by GODEBUG, all three since masking one of them leaves another kernel chosen),
