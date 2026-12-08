@@ -10,10 +10,11 @@ import (
 
 const (
 	// relayCapacity is the number of bytes the queue of a relay holds: the child scoring the
-	// frames takes 50 frames (194,400 bytes) per window, and a queue of at least that much lets
-	// ffmpeg go on decoding for a whole window whatever the two speeds are (ffmpeg faster, the
-	// queue is full when the child comes back for frames; slower, it is empty and its size does
-	// not matter). 1 MiB is five windows' worth, a round number: more would only hold more frames.
+	// frames scores them by windows of 100 frames (388,800 bytes), advancing by 50, and a queue of
+	// at least one window lets ffmpeg go on decoding for a whole window whatever the two speeds
+	// are (ffmpeg faster, the queue is full when the child comes back for frames; slower, it is
+	// empty and its size does not matter). 1 MiB, a round number of bytes, is 269 whole frames,
+	// 2.69 windows: more would only hold more frames.
 	relayCapacity = 1 << 20
 	// relayChunk is the most bytes a relay hands its destination per Write.
 	relayChunk = 1 << 16
