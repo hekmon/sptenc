@@ -226,6 +226,109 @@ var vectorRegister = regexp.MustCompile(`^[XYZ](3[01]|[12]?[0-9])$`)
 // a capital assembles and is refused here, being a form this kernel does not use.
 var jumpTarget = regexp.MustCompile(`^[a-z]\w*$`)
 
+// symbolOperand matches an operand naming a symbol: Go's assembler names one through the static
+// base pseudo-register, SB, and this holds the spellings that write SB between parentheses —
+// ·name(SB), name(SB), the file-local ·name<>(SB) and name<>(SB), with or without an offset — a
+// space or a tab inside them included (MOVQ $·other( SB ), AX assembles, where sb is "expected
+// pseudo-register"). A /* */ comment inside those parentheses is not matched here: the assembler
+// takes one wherever a token separator may go, so MOVQ $·other(/*x*/SB), AX assembles to the very
+// bytes of MOVQ $·other(SB), AX, and blockComment refuses such a comment anywhere in the source,
+// before this reading reaches an operand. This kernel names a symbol nowhere: it takes its
+// arguments from the stack, through FP, and reads and writes through the registers it loads from
+// there. A file-local symbol is refused with the others, since a file-local TEXT is a function too
+// and this reading covers one text block, so letting those through would leave open the route
+// avxKernelProblems describes.
+//
+// What the refusal costs: it refuses nothing kernel_amd64.s holds today, and this is a test, so no
+// run of sptenc changes with it. What it will refuse one day is a constant table in that file, the
+// DATA and GLOBL pair an instruction then reads, which is likelier to be wanted than that route is
+// to be taken: the instruction reading the table names a symbol and is refused here, and the
+// directives themselves are refused by dataDirective wherever they sit in the source. Adding such
+// a table is then an amendment of those two rules and of the reasons written on them, not a
+// transgression.
+var symbolOperand = regexp.MustCompile(`\(\s*SB\s*\)`)
+
+// blockComment matches the opening or the closing of a /* */ comment, which kernel_amd64.s holds
+// nowhere. The assembler takes such a comment wherever a token separator may go, where this reading
+// reads one statement a line, with a // comment cut off it, so a comment in an operand hides that
+// operand from a rule written on the text of the line: measured with go tool asm (go1.27.4,
+// GOOS=linux GOARCH=amd64), MOVQ $·other(/*x*/SB), AX, MOVQ $·other(SB/*x*/), AX,
+// MOVQ $·other( /* */ SB ), AX and MOVQ $·other(/*//*/SB), AX each assemble to 488d0500000000 with
+// an R_PCREL relocation to the symbol, as MOVQ $·other(SB), AX does, and symbolOperand matches none
+// of them; VBROADCASTSS X8/*x*/, Y10 assembles to c4427d18d0, its AVX2 register form, where
+// vectorRegister reads X8/*x*/ and matches no register. The same comment after the # of a directive
+// hides the directive: #/*x*/define VZEROUPPER VPERMPS Y1, Y2, Y3 defines that macro (the kernel's
+// VZEROUPPER assembled as c4e26d16d9, VPERMPS Y1, Y2, Y3) and #/*x*/include "macros.h" is read as
+// an include (the assembler went looking for that header and failed on opening it), neither
+// matching macroDefinition nor macroInclude. And a comment holding a newline continues the
+// statement across the lines it spans, which is the only continuation the assembler takes (a
+// backslash, a newline inside parentheses, after a comma or after a mnemonic each failed to
+// assemble), so the operands of one instruction can sit on a later line, behind a // this reading
+// cuts off: VMULPS /* a then // b */ Z10, Z8, Z14 assembles to 62513c4859f2, VMULPS Z10, Z8, Z14,
+// which needs AVX512F, where this reading sees a VMULPS without an operand and then an empty line;
+// the mask register, an X or Y register numbered 16 or above and an encoded BYTE were hidden the
+// same way (62517c291000, 62a1542059f4, 90).
+//
+// Refusing the comment refuses that class whole, where teaching each rule to read around one would
+// leave the next rule to write: the line that opens a comment is read and refused whatever follows
+// it, since a comment that opens shows its /* before any // of its line, the assembler taking
+// whichever of the two comes first (VZEROUPPER // /* assembles, leaving no comment open). The line
+// is cut of its // comment before this is matched, so a // comment naming a /* is not refused, as
+// the assembler reads none there.
+//
+// That cut is exact only where // opens a comment, and what saves it from a // written inside a
+// string literal is the assembler and not this rule: y: DATA x<>+0(SB)/2, $"//";
+// VPERMPS Y1, Y2, Y3 written in the text assembles with VPERMPS Y1, Y2, Y3 inside kernelAVX
+// (c4e26d16d9, an instruction AVX2 adds), the assembler reading no comment inside a literal where
+// the cut leaves neither the ; nor the statement after it. The Go assembler takes a string literal
+// in no statement the two lists of this check allow — MOVQ $"ab", AX, VMOVUPS $"ab", Y0,
+// VMULPS $"ab", Y8, Y14, RET $"ab" and ADDQ $"ab", DI are each "unexpected addr1: type=6" and
+// JMP $"ab" is "cannot assemble jump" — so a literal reaches this reading in a DATA directive,
+// which dataDirective refuses wherever it sits and which is what refuses that line, in an #include,
+// refused unless it is exactly textflagInclude, or in a #line, which renumbers and renames the
+// lines after it and writes no instruction (#line 100 "a//b" assembles, the three instructions
+// after it reported by go tool objdump as the lines 99, 100 and 101 of a file named a/b). A
+// statement taking a string literal and holding an instruction after it would not be read: this is
+// a property of the assembler, not a rule here.
+//
+// What the refusal costs: kernel_amd64.s may hold no /* */ comment at all, its prose included, so
+// the comments of its header and of its text stay //; and the lines a comment spanning several of
+// them hides from the assembler are refused although they are not code. It refuses nothing that
+// file holds today, and this is a test, so no run of sptenc changes with it.
+var blockComment = regexp.MustCompile(`/\*|\*/`)
+
+// dataDirective matches the words DATA and GLOBL, the two directives a constant of the file is
+// written as, which sit outside the text of a function and which kernel_amd64.s holds nowhere. It
+// matches words and not statements, so a symbol or a label of either name matches too and is then
+// reported as a directive, which is not what that line is: MOVQ $·DATA(SB), AX and DATA: RET both
+// match (run against the regexp, not assembled), where the first is an operand naming a symbol,
+// which symbolOperand refuses on its own count, and the second a label this kernel does not write,
+// its four being lower case as jumpTarget requires. Such a line is refused either way and is a form
+// the kernel may not hold; only the reason given is the wrong one. A pair written before the
+// TEXT line is outside the lines this reading reads of the text, where a pair written after it is
+// inside them, so the directive is refused wherever it sits, by a rule of its own rather than as a
+// mnemonic the kernel may not use: what reads such a table is an operand naming a symbol, refused
+// by symbolOperand, and the pair it reads is refused here, so that a constant table added to this
+// file makes this check fail and a reader look at it.
+//
+// Wherever it sits is anywhere on the line and not its start: a directive is a statement, and a
+// statement needs not be alone on its line nor begin it. Measured with go tool asm (go1.27.4,
+// GOOS=linux GOARCH=amd64), each of these assembles and defines the constant, go tool nm reporting
+// r mask<1>, where a match anchored at the start of the line reads nothing of either: a label
+// before the directive, x: DATA mask<>+0(SB)/4, $1.0 then y: GLOBL mask<>(SB), RODATA, $4 written
+// before the TEXT line; and another statement before it, TEXT ·other(SB), NOSPLIT, $0-0;
+// DATA mask<>+0(SB)/4, $1.0; GLOBL mask<>(SB), RODATA, $4 on one line, whose own ; this reading
+// does not refuse, that line being another function's TEXT line. The line is cut of its // comment
+// before this is matched, so a comment naming DATA or GLOBL is not refused. RODATA, the flag of a
+// GLOBL, and PCDATA and FUNCDATA hold no match: the word boundary needs a character that is not a
+// word character before DATA.
+//
+// What the refusal costs: it refuses nothing kernel_amd64.s holds today, and this is a test, so no
+// run of sptenc changes with it. What it costs is the constant table itself, later: adding one to
+// this file amends two rules of this check, this one and symbolOperand's, and the reasons written
+// on both, where in a file nothing reads it is a line of assembly and no more.
+var dataDirective = regexp.MustCompile(`\b(DATA|GLOBL)\b`)
+
 // macroDefinition and macroInclude match the two directives of the assembler's preprocessor that
 // can put an instruction into a source without writing it there, however they are spelled: the
 // assembler accepts spaces or a tab between the # and the word, so "# define VZEROUPPER VPERMPS
@@ -241,38 +344,96 @@ var (
 
 const textflagInclude = `#include "textflag.h"`
 
+// textLastMnemonic is the mnemonic the last instruction of the text this reading covers must carry,
+// so that control leaves that text through it and through nothing else. The reading covers one text
+// block and stops at the next TEXT line or at the end of the source, and the assembler lays what
+// follows right after that text: measured with go tool asm (go1.27.4, GOOS=linux GOARCH=amd64), a
+// kernelAVX whose text ends on a VZEROUPPER followed by TEXT ·sneaky(SB), NOSPLIT, $0-0 assembles,
+// go tool nm putting main.kernelAVX at 0x644, where go tool objdump shows its 3 bytes of
+// VZEROUPPER, and main.sneaky at 0x647, where it shows the VPERMPS Y1, Y2, Y3 this kernel may not
+// use; a kernelAVX holding no instruction at all assembles too, and go tool nm then gives
+// main.kernelAVX and main.sneaky the very same address, 0x644. Whether the two stay adjacent once
+// linked was not run: what is read here is that the instructions of the text are not closed by a
+// RET, a form this kernel does not use, and not what a run of them would reach.
+//
+// The last instruction is the last line of the text this reading reads as one: a blank line, a
+// label alone, a line holding a comment alone, a line already refused and continued past, and the
+// lines of what follows the text are none of them. A text holding no instruction has no RET either
+// and is refused as well, where a source holding no TEXT line of the function is refused as that
+// instead, nothing being read of a text that is not there. The mnemonic alone is compared, so a RET
+// carrying a target closes the text for this rule and is refused by the rule of its own, one
+// refusal for that line.
+//
+// What the refusal costs: the last two lines of kernel_amd64.s are the label done: and a RET, so
+// its last instruction is a RET and this refuses nothing that file holds today, and this is a test,
+// so no run of sptenc changes with it. What it costs is a text whose
+// last line is not its RET: one closing a loop with a backward jump, its RET written above, is
+// refused although control leaves it through that RET, and the RET then has to be moved to the end
+// or this rule amended with the reason for it.
+const textLastMnemonic = "RET"
+
 // avxKernelProblems reads an assembly source and returns one line per form the AVX kernel may not
 // use, each giving the line of source it was read on, and no line when every instruction is one of
 // the forms the kernel uses. It reads the text of function, from its TEXT line to the next one or
-// the end of the source (as the check of the AVX-512 kernel reads its own), and refuses: a line
-// holding a ; (one statement a line), a BYTE, WORD, LONG or QUAD directive (an encoded
+// the end of the source (as the check of the AVX-512 kernel reads its own), and refuses, of that
+// text and of its TEXT line: a line holding a ; (one statement a line, so that a statement written
+// after the TEXT line's own is read too), a BYTE, WORD, LONG or QUAD directive (an encoded
 // instruction), an operand naming a ZMM register, an operand naming an X or Y register numbered 16
 // or above, an operand naming an opmask register (K0 to K7), a VBROADCASTSS reading a register
 // instead of memory, a jump whose target is not a label of that text, a RET carrying a target,
 // which the assembler turns into a jump to it (RET ·other(SB) assembles as JMP to that symbol and
-// RET AX as JMP AX, both run through go tool asm), and a mnemonic outside avxMnemonics and
-// avxOtherMnemonics; a #define anywhere in the source, which could hide an instruction from this
-// reading, a line holding an #include that is not exactly #include "textflag.h", which could
-// bring such a macro in from another file, and a source holding no TEXT line of function. One
-// problem a line, the first that holds: a line already refused says nothing more about itself.
+// RET AX as JMP AX, both run through go tool asm), a mnemonic outside avxMnemonics and
+// avxOtherMnemonics, and last an operand naming a symbol, which this kernel does nowhere: that
+// refusal comes after the others, so a jump or a RET carrying a symbol is still reported as a jump
+// or a RET. Of the whole source, wherever the line sits, it refuses a #define, which could hide an
+// instruction from this reading, a line holding an #include that is not exactly
+// #include "textflag.h", which could bring such a macro in from another file, a /* */ comment,
+// which the assembler takes wherever a token separator may go and which hides from this reading
+// what it holds and what a comment spanning lines continues (blockComment), and a DATA or GLOBL
+// directive, the pair a constant table of this file would be written as (dataDirective). Of the
+// text as a whole it refuses a last instruction that is not a RET, a text holding no instruction
+// among those (textLastMnemonic), and of the source as a whole one holding no TEXT line of
+// function: those three are reported after the lines rather than among them, and the first of them
+// names the line of that last instruction. One problem a line, the first that holds: a line already
+// refused says nothing more about itself, save that the refusal of the last instruction names its
+// line too, so a last line refused on another count carries two problems under the same line
+// number (a text whose one instruction is VMULPS Z10, Z8, Z14 gives the ZMM refusal and that one,
+// both on line 2).
 //
 // It reads the text, not the instructions the assembler makes of it: an instruction the assembler
 // accepts in a form these lists do not describe, and that their wording lets through, is not
-// caught. It reads one function's text: a second TEXT block of the source is not read. It reads
-// that source alone, so what the one include it accepts resolves to is not read here: the assembler
+// caught. It reads one function's text: a second TEXT block of the source is not read, and what it
+// holds is not judged, though control no longer runs into it from this text, whose last instruction
+// must be a RET (textLastMnemonic). It reads that source alone, so what the one include it accepts
+// resolves to is not read here: the assembler
 // searches the including file's directory before GOROOT, and a textflag.h placed beside this one
 // shadows GOROOT's, its macros then able to put in place of a listed instruction one the kernel may
 // not use, which go build was seen to do; that include is exempt here and
 // TestNoTextflagHeaderBesideTheKernel holds that the kernels' directory carries no file of that
-// name. And it reads forms, not sequences: a run of listed instructions that loads the address of
-// another symbol, writes it where a bare RET returns to and returns, seen to assemble, takes
-// control out of this text with no single line doing so.
+// name. Of a line outside the text and outside its TEXT line, it reads the four refusals of the
+// whole source alone, and a ; there is not refused: a statement written after one on another
+// function's TEXT line lands in that function, which is a text this reading does not cover
+// (TEXT ·other(SB), NOSPLIT, $0-0; VPERMPS Y1, Y2, Y3 assembled that instruction inside main.other,
+// through go tool asm and go tool objdump).
+//
+// It reads forms and not sequences, and the two ways seen of taking control out of this text are
+// each closed at their door. One is a run of accepted lines, closed by the refusal of an operand
+// naming a symbol: MOVQ $·other(SB), AX, then MOVQ AX, (SP), then a bare RET loads another symbol's
+// address, writes it where that RET returns to and returns there (488d0500000000 with an R_PCREL
+// relocation to the symbol, 48890424 and c3, through go tool asm), three lines this reading
+// accepted one by one. Its first line names a symbol, as every spelling of that route must, and the
+// spellings of it that hide the symbol from symbolOperand hold a /* */ comment, which is refused
+// before any operand is read; a run built from instructions that name no symbol is still not
+// judged. The other is no run at all: the text ending on something else than a RET, control then
+// going on past its last instruction into what the assembler lays after it, closed by
+// textLastMnemonic.
 func avxKernelProblems(source, function string) []string {
 	var problems []string
 	text := regexp.MustCompile(`^TEXT\s+·(\w+)\(SB\)`)
 	label := regexp.MustCompile(`^\w+:`)
 	directive := regexp.MustCompile(`\b(BYTE|WORD|LONG|QUAD)\b`)
 	inside, found := false, false
+	lastWhere, lastCode, lastMnemonic := "", "", ""
 	for n, line := range strings.Split(source, "\n") {
 		where := fmt.Sprintf("line %d", n+1)
 		if macroDefinition.MatchString(line) {
@@ -283,18 +444,29 @@ func avxKernelProblems(source, function string) []string {
 			problems = append(problems, fmt.Sprintf("%s: an include that is not exactly #include \"textflag.h\", which could bring in a macro hiding an instruction from this reading: %s", where, strings.TrimSpace(line)))
 			continue
 		}
-		if m := text.FindStringSubmatch(line); m != nil {
-			inside = m[1] == function
-			found = found || inside
+		code, _, _ := strings.Cut(line, "//")
+		code = strings.TrimSpace(code)
+		if blockComment.MatchString(code) {
+			problems = append(problems, fmt.Sprintf("%s: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: %s", where, code))
 			continue
+		}
+		if dataDirective.MatchString(code) {
+			problems = append(problems, fmt.Sprintf("%s: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: %s", where, code))
+			continue
+		}
+		start := text.FindStringSubmatch(line)
+		if start != nil {
+			inside = start[1] == function
+			found = found || inside
 		}
 		if !inside {
 			continue
 		}
-		code, _, _ := strings.Cut(line, "//")
-		code = strings.TrimSpace(code)
 		if strings.Contains(code, ";") {
 			problems = append(problems, fmt.Sprintf("%s: a ; in the kernel's text, one statement a line: %s", where, code))
+			continue
+		}
+		if start != nil {
 			continue
 		}
 		if directive.MatchString(code) {
@@ -311,6 +483,7 @@ func avxKernelProblems(source, function string) []string {
 		if i := strings.IndexAny(code, " \t"); i != -1 {
 			mnemonic, operands = code[:i], code[i:]
 		}
+		lastWhere, lastCode, lastMnemonic = where, code, mnemonic
 		first, _, _ := strings.Cut(strings.TrimSpace(operands), ",")
 		switch {
 		case zRegister.MatchString(operands):
@@ -327,10 +500,17 @@ func avxKernelProblems(source, function string) []string {
 			problems = append(problems, fmt.Sprintf("%s: a RET carrying a target, which the assembler turns into a jump to it: %s", where, code))
 		case avxMnemonics[mnemonic] == "" && !slices.Contains(avxOtherMnemonics, mnemonic):
 			problems = append(problems, fmt.Sprintf("%s: %s is not an instruction the AVX kernel may use: %s", where, mnemonic, code))
+		case symbolOperand.MatchString(operands):
+			problems = append(problems, fmt.Sprintf("%s: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: %s", where, code))
 		}
 	}
-	if !found {
+	switch {
+	case !found:
 		problems = append(problems, fmt.Sprintf("no TEXT line of %s", function))
+	case lastMnemonic == "":
+		problems = append(problems, fmt.Sprintf("the text of %s holds no instruction, so no %s closes it and control runs on into what the assembler lays after the text", function, textLastMnemonic))
+	case lastMnemonic != textLastMnemonic:
+		problems = append(problems, fmt.Sprintf("%s: the last instruction of this text is not a %s, so control runs on past it into what the assembler lays after the text: %s", lastWhere, textLastMnemonic, lastCode))
 	}
 	return problems
 }
@@ -342,9 +522,18 @@ func avxKernelProblems(source, function string) []string {
 // give no problem; every feature of avxMnemonics is AVX. A form is a mnemonic with the kind and the
 // width of its operands: the widths are refused by the operands (a ZMM register, an X or Y register
 // numbered 16 or above, a mask register, VBROADCASTSS reading a register), the rest by the lists.
-// The cases of the jumps, of the RET and of the two directives hold each spelling the assembler
-// accepts of a form that leaves this text or hides an instruction from it, since a rule written for
-// one spelling of such a form lets the others through.
+// The cases of the jumps, of the RET and of the two macro directives hold each spelling the
+// assembler accepts of the form they refuse, since a rule written for one spelling of such a form
+// lets the others through; those of the operands naming a symbol hold the spellings written without
+// a /* */ comment, the ones holding one being refused as comments, which the cases of the comment
+// hold for each rule a comment was measured to defeat (symbolOperand, vectorRegister, zRegister,
+// macroDefinition, macroInclude) and for the TEXT line. The cases of the DATA and GLOBL directives
+// hold the four positions measured to assemble, before the TEXT line and after it, after a label
+// and after a ; on another function's TEXT line, and a fifth where a // inside the string literal
+// of a DATA cuts the line at a place the assembler reads no comment, which the directive refuses
+// all the same. Those of the last instruction of the text hold a text ending on another form before
+// another function's text and at the end of the source, past a label, a blank line and a comment,
+// and a text holding no instruction.
 func TestAVXKernelForms(t *testing.T) {
 	for mnemonic, feature := range avxMnemonics {
 		if feature != "AVX" {
@@ -426,6 +615,68 @@ store:
 			[]string{"line 2: a RET carrying a target, which the assembler turns into a jump to it: RET\tAX"}},
 		{"two statements on a line", header + "\tADDQ $16, DI; CMPQ DI, DX\n\tRET\n",
 			[]string{"line 2: a ; in the kernel's text, one statement a line: ADDQ $16, DI; CMPQ DI, DX"}},
+		{"a symbol loaded into a register, the run that takes control out of this text", header + "\tMOVQ $·other(SB), AX\n\tMOVQ AX, (SP)\n\tRET\n",
+			[]string{"line 2: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: MOVQ $·other(SB), AX"}},
+		{"a symbol read by an instruction", header + "\tVMOVUPS mask<>(SB), Y0\n\tRET\n",
+			[]string{"line 2: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: VMOVUPS mask<>(SB), Y0"}},
+		{"a file-local symbol of the package", header + "\tMOVQ $·other<>(SB), AX\n\tRET\n",
+			[]string{"line 2: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: MOVQ $·other<>(SB), AX"}},
+		{"a file-local symbol without the package's middle dot", header + "\tMOVQ $other<>(SB), AX\n\tRET\n",
+			[]string{"line 2: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: MOVQ $other<>(SB), AX"}},
+		{"a symbol named with spaces inside its parentheses", header + "\tMOVQ $·other( SB ), AX\n\tRET\n",
+			[]string{"line 2: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: MOVQ $·other( SB ), AX"}},
+		{"a block comment inside the parentheses of SB, the spelling of that run symbolOperand does not match", header + "\tMOVQ $·other(/*x*/SB), AX\n\tMOVQ AX, (SP)\n\tRET\n",
+			[]string{"line 2: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: MOVQ $·other(/*x*/SB), AX"}},
+		{"a block comment holding a //, which this reading cuts the line at", header + "\tMOVQ $·other(/*//*/SB), AX\n\tRET\n",
+			[]string{"line 2: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: MOVQ $·other(/*"}},
+		{"a block comment after the register operand of VBROADCASTSS", header + "\tVBROADCASTSS X8/*x*/, Y10\n\tRET\n",
+			[]string{"line 2: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: VBROADCASTSS X8/*x*/, Y10"}},
+		{"a block comment opening a statement whose operands sit on the next line", header + "\tVMULPS /* a\n\t// b */ Z10, Z8, Z14\n\tRET\n",
+			[]string{"line 2: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: VMULPS /* a"}},
+		{"a block comment closing on a line of its own, both lines read", header + "\tVMULPS /* a\n\t*/ Z10, Z8, Z14\n\tRET\n",
+			[]string{
+				"line 2: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: VMULPS /* a",
+				"line 3: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: */ Z10, Z8, Z14",
+			}},
+		{"a block comment after the # of a define", "#/*x*/define VZEROUPPER VPERMPS Y1, Y2, Y3\n" + header + "\tVZEROUPPER\n\tRET\n",
+			[]string{"line 1: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: #/*x*/define VZEROUPPER VPERMPS Y1, Y2, Y3"}},
+		{"a block comment after the # of an include", "#include \"textflag.h\"\n#/*x*/include \"macros.h\"\n" + header + "\tVZEROUPPER\n\tRET\n",
+			[]string{"line 2: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: #/*x*/include \"macros.h\""}},
+		{"a block comment on the TEXT line, which is then no TEXT line this reading finds", "TEXT ·kernelAVX(SB), NOSPLIT, $0-88 /*x*/\n\tRET\n",
+			[]string{"line 1: a /* */ comment, which the assembler takes wherever a token separator may go and this reading does not follow: TEXT ·kernelAVX(SB), NOSPLIT, $0-88 /*x*/", "no TEXT line of kernelAVX"}},
+		{"a statement after a ; on the TEXT line", "TEXT ·kernelAVX(SB), NOSPLIT, $0-88; MOVQ $·other(SB), AX\n\tMOVQ AX, (SP)\n\tRET\n",
+			[]string{"line 1: a ; in the kernel's text, one statement a line: TEXT ·kernelAVX(SB), NOSPLIT, $0-88; MOVQ $·other(SB), AX"}},
+		{"a constant table written before the TEXT line, and the operand reading it", "DATA mask<>+0(SB)/4, $1.0\nGLOBL mask<>(SB), RODATA, $4\n" + header + "\tVMOVUPS mask<>(SB), Y0\n\tRET\n",
+			[]string{
+				"line 1: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: DATA mask<>+0(SB)/4, $1.0",
+				"line 2: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: GLOBL mask<>(SB), RODATA, $4",
+				"line 4: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: VMOVUPS mask<>(SB), Y0",
+			}},
+		{"a constant table written after the TEXT line", header + "\tRET\n\nDATA mask<>+0(SB)/4, $1.0\nGLOBL mask<>(SB), RODATA, $4\n",
+			[]string{
+				"line 4: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: DATA mask<>+0(SB)/4, $1.0",
+				"line 5: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: GLOBL mask<>(SB), RODATA, $4",
+			}},
+		{"a constant table written after a label, and the operand reading it", "x: DATA mask<>+0(SB)/4, $1.0\ny: GLOBL mask<>(SB), RODATA, $4\n" + header + "\tVMOVUPS mask<>(SB), Y0\n\tRET\n",
+			[]string{
+				"line 1: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: x: DATA mask<>+0(SB)/4, $1.0",
+				"line 2: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: y: GLOBL mask<>(SB), RODATA, $4",
+				"line 4: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: VMOVUPS mask<>(SB), Y0",
+			}},
+		{"a constant table written after a ; on another function's TEXT line, and the operand reading it", "TEXT ·other(SB), NOSPLIT, $0-0; DATA mask<>+0(SB)/4, $1.0; GLOBL mask<>(SB), RODATA, $4\n\tRET\n\n" + header + "\tVMOVUPS mask<>(SB), Y0\n\tRET\n",
+			[]string{
+				"line 1: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: TEXT ·other(SB), NOSPLIT, $0-0; DATA mask<>+0(SB)/4, $1.0; GLOBL mask<>(SB), RODATA, $4",
+				"line 5: an operand naming a symbol, which this kernel does nowhere and through which a run of accepted instructions leaves this text: VMOVUPS mask<>(SB), Y0",
+			}},
+		{"a // inside a string literal, which this reading cuts the line at and the directive refuses all the same", header + "\tMOVQ AX, BX\ny: DATA x<>+0(SB)/2, $\"//\"; VPERMPS Y1, Y2, Y3\n\tRET\n",
+			[]string{"line 3: a DATA or GLOBL directive, which this kernel holds nowhere and this reading does not cover: y: DATA x<>+0(SB)/2, $\""}},
+		{"a text that does not end with a RET, another function's text next", header + "\tVZEROUPPER\nTEXT ·sneaky(SB), NOSPLIT, $0-0\n\tVPERMPS Y1, Y2, Y3\n\tRET\n",
+			[]string{"line 2: the last instruction of this text is not a RET, so control runs on past it into what the assembler lays after the text: VZEROUPPER"}},
+		{"a text that does not end with a RET, at the end of the source", header + "\tVZEROUPPER\n\ndone:\n\t// nothing\n",
+			[]string{"line 2: the last instruction of this text is not a RET, so control runs on past it into what the assembler lays after the text: VZEROUPPER"}},
+		{"a text holding no instruction", header + "\nTEXT ·sneaky(SB), NOSPLIT, $0-0\n\tVPERMPS Y1, Y2, Y3\n\tRET\n",
+			[]string{"the text of kernelAVX holds no instruction, so no RET closes it and control runs on into what the assembler lays after the text"}},
+		{"a // comment naming a /*, which the assembler reads as no comment", header + "\tVZEROUPPER // /*\n\tRET\n", nil},
 		{"another function's text", header + "\tRET\n\nTEXT ·kernelAVX512(SB), NOSPLIT, $0-88\n\tVMULPS Z10, Z8, Z14\n\tRET\n", nil},
 		{"no text of the function", "TEXT ·kernelGo(SB), NOSPLIT, $0-88\n\tRET\n",
 			[]string{"no TEXT line of kernelAVX"}},
