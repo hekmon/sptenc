@@ -40,14 +40,22 @@ var fallbackTests = map[string][]string{
 // package, where go test runs them.
 const pipelinePackage = "../pipeline"
 
-// pipelinePrerequisites are, for each test of the pipeline in fallbackTests, what it skips without,
-// at its top level or in a subtest, as read in pipeline/scenes_transnetv2_test.go: the cancel test
-// looks up pgrep and ps, and both make their clip with ffmpeg (markersClip, and the subtests of the
-// failures that run ffmpeg). The helpers of another package's tests can not be imported, so a
-// change of how those tests skip is followed here by hand.
-var pipelinePrerequisites = map[string][]string{
-	"TestDetectScenesTransNetV2Failures": {"ffmpeg"},
-	"TestDetectScenesTransNetV2Cancel":   {"pgrep", "ps", "ffmpeg"},
+// pipelinePrerequisites returns, for each test of the pipeline in fallbackTests, what it skips
+// without on the platform goos, at its top level or in a subtest, as read in
+// pipeline/scenes_transnetv2_test.go and pipeline/processes_unix_test.go: the cancel test looks up
+// pgrep and ps but on windows, where it lists the processes through the standard library
+// (pipeline/processes_windows_test.go), and both make their clip with ffmpeg (markersClip, and the
+// subtests of the failures that run ffmpeg). The helpers of another package's tests can not be
+// imported, so a change of how those tests skip is followed here by hand.
+func pipelinePrerequisites(goos string) map[string][]string {
+	cancel := []string{"pgrep", "ps", "ffmpeg"}
+	if goos == "windows" {
+		cancel = []string{"ffmpeg"}
+	}
+	return map[string][]string{
+		"TestDetectScenesTransNetV2Failures": {"ffmpeg"},
+		"TestDetectScenesTransNetV2Cancel":   cancel,
+	}
 }
 
 // ffmpegMissing tells whether the tests of the pipeline, run on the platform goos in dir, the
@@ -125,9 +133,9 @@ func TestFallback(t *testing.T) {
 		for _, name := range tests {
 			switch {
 			case skipped(string(output), name):
-				if !skipAccepted(pkg, pipelinePrerequisites[name], missing) {
+				if prerequisites := pipelinePrerequisites(runtime.GOOS)[name]; !skipAccepted(pkg, prerequisites, missing) {
 					t.Errorf("in the build tagged %s, %s skipped: only a test of the pipeline may skip, when this process misses one of its prerequisites too (its prerequisites %v, missing here %v)",
-						fallbackTag, name, pipelinePrerequisites[name], missing)
+						fallbackTag, name, prerequisites, missing)
 				}
 			case !strings.Contains(string(output), "--- PASS: "+name+" "):
 				t.Errorf("in the build tagged %s, %s did not pass", fallbackTag, name)
@@ -141,10 +149,11 @@ func TestFallback(t *testing.T) {
 
 // TestFallbackAcceptsSkips: the skips TestFallback reads in the output of go test, a test's own and
 // one of its subtests at any depth, and not those of another test whose name starts with its name;
-// and the skips it accepts, on literal cases: the cancel test of the pipeline missing pgrep alone,
-// ps alone or ffmpeg alone accepted, missing nothing refused; a test of this package refused with
-// a prerequisite missing; a test of the pipeline with no prerequisite refused with everything
-// missing.
+// and the skips it accepts, on literal cases: the cancel test of the pipeline on linux missing pgrep
+// alone, ps alone or ffmpeg alone accepted, missing nothing refused; on windows, where it needs
+// neither pgrep nor ps, missing ffmpeg accepted, missing pgrep and ps refused; a test of this
+// package refused with a prerequisite missing; a test of the pipeline with no prerequisite refused
+// with everything missing.
 func TestFallbackAcceptsSkips(t *testing.T) {
 	output := "=== RUN   TestA\n--- SKIP: TestA (0.00s)\n" +
 		"=== RUN   TestB\n=== RUN   TestB/case\n=== RUN   TestB/case/deeper\n" +
@@ -155,7 +164,8 @@ func TestFallbackAcceptsSkips(t *testing.T) {
 			t.Errorf("skipped(%q) = %v, want %v", name, got, want)
 		}
 	}
-	cancel := pipelinePrerequisites["TestDetectScenesTransNetV2Cancel"]
+	cancel := pipelinePrerequisites("linux")["TestDetectScenesTransNetV2Cancel"]
+	cancelWindows := pipelinePrerequisites("windows")["TestDetectScenesTransNetV2Cancel"]
 	everything := map[string]bool{"pgrep": true, "ps": true, "ffmpeg": true}
 	for _, c := range []struct {
 		name          string
@@ -168,6 +178,8 @@ func TestFallbackAcceptsSkips(t *testing.T) {
 		{"cancel, ps missing", pipelinePackage, cancel, map[string]bool{"ps": true}, true},
 		{"cancel, ffmpeg missing", pipelinePackage, cancel, map[string]bool{"ffmpeg": true}, true},
 		{"cancel, nothing missing", pipelinePackage, cancel, map[string]bool{"pgrep": false, "ps": false, "ffmpeg": false}, false},
+		{"cancel on windows, ffmpeg missing", pipelinePackage, cancelWindows, map[string]bool{"ffmpeg": true}, true},
+		{"cancel on windows, pgrep and ps missing", pipelinePackage, cancelWindows, map[string]bool{"pgrep": true, "ps": true}, false},
 		{"this package, its prerequisite missing", ".", []string{"ffmpeg"}, everything, false},
 		{"pipeline, no prerequisite", pipelinePackage, nil, everything, false},
 	} {
@@ -268,12 +280,13 @@ func TestFallbackBuilds(t *testing.T) {
 }
 
 // TestStandardLibraryOnly: no file of the package imports "C"; "unsafe" is imported by
-// kernel_pages_test.go alone, the test placing slices against pages without access; and for every
-// target of TestFallbackBuilds, with the kernels and without, the package depends on the standard
-// library alone, but for golang.org/x/sys/cpu on amd64: no other package of this module, its helper
-// transnetv2/cores included, which a program running the network imports apart (the library takes
-// its number of threads as a parameter and probes nothing of the system but the CPU's vector
-// features). Needs the go command in the PATH.
+// kernel_pages_test.go, the test placing slices against pages without access, and by
+// kernel_pages_windows_test.go, which turns the address VirtualAlloc gives into those pages, and by
+// no other file; and for every target of TestFallbackBuilds, with the kernels and without, the
+// package depends on the standard library alone, but for golang.org/x/sys/cpu on amd64: no other
+// package of this module, its helper transnetv2/cores included, which a program running the network
+// imports apart (the library takes its number of threads as a parameter and probes nothing of the
+// system but the CPU's vector features). Needs the go command in the PATH.
 func TestStandardLibraryOnly(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -293,7 +306,7 @@ func TestStandardLibraryOnly(t *testing.T) {
 			switch {
 			case path == "C":
 				t.Errorf("%s: imports \"C\"", fset.Position(spec.Pos()))
-			case path == "unsafe" && name != "kernel_pages_test.go":
+			case path == "unsafe" && name != "kernel_pages_test.go" && name != "kernel_pages_windows_test.go":
 				t.Errorf("%s: imports \"unsafe\"", fset.Position(spec.Pos()))
 			}
 		}

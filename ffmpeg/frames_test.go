@@ -259,18 +259,6 @@ func feedFramesLongClip(t *testing.T, run func(args ...string)) string {
 	return clip
 }
 
-// feedFramesPID returns the PID of the ffmpeg reading path, 0 when there is none, through pgrep
-// and ps (the test is skipped without them).
-func feedFramesPID(t *testing.T, path string) int {
-	t.Helper()
-	output, err := exec.Command("pgrep", "-f", path).Output()
-	if err != nil {
-		return 0
-	}
-	pid, _ := strconv.Atoi(strings.Fields(string(output))[0])
-	return pid
-}
-
 // feedFramesStoppingWriter calls stop on its write number at (from 1) and returns what it returns.
 type feedFramesStoppingWriter struct {
 	at, writes int
@@ -372,31 +360,27 @@ func feedFramesModuleGoroutines() map[string]string {
 	return stacks
 }
 
-// TestFeedFramesStop stops for real the feed of a long clip: the writer failing on its fifth
-// frame, the context cancelled on the third one, the context cancelled while the writer stalls
-// (the reader of a child process which stopped reading), and the context cancelled on the third
-// frame with its cancellation held from the context FeedFrames derives from it (a context type
-// with an AfterFunc method, feedFramesHeldContext, released only once FeedFrames has returned):
-// the order in which a Write returns on the caller's Done before the derived context is
-// cancelled, which the standard library's contexts give only now and then. Held so, the context
-// is also cancelled with a cause of its own, which the error must wrap, and on the last frame of a
-// clip of 3, after which the next read finds the end of the stream: a check of the caller's
-// context made before each Write instead of after it let that call end without an error. Each
-// call returns promptly with its cause (the writer's error, context.Canceled, the caller's own
-// cause), nothing is written after it, the ffmpeg process is gone (reaped: ps does not know it
-// anymore, not even as a zombie; the clip of 3 frames may be written whole and its ffmpeg gone
-// before the last Write looks for it, which is then not checked) and no
-// goroutine is left: neither more goroutines than before the clip was made (taken after it, the
-// count held a goroutine of its ffmpeg run still ending, which hid one left by FeedFrames), nor
-// any goroutine running code of this module or started by it that was not there before. Skipped
-// without pgrep and ps.
+// TestFeedFramesStop stops for real the feed of a long clip: the writer failing on its fifth frame,
+// the context cancelled on the third one, the context cancelled while the writer stalls (the reader
+// of a child process which stopped reading), and the context cancelled on the third frame with its
+// cancellation held from the context FeedFrames derives from it (a context type with an AfterFunc
+// method, feedFramesHeldContext, released only once FeedFrames has returned): the order in which a
+// Write returns on the caller's Done before the derived context is cancelled, which the standard
+// library's contexts give only now and then. Held so, the context is also cancelled with a cause of
+// its own, which the error must wrap, and on the last frame of a clip of 3, after which the next
+// read finds the end of the stream: a check of the caller's context made before each Write instead
+// of after it let that call end without an error. Each call returns promptly with its cause (the
+// writer's error, context.Canceled, the caller's own cause), nothing is written after it, the
+// ffmpeg process is gone (reaped, processLeft: ps does not know it anymore, not even as a zombie,
+// and on windows OpenProcess does not open it; the clip of 3 frames may be written whole and its
+// ffmpeg gone before the last Write looks for it, which is then not checked) and no goroutine is
+// left: neither more goroutines than before the clip was made (taken after it, the count held a
+// goroutine of its ffmpeg run still ending, which hid one left by FeedFrames), nor any goroutine
+// running code of this module or started by it that was not there before. Skipped on Unix without
+// pgrep and ps.
 func TestFeedFramesStop(t *testing.T) {
 	run := feedFramesTestTools(t)
-	for _, bin := range []string{"pgrep", "ps"} {
-		if _, err := exec.LookPath(bin); err != nil {
-			t.Skipf("%s not found: %s", bin, err)
-		}
-	}
+	needsProcessTools(t)
 	errWriter := errors.New("the reader is gone")
 	standard := func(parent context.Context) (context.Context, func(), func()) {
 		ctx, cancel := context.WithCancel(parent)
@@ -447,10 +431,12 @@ func TestFeedFramesStop(t *testing.T) {
 			}
 			ctx, cancel, cleanup := tc.context(t.Context())
 			defer cleanup()
-			var pid int
+			// the ffmpeg reading the clip, looked for while it feeds the frames
+			var found []testProcess
+			var findErr error
 			w := &feedFramesStoppingWriter{at: tc.at}
 			w.stop = func() error {
-				pid = feedFramesPID(t, clip)
+				found, findErr = ffmpegReading(clip)
 				return tc.stop(ctx, cancel)
 			}
 			type result struct {
@@ -480,11 +466,13 @@ func TestFeedFramesStop(t *testing.T) {
 			if elapsed > 3*time.Second {
 				t.Errorf("FeedFrames took %v to return", elapsed)
 			}
-			if pid == 0 && tc.clipFrames == 0 {
-				t.Fatal("no ffmpeg process found while it was feeding the frames")
+			if findErr != nil && tc.clipFrames == 0 {
+				t.Fatalf("no ffmpeg process found while it was feeding the frames: %s", findErr)
 			}
-			if output, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output(); pid != 0 && err == nil {
-				t.Errorf("the ffmpeg process %d is still there (state %s)", pid, strings.TrimSpace(string(output)))
+			if findErr == nil {
+				if state, left := processLeft(t, found[0]); left {
+					t.Errorf("the ffmpeg process %s is still there (state %s)", found[0], state)
+				}
 			}
 			left := func() (stacks []string) {
 				for header, stack := range feedFramesModuleGoroutines() {

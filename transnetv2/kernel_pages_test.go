@@ -1,4 +1,4 @@
-//go:build (darwin || linux) && !transnetv2_nokernels
+//go:build (darwin || linux || windows) && !transnetv2_nokernels
 
 package transnetv2
 
@@ -6,37 +6,20 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
-	"os"
 	"runtime/debug"
-	"syscall"
 	"testing"
 	"unsafe"
 )
 
 // guardedMemory is memory mapped by the test between two pages without access: a slice placed so
 // that it ends on the last byte before the second page, or starts on the first byte after the
-// first one, makes a read or a write past its end, or before its start, fault.
+// first one, makes a read or a write past its end, or before its start, fault. newGuardedMemory,
+// which maps it, is in kernel_pages_unix_test.go (mmap) and kernel_pages_windows_test.go
+// (VirtualAlloc).
 type guardedMemory struct {
 	mem   []byte
 	page  int
 	inner []byte // the accessible pages
-}
-
-func newGuardedMemory(t *testing.T, size int) *guardedMemory {
-	t.Helper()
-	page := os.Getpagesize()
-	inner := (size + page - 1) / page * page
-	mem, err := syscall.Mmap(-1, 0, inner+2*page, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = syscall.Munmap(mem) })
-	for _, guard := range [][]byte{mem[:page], mem[page+inner:]} {
-		if err = syscall.Mprotect(guard, syscall.PROT_NONE); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return &guardedMemory{mem: mem, page: page, inner: mem[page : page+inner]}
 }
 
 // place returns where a slice of size bytes starts: against the second guard page (atEnd), or

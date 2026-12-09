@@ -3,30 +3,21 @@ package ffmpeg
 import (
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"testing"
 )
 
 // TestHEVCVideoToolboxEncodeQPOneAtATime checks that the hevc_videotoolbox encodes of the process
-// never overlap (see HEVCVideoToolboxEncodeQP), through an ffmpeg that fails when another one runs.
+// never overlap (see HEVCVideoToolboxEncodeQP), through an ffmpeg that fails when another one runs
+// (the test binary, fakeFFmpegLock).
 func TestHEVCVideoToolboxEncodeQPOneAtATime(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the fake ffmpeg is a shell script")
-	}
 	dir := t.TempDir()
 	running := filepath.Join(dir, "running")
-	fake := filepath.Join(dir, "ffmpeg")
-	// mkdir is atomic: it fails while another fake ffmpeg holds the directory
-	script := fmt.Sprintf("#!/bin/sh\nmkdir %q 2>/dev/null || exit 3\nsleep 0.3\nrmdir %q\n", running, running)
-	if err := os.WriteFile(fake, []byte(script), 0755); err != nil {
-		t.Fatal(err)
-	}
+	useFakeFFmpeg(t, fakeFFmpegLock, running)
 	// The fake does fail one of two runs at once
-	first, second := exec.Command(fake), exec.Command(fake)
+	first, second := exec.Command(FFMPEGBinary), exec.Command(FFMPEGBinary)
 	if err := first.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -38,8 +29,6 @@ func TestHEVCVideoToolboxEncodeQPOneAtATime(t *testing.T) {
 		t.Fatalf("the fake ffmpeg should fail exactly one of two runs at once, got %v and %v", firstErr, secondErr)
 	}
 	// Encodes started together run one after the other
-	defer func(binary string) { FFMPEGBinary = binary }(FFMPEGBinary)
-	FFMPEGBinary = fake
 	errs := make([]error, 4)
 	var wg sync.WaitGroup
 	for i := range errs {

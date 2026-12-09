@@ -708,7 +708,8 @@ func TestVMAFProbeSize(t *testing.T) {
 	}
 	// the window is refused without starting ffmpeg: with an ffmpeg that does not exist, the
 	// sentinel comes back, where a size the window fits fails to start it
-	defer func(binary string) { FFMPEGBinary = binary }(FFMPEGBinary)
+	binary := FFMPEGBinary
+	t.Cleanup(func() { FFMPEGBinary = binary }) // after useFakeFFmpeg's, cleanups running last first
 	FFMPEGBinary = filepath.Join(t.TempDir(), "no-ffmpeg")
 	probe := func(width, height int) error {
 		_, err := VMAFProbe(ctx, VMAFProbeConfig{Model: VMAFModelFHD, ModelCAMBI: true, Measures: original,
@@ -722,17 +723,10 @@ func TestVMAFProbeSize(t *testing.T) {
 		t.Errorf("1864x160 without ffmpeg: want the failure to start it, got %v", err)
 	}
 	// nor started at all, rather than started and its outcome replaced: an ffmpeg standing in for
-	// the real one leaves a mark when it runs, absent after 1920x160, there after 1864x160 (unix
-	// only: the stand-in is a script)
-	if runtime.GOOS == "windows" {
-		return
-	}
-	standIn := t.TempDir()
-	mark := filepath.Join(standIn, "started")
-	FFMPEGBinary = filepath.Join(standIn, "ffmpeg")
-	if err := os.WriteFile(FFMPEGBinary, []byte(fmt.Sprintf("#!/bin/sh\n: > %q\nexit 1\n", mark)), 0755); err != nil {
-		t.Fatal(err)
-	}
+	// the real one (the test binary, fakeFFmpegMark) leaves a mark when it runs and fails, absent
+	// after 1920x160, there after 1864x160
+	mark := filepath.Join(t.TempDir(), "started")
+	useFakeFFmpeg(t, fakeFFmpegMark, mark)
 	if err := probe(1920, 160); !errors.Is(err, ErrVMAFCAMBIWindow) {
 		t.Errorf("1920x160 with a stand-in ffmpeg: want ErrVMAFCAMBIWindow, got %v", err)
 	}
@@ -755,7 +749,8 @@ const speedTooSmallOutput = "libvmaf ERROR SpEED: image too small, operating wid
 // crashed after it, one of a probe refused by CAMBI without it (vmaf_v1.0.16_3d0h at 16x16, same
 // build), and one built from the real line among other lines, as a run ending successfully would
 // print it. A fake ffmpeg then prints the line, writes a complete report and exits successfully:
-// the probe fails all the same, and succeeds without the line (unix only: the fake is a script).
+// the probe fails all the same, and succeeds without the line (the fake is the test binary,
+// fakeFFmpegReport).
 func TestVMAFTooSmallLine(t *testing.T) {
 	const speedLine = "libvmaf ERROR SpEED: image too small, operating width or height is 0"
 	for _, tc := range []struct {
@@ -770,9 +765,6 @@ func TestVMAFTooSmallLine(t *testing.T) {
 			t.Errorf("%s: want %q, got %q", tc.name, tc.line, got)
 		}
 	}
-	if runtime.GOOS == "windows" {
-		t.Skip("the fake ffmpeg is a shell script")
-	}
 	dir := t.TempDir()
 	report := filepath.Join(dir, "complete.json")
 	if err := os.WriteFile(report, []byte(`{"version": "3.2.0", "frames": [`+
@@ -780,27 +772,18 @@ func TestVMAFTooSmallLine(t *testing.T) {
 		`"pooled_metrics": {"vmaf": {"min": 100.0, "max": 100.0, "mean": 100.0, "harmonic_mean": 100.0}}, "aggregate_metrics": {}}`), 0644); err != nil {
 		t.Fatal(err)
 	}
-	fake := func(name, stderr string) string {
-		path := filepath.Join(dir, name)
-		script := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in *log_path=*) p=$(printf '%%s' \"$a\" | sed 's/.*log_path=\\(.*\\):n_threads=.*/\\1/');; esac; done\n"+
-			"cp %q \"$p\" || exit 9\nprintf '%%s' %q >&2\nexit 0\n", report, stderr)
-		if err := os.WriteFile(path, []byte(script), 0755); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-	defer func(binary string) { FFMPEGBinary = binary }(FFMPEGBinary)
+	useFakeFFmpeg(t, fakeFFmpegReport, report)
 	reports := t.TempDir()
 	probe := func() error {
 		_, err := VMAFProbe(context.Background(), VMAFProbeConfig{Model: VMAFModelPhone, ModelCAMBI: true,
 			Measures: VMAFMeasures{Original: true}, Width: 320, Height: 180, ReportDir: reports})
 		return err
 	}
-	FFMPEGBinary = fake("ffmpeg-quiet", "")
+	t.Setenv(fakeFFmpegStderrEnv, "")
 	if err := probe(); err != nil {
 		t.Fatalf("the fake ffmpeg's report should pass the probe without the line: %v", err)
 	}
-	FFMPEGBinary = fake("ffmpeg-too-small", speedLine)
+	t.Setenv(fakeFFmpegStderrEnv, speedLine)
 	err := probe()
 	if !errors.Is(err, ErrVMAFPicturesTooSmall) || errors.Is(err, ErrVMAFCAMBIWindow) {
 		t.Fatalf("want ErrVMAFPicturesTooSmall from a successful run printing the line, got %v", err)

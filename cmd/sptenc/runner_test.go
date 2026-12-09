@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,31 +23,6 @@ import (
 
 	"github.com/hekmon/processpriority"
 )
-
-// childrenOfTest returns the PIDs of the processes whose parent is the test process, those ended
-// and not waited for (zombies) included: pgrep lists them by their parent.
-func childrenOfTest(t *testing.T) []string {
-	t.Helper()
-	output, err := exec.Command("pgrep", "-P", strconv.Itoa(os.Getpid())).Output()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			return nil // none
-		}
-		t.Fatalf("pgrep: %s", err)
-	}
-	return strings.Fields(string(output))
-}
-
-// needsProcessTools skips the test without pgrep and ps.
-func needsProcessTools(t *testing.T) {
-	t.Helper()
-	for _, bin := range []string{"pgrep", "ps"} {
-		if _, err := exec.LookPath(bin); err != nil {
-			t.Skipf("%s not found: %s", bin, err)
-		}
-	}
-}
 
 // sptencGoroutines returns the stacks of the goroutines, the caller's aside, running code of sptenc
 // or started by it, by their header ("goroutine N").
@@ -107,27 +81,9 @@ func nothingLeft(t *testing.T, name string, before goroutinesBefore) {
 	if stacks := left(); len(stacks) > 0 {
 		t.Errorf("%s: %d goroutines of sptenc left:\n%s", name, len(stacks), strings.Join(stacks, "\n\n"))
 	}
-	if children := childrenOfTest(t); len(children) > 0 {
+	if children := childrenLeft(t); len(children) > 0 {
 		t.Errorf("%s: processes left, child of the test: %v", name, children)
 	}
-}
-
-// killChildrenOnFailure kills, once the test ended failed, the processes left as children of the
-// test: a child of a run that did not return would otherwise outlive the test binary.
-func killChildrenOnFailure(t *testing.T) {
-	t.Helper()
-	t.Cleanup(func() {
-		if !t.Failed() {
-			return
-		}
-		for _, pid := range childrenOfTest(t) {
-			if n, err := strconv.Atoi(pid); err == nil {
-				if process, err := os.FindProcess(n); err == nil {
-					_ = process.Kill()
-				}
-			}
-		}
-	})
 }
 
 // framesFeed returns a feed writing frames one per write, counting in fed the frames each write
@@ -333,7 +289,7 @@ func TestRunnerCancelKillsTheChild(t *testing.T) {
 	if len(children) != 1 {
 		t.Fatalf("expected the child alone as a child of the test, got %v", children)
 	}
-	pid, err := strconv.Atoi(children[0])
+	pid, err := processID(children[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,8 +308,8 @@ func TestRunnerCancelKillsTheChild(t *testing.T) {
 	if !feedReturned.Load() {
 		t.Error("the run returned before the feed")
 	}
-	if output, err := exec.Command("ps", "-o", "stat=", "-p", children[0]).Output(); err == nil {
-		t.Errorf("the child %s is still there (state %s)", children[0], strings.TrimSpace(string(output)))
+	if state, left := processLeft(t, children[0]); left {
+		t.Errorf("the child %s is still there (state %s)", children[0], state)
 	}
 	nothingLeft(t, "cancel", before)
 }
@@ -362,7 +318,7 @@ func TestRunnerCancelKillsTheChild(t *testing.T) {
 // pipeline.DetectScenesTransNetV2 given the runner, ffmpeg decoding a clip and the child scoring
 // its first window for ever, once the feed reported frames: it ends with the cancellation within
 // 10 seconds, ffmpeg and the child gone and waited for, no goroutine left. Skipped without ffmpeg,
-// pgrep or ps.
+// and on Unix without pgrep or ps.
 func TestDetectScenesCancelKillsTheChild(t *testing.T) {
 	needsProcessTools(t)
 	killChildrenOnFailure(t)
@@ -399,11 +355,11 @@ func TestDetectScenesCancelKillsTheChild(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("no frame reported within 30 s")
 	}
-	output, err := exec.Command("pgrep", "-f", clip).Output()
+	found, err := ffmpegReading(clip)
 	if err != nil {
 		t.Fatalf("no ffmpeg process found once frames were reported: %s", err)
 	}
-	pids := append(strings.Fields(string(output)), childrenOfTest(t)...)
+	pids := append(found, childrenOfTest(t)...)
 	cancel()
 	select {
 	case err = <-done:
@@ -414,8 +370,8 @@ func TestDetectScenesCancelKillsTheChild(t *testing.T) {
 		t.Errorf("expected the cancellation, got %v", err)
 	}
 	for _, pid := range pids {
-		if output, err := exec.Command("ps", "-o", "stat=", "-p", pid).Output(); err == nil {
-			t.Errorf("the process %s is still there (state %s)", pid, strings.TrimSpace(string(output)))
+		if state, left := processLeft(t, pid); left {
+			t.Errorf("the process %s is still there (state %s)", pid, state)
 		}
 	}
 	nothingLeft(t, "cancel", before)

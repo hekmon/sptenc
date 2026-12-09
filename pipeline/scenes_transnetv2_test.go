@@ -292,19 +292,16 @@ func sptencGoroutines() map[string]string {
 	return stacks
 }
 
-// TestDetectScenesTransNetV2Cancel cancels for real the detection of a clip while a window is
-// being scored (the scorer blocked until released): the detection waits for that window, then
-// ends with the context's error, the scorer is not called again, ffmpeg is reaped (ps does not
-// know its PID anymore, not even as a zombie) and no goroutine is left: neither more goroutines
-// than before the clip was made (taken after it, the count held a goroutine of its ffmpeg run
-// still ending, which hid one left by the detection), nor any goroutine running code of sptenc or
-// started by it that was not there before. Skipped without pgrep and ps.
+// TestDetectScenesTransNetV2Cancel cancels for real the detection of a clip while a window is being
+// scored (the scorer blocked until released): the detection waits for that window, then ends with
+// the context's error, the scorer is not called again, ffmpeg is reaped (processLeft: ps does not
+// know its PID anymore, not even as a zombie; on windows OpenProcess does not open it) and no
+// goroutine is left: neither more goroutines than before the clip was made (taken after it, the
+// count held a goroutine of its ffmpeg run still ending, which hid one left by the detection), nor
+// any goroutine running code of sptenc or started by it that was not there before. Skipped on Unix
+// without pgrep and ps.
 func TestDetectScenesTransNetV2Cancel(t *testing.T) {
-	for _, bin := range []string{"pgrep", "ps"} {
-		if _, err := exec.LookPath(bin); err != nil {
-			t.Skipf("%s not found: %s", bin, err)
-		}
-	}
+	needsProcessTools(t)
 	goroutines := runtime.NumGoroutine()
 	sptencBefore := sptencGoroutines()
 	path := markersClip(t, 400, map[int]byte{23: 255, 161: 200, 301: 220})
@@ -332,11 +329,10 @@ func TestDetectScenesTransNetV2Cancel(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("no window scored within 20 s")
 	}
-	output, err := exec.Command("pgrep", "-f", path).Output()
+	pids, err := ffmpegReading(path)
 	if err != nil {
 		t.Fatalf("no ffmpeg process found while the first window was scored: %s", err)
 	}
-	pids := strings.Fields(string(output))
 	cancel()
 	// the window in progress is awaited: nothing returns while it is scored
 	select {
@@ -357,8 +353,8 @@ func TestDetectScenesTransNetV2Cancel(t *testing.T) {
 		t.Errorf("the scorer was called %d times, once expected", n)
 	}
 	for _, pid := range pids {
-		if output, err := exec.Command("ps", "-o", "stat=", "-p", pid).Output(); err == nil {
-			t.Errorf("the ffmpeg process %s is still there (state %s)", pid, strings.TrimSpace(string(output)))
+		if state, left := processLeft(t, pid); left {
+			t.Errorf("the ffmpeg process %s is still there (state %s)", pid, state)
 		}
 	}
 	left := func() (stacks []string) {
