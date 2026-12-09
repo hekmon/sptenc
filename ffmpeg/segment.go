@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hekmon/sptenc/internal/childprocess"
 
 	"github.com/hekmon/processpriority"
 )
@@ -66,7 +67,7 @@ func Segment(ctx context.Context, config SegmentConfig) (err error) {
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Scene splitting with: %s", getPrintableCMDLine(FFMPEGBinary, args)))
 	}
-	cmd := exec.CommandContext(ctx, FFMPEGBinary, args...)
+	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
 	// Prepare output handling
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {

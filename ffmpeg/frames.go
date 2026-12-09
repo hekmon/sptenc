@@ -6,10 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hekmon/sptenc/internal/childprocess"
 
 	"github.com/hekmon/processpriority"
 )
@@ -240,7 +241,7 @@ func FeedFrames(ctx context.Context, config FeedFramesConfig) (frames int, err e
 	// FFMPEG IS KILLED
 	cmdCtx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	cmd := exec.CommandContext(cmdCtx, FFMPEGBinary, args...)
+	cmd := childprocess.CommandContext(cmdCtx, FFMPEGBinary, args...)
 	// Prepare output handling: stdout for the frames, stderr for the changes and the errors
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {

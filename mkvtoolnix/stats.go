@@ -7,10 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/hekmon/sptenc/internal/childprocess"
 
 	"github.com/hekmon/processpriority"
 )
@@ -40,7 +41,7 @@ func GenerateMKVStats(ctx context.Context, config GenerateMKVStatsConfig) (err e
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Generate MKV statistics tag with: %s \"%s\"", MKVPropEdit, strings.Join(args, "\" \"")))
 	}
-	cmd := exec.CommandContext(ctx, MKVPropEdit, args...)
+	cmd := childprocess.CommandContext(ctx, MKVPropEdit, args...)
 	// Prepare output handling
 	outputPipe, err := cmd.StdoutPipe()
 	if err != nil {

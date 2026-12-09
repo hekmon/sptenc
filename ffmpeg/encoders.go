@@ -5,9 +5,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strings"
+
+	"github.com/hekmon/sptenc/internal/childprocess"
 )
 
 // Encoder is an FFmpeg encoder identifier (e.g. "libx265").
@@ -91,7 +92,7 @@ func GetCPURelative(encoder Encoder) (cpuRelative Encoder, alreadyCPU bool) {
 // GetEncoders runs ffmpeg -encoders and parses its output.
 func GetEncoders(ctx context.Context) (info EncodersInfo, err error) {
 	args := []string{"-encoders"}
-	cmd := exec.CommandContext(ctx, FFMPEGBinary, args...)
+	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

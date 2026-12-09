@@ -32,7 +32,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -41,6 +40,7 @@ import (
 
 	"github.com/hekmon/sptenc/core"
 	"github.com/hekmon/sptenc/ffmpeg"
+	"github.com/hekmon/sptenc/internal/childprocess"
 	"github.com/hekmon/sptenc/pipeline"
 )
 
@@ -51,6 +51,11 @@ const (
 )
 
 func main() {
+	// Before any process is started, as sptenc's main does: on Windows, the job that ends the
+	// encodes and the ffmpegs this program starts when it ends, killed without notice included
+	if err := childprocess.SetUpProcess(); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to make the processes this program starts end with it: %v\n", err)
+	}
 	os.Exit(check())
 }
 
@@ -197,12 +202,12 @@ func describe(path string) (er encodeResult, err error) {
 		return
 	}
 	er.size = info.Size()
-	md5, err := exec.Command(ffmpeg.FFMPEGBinary, "-loglevel", "error", "-i", path, "-map", "0:v:0", "-f", "md5", "-").Output()
+	md5, err := childprocess.Command(ffmpeg.FFMPEGBinary, "-loglevel", "error", "-i", path, "-map", "0:v:0", "-f", "md5", "-").Output()
 	if err != nil {
 		return er, fmt.Errorf("failed to decode %s: %w", path, err)
 	}
 	er.pictures = strings.TrimPrefix(strings.TrimSpace(string(md5)), "MD5=")
-	flags, err := exec.Command(ffmpeg.FFProbeBinary, "-v", "error", "-select_streams", "v:0",
+	flags, err := childprocess.Command(ffmpeg.FFProbeBinary, "-v", "error", "-select_streams", "v:0",
 		"-show_entries", "packet=flags", "-of", "csv=p=0", path).Output()
 	if err != nil {
 		return er, fmt.Errorf("failed to read the packets of %s: %w", path, err)
@@ -250,7 +255,7 @@ func verdict(encoder ffmpeg.Encoder, alone, together []encodeResult) (summary st
 
 // run starts a program, its output on ours, and waits for it.
 func run(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
+	cmd := childprocess.Command(name, args...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }

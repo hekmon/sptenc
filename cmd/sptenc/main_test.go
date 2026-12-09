@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hekmon/sptenc/internal/childprocess"
 	"github.com/hekmon/sptenc/transnetv2"
 
 	"github.com/urfave/cli/v3"
@@ -218,9 +219,18 @@ func holdThreads(value string) {
 
 // TestMain runs, by the first argument or the environment of the test binary, the child process
 // of a detection (runChild), the child holding its threads (sptencHoldThreadsEnv), sptenc itself
-// (sptencMainEnv), the start-up of a command (sptencBeforeEnv), or the tests. The child comes
-// first, whatever the environment: a detection run by a test starts the test binary itself
-// (os.Executable), which must run the child command and never the tests, again and again.
+// (sptencMainEnv), the start-up of a command (sptencBeforeEnv), the parent of a process acting as
+// sptenc (sptencParentEnv), or the tests. The child comes first, whatever the environment: a
+// detection run by a test starts the test binary itself (os.Executable), which must run the child
+// command and never the tests, again and again.
+//
+// Before the start-up of a command, the parent and the tests, it sets the process up as main does
+// (childprocess.SetUpProcess: on Windows, the job ending every process it starts when it ends), so
+// that a test binary ending without notice, or by its own timeout, takes the processes it started
+// acting as sptenc with it. Not before sptenc itself, the child and the threads: sptenc runs main,
+// which sets itself up, and a set-up here would hide the one main makes from the test of it
+// (TestChildrenEndWithSptenc); the child runs main too, which sets up nothing for it, sptenc's job
+// holding it already (setsUpProcess).
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == probabilitiesCommandName {
 		runChild()
@@ -235,10 +245,47 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
+	if err := childprocess.SetUpProcess(); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to make the processes the tests start end with them: %v\n", err)
+	}
 	if name := os.Getenv(sptencBeforeEnv); name != "" {
 		os.Exit(runBeforeOnly(name))
 	}
+	if output := os.Getenv(sptencParentEnv); output != "" {
+		actAsParent(output)
+	}
 	os.Exit(m.Run())
+}
+
+// sptencParentEnv makes the test binary the parent of a process acting as sptenc (actAsParent),
+// that process's output written to the file its value names: a test binary that starts sptenc as
+// the tests do, for the test of what becomes of that process and of its children when it is
+// killed without notice (TestTestsOwnSptencEndsWithTheTestBinary).
+const sptencParentEnv = "SPTENC_TEST_ACT_AS_PARENT"
+
+// actAsParent runs the parent of sptencParentEnv: set up by TestMain as the tests are, it starts
+// sptenc on the arguments of the process through sptencCommand, the helper of the tests, that
+// process's standard output and error written to the file output, writes the PID of that process
+// on a line of its own standard output, then waits for its standard input to end, when it kills
+// that process and exits. Killed without notice, it does nothing more. It does not return.
+func actAsParent(output string) {
+	os.Unsetenv(sptencParentEnv) // the process started acts as sptenc, not as a parent again
+	file, err := os.Create(output)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	cmd := sptencCommand(context.Background(), nil, os.Args[1:]...)
+	cmd.Stdout, cmd.Stderr = file, file
+	if err = cmd.Start(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	fmt.Println(cmd.Process.Pid)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	os.Exit(0)
 }
 
 // runBeforeOnly runs sptenc on the arguments of the process, the action of the command named
@@ -312,6 +359,24 @@ func TestVersion(t *testing.T) {
 	}
 	if !strings.Contains(lines[3], "--license") {
 		t.Errorf("fourth line: --license missing: %s", lines[3])
+	}
+}
+
+// TestSetsUpProcess: main sets the process up for every run but the child process of a detection,
+// started as runNetworkInChild starts it (its command first, then the identity).
+func TestSetsUpProcess(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"sptenc"}, true},
+		{[]string{"sptenc", "encode", "in.mkv", "out.mkv"}, true},
+		{[]string{"sptenc", "--debug", "split", "--list-scenes", "in.mkv"}, true},
+		{[]string{"sptenc", probabilitiesCommandName, processIdentity()}, false},
+	} {
+		if got := setsUpProcess(c.args); got != c.want {
+			t.Errorf("setsUpProcess(%q): expected %t, got %t", c.args, c.want, got)
+		}
 	}
 }
 

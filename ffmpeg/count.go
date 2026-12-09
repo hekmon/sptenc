@@ -6,10 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hekmon/sptenc/internal/childprocess"
 
 	"github.com/hekmon/processpriority"
 )
@@ -125,7 +126,7 @@ func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFram
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Count frames with: %s", getPrintableCMDLine(FFMPEGBinary, args)))
 	}
-	cmd := exec.CommandContext(ctx, FFMPEGBinary, args...)
+	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
 	// Prepare output handling: stdout for progress, stderr for the frames timestamps
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {

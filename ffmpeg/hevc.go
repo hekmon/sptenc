@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hekmon/sptenc/internal/childprocess"
 
 	"github.com/hekmon/processpriority"
 )
@@ -162,7 +163,7 @@ func HEVCLibx265EncodeQP(ctx context.Context, config HEVCLibx265EncodeQPConfig) 
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Encode with: %s", getPrintableCMDLine(FFMPEGBinary, args)))
 	}
-	cmd := exec.CommandContext(ctx, FFMPEGBinary, args...)
+	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
 	// Prepare output handling
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -338,7 +339,7 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Encode with: %s", getPrintableCMDLine(FFMPEGBinary, args)))
 	}
-	cmd := exec.CommandContext(ctx, FFMPEGBinary, args...)
+	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
 	// Prepare output handling
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -490,7 +491,7 @@ func HEVCVAAPIEncodeQP(ctx context.Context, config HEVCVAAPIEncodeQPConfig) (err
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Encode with: %s", getPrintableCMDLine(FFMPEGBinary, args)))
 	}
-	cmd := exec.CommandContext(ctx, FFMPEGBinary, args...)
+	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
 	// Prepare output handling
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -658,7 +659,7 @@ func HEVCD3D12VAEncodeQP(ctx context.Context, config HEVCD3D12VAEncodeQPConfig) 
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Encode with: %s", getPrintableCMDLine(FFMPEGBinary, args)))
 	}
-	cmd := exec.CommandContext(ctx, FFMPEGBinary, args...)
+	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
 	// Prepare output handling
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -876,7 +877,7 @@ func HEVCVideoToolboxEncodeQP(ctx context.Context, config HEVCVideoToolboxEncode
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Encode with: %s", getPrintableCMDLine(FFMPEGBinary, args)))
 	}
-	cmd := exec.CommandContext(ctx, FFMPEGBinary, args...)
+	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
 	// Prepare output handling
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hekmon/sptenc/internal/childprocess"
+
 	"github.com/urfave/cli/v3"
 )
 
@@ -82,10 +84,19 @@ var removedSceneFlags = []string{"detector", "min-segment-length", "L", "min-thr
 // environment variables given on top of the test's, and returns its output and its error.
 func runSptenc(t *testing.T, env []string, args ...string) (string, error) {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), os.Args[0], args...)
-	cmd.Env = append(append(os.Environ(), sptencMainEnv+"=1"), env...)
-	output, err := cmd.CombinedOutput()
+	output, err := sptencCommand(t.Context(), env, args...).CombinedOutput()
 	return string(output), err
+}
+
+// sptencCommand returns the command running sptenc on the arguments given, in a process of its own
+// (sptencMainEnv), with the environment variables given on top of the test's. It is built by
+// childprocess as every process sptenc starts: a test binary that ends without notice, or by its
+// own timeout, takes that process with it, and that process its own children (on Linux by the
+// command's configuration, on Windows by the job TestMain sets up).
+func sptencCommand(ctx context.Context, env []string, args ...string) *exec.Cmd {
+	cmd := childprocess.CommandContext(ctx, os.Args[0], args...)
+	cmd.Env = append(append(os.Environ(), sptencMainEnv+"=1"), env...)
+	return cmd
 }
 
 // TestRemovedSceneFlags: no command defines the flags of the detector choice, the minimum segment

@@ -6,10 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/hekmon/sptenc/internal/childprocess"
 )
 
 // GetFFProbeVersion runs ffprobe -version, validates the binary is actually ffprobe, and parses its output.
@@ -38,7 +39,7 @@ func GetFFMPEGVersion(ctx context.Context) (info VersionInfo, err error) {
 
 func runVersion(ctx context.Context, binary string) (info VersionInfo, err error) {
 	args := []string{"-version"}
-	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd := childprocess.CommandContext(ctx, binary, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

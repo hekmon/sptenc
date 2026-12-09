@@ -19,6 +19,7 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/hekmon/sptenc/internal/childprocess"
 	"github.com/hekmon/sptenc/transnetv2"
 	"github.com/hekmon/sptenc/transnetv2/cores"
 )
@@ -355,7 +356,7 @@ func runChildCommand(t *testing.T, env []string, args ...string) (stdout, stderr
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, executable, append([]string{probabilitiesCommandName}, args...)...)
+	cmd := childprocess.CommandContext(ctx, executable, append([]string{probabilitiesCommandName}, args...)...)
 	cmd.Env = env
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &outBuf, &errBuf
@@ -422,7 +423,7 @@ func TestChildGivesTheNetworksBits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), executable, probabilitiesCommandName, processIdentity())
+	cmd := childprocess.CommandContext(t.Context(), executable, probabilitiesCommandName, processIdentity())
 	cmd.Env = withoutMarkers()
 	cmd.Stdin = bytes.NewReader(withMark(fixture))
 	var stderr bytes.Buffer
@@ -561,7 +562,7 @@ func TestChildSaysItsThreads(t *testing.T) {
 func TestChildCommandSaysItsThreads(t *testing.T) {
 	run := func(t *testing.T, env []string, want string) {
 		t.Helper()
-		cmd := exec.CommandContext(t.Context(), mustExecutable(t), probabilitiesCommandName, processIdentity())
+		cmd := childprocess.CommandContext(t.Context(), mustExecutable(t), probabilitiesCommandName, processIdentity())
 		cmd.Env = env
 		cmd.Stdin = bytes.NewReader(testEndMark)
 		var stderr bytes.Buffer

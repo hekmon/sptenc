@@ -10,13 +10,14 @@ import (
 	"io"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hekmon/sptenc/internal/childprocess"
 
 	"github.com/hekmon/processpriority"
 	"github.com/olekukonko/tablewriter"
@@ -625,7 +626,7 @@ func runVMAFProbe(ctx context.Context, pictures string, pass vmafPass, reportDir
 	if debug != nil {
 		debug(fmt.Sprintf("Probe libvmaf with: %s", getPrintableCMDLine(FFMPEGBinary, args)))
 	}
-	cmd := exec.CommandContext(ctx, FFMPEGBinary, args...)
+	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	runErr := cmd.Run()
@@ -923,7 +924,7 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Compute VMAF with: %s", getPrintableCMDLine(FFMPEGBinary, args)))
 	}
-	cmd := exec.CommandContext(ctx, FFMPEGBinary, args...)
+	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
 	//// ffmpeg's log of the frames whose properties are not the graph's, written to a file of its
 	// own: see WHY A CHANGE OF SIZE, PIXEL FORMAT, RANGE OR MATRIX IS AN ERROR
 	framesLog, err := os.CreateTemp(filepath.Dir(config.ReportPath), vmafFramesLogFileMask)

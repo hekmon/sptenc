@@ -14,6 +14,7 @@ import (
 
 	"github.com/hekmon/sptenc"
 	"github.com/hekmon/sptenc/ffmpeg"
+	"github.com/hekmon/sptenc/internal/childprocess"
 	"github.com/hekmon/sptenc/mkvtoolnix"
 	"github.com/hekmon/sptenc/transnetv2"
 
@@ -45,6 +46,14 @@ func init() {
 }
 
 func main() {
+	// Before any process is started: on Windows, the job that ends every process sptenc starts
+	// when sptenc ends, killed without notice included (on Linux each start carries it, see
+	// childprocess). Without it the run goes on as before, its children outliving a kill.
+	if setsUpProcess(os.Args) {
+		if err := childprocess.SetUpProcess(); err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to make the processes sptenc starts end with it: %v\n", err)
+		}
+	}
 	// Application-wide signal handling
 	ctx, stop := signal.NotifyContext(context.Background(),
 		os.Interrupt,    // Ctrl+C (all platforms)
@@ -61,6 +70,15 @@ func main() {
 		fmt.Fprintf(os.Stderr, "FATAL ERROR: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// setsUpProcess reports whether main sets the process up (childprocess.SetUpProcess) for the
+// arguments args: every run but the child process of a detection, which sptenc starts with
+// probabilitiesCommandName as its first argument (runNetworkInChild). That child starts no process,
+// and it is in sptenc's job already: a job of its own would end nothing more, and its failure
+// would add a second line to sptenc's with --debug, which shows the child's standard error.
+func setsUpProcess(args []string) bool {
+	return len(args) < 2 || args[1] != probabilitiesCommandName
 }
 
 // errLicensesPrinted is what the Before of the root command returns once it printed the licences

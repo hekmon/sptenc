@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/hekmon/sptenc/ffmpeg"
+	"github.com/hekmon/sptenc/internal/childprocess"
 	"github.com/hekmon/sptenc/mkvtoolnix"
 
 	"github.com/urfave/cli/v3"
@@ -89,7 +90,7 @@ func TestDetectionNeedsNoExecutable(t *testing.T) {
 		startUpMissing = fmt.Sprintf("libvmaf can not score with %s: %s", ffmpeg.VMAFModelFHD, err)
 	}
 	dir := pathWithFFmpegOnly(t)
-	split := exec.CommandContext(t.Context(), os.Args[0], "split", "--list-scenes", clip)
+	split := childprocess.CommandContext(t.Context(), os.Args[0], "split", "--list-scenes", clip)
 	split.Env = append(os.Environ(), sptencMainEnv+"=1") // PATH as set above
 	if output, err := split.CombinedOutput(); err != nil || !strings.Contains(string(output), "Detecting scenes with threshold at 0.3") {
 		t.Errorf("split --list-scenes: %v\n%s", err, output)
@@ -134,7 +135,7 @@ func TestDetectionNeedsNoExecutable(t *testing.T) {
 		args := []string{command, "--" + encoderFlagName, string(encoder),
 			"--" + statsCacheDirFlagName, filepath.Join(work, "cache"), "--" + tmpDirFlagName, work,
 			clip, filepath.Join(work, command+".mkv")}
-		run := exec.CommandContext(t.Context(), os.Args[0], args...)
+		run := childprocess.CommandContext(t.Context(), os.Args[0], args...)
 		run.Env = append(os.Environ(), sptencBeforeEnv+"="+command) // PATH as set above
 		if output, err := run.CombinedOutput(); err != nil || !strings.Contains(string(output), beforeOnlyPassed) {
 			t.Errorf("%s, its start-up: %v\n%s", command, err, output)

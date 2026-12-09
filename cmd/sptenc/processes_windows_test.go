@@ -77,17 +77,35 @@ func processChildren(named string) ([]testProcess, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the creation time of the test process: %w", err)
 	}
+	found, err := childrenOfProcess(testProcess{uint32(os.Getpid()), selfCreated}, named)
+	children := make([]testProcess, 0, len(found))
+	for _, child := range found {
+		children = append(children, child.testProcess)
+	}
+	return children, err
+}
+
+// namedProcess is a process found in a snapshot, with the name of its executable.
+type namedProcess struct {
+	testProcess
+	name string
+}
+
+// childrenOfProcess returns the processes of a Toolhelp32 snapshot whose parent is parent and
+// which were created after it, those whose executable is named named alone when it is not empty
+// (case ignored), as processChildren says.
+func childrenOfProcess(parent testProcess, named string) ([]namedProcess, error) {
 	snapshot, err := syscall.CreateToolhelp32Snapshot(syscall.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		return nil, fmt.Errorf("a snapshot of the processes: %w", err)
 	}
 	defer syscall.CloseHandle(snapshot)
-	parent := uint32(os.Getpid())
 	var entry syscall.ProcessEntry32
 	entry.Size = uint32(unsafe.Sizeof(entry))
-	var children []testProcess
+	var children []namedProcess
 	for err = syscall.Process32First(snapshot, &entry); err == nil; err = syscall.Process32Next(snapshot, &entry) {
-		if entry.ParentProcessID != parent || (named != "" && !strings.EqualFold(syscall.UTF16ToString(entry.ExeFile[:]), named)) {
+		name := syscall.UTF16ToString(entry.ExeFile[:])
+		if entry.ParentProcessID != parent.id || (named != "" && !strings.EqualFold(name, named)) {
 			continue
 		}
 		h, gone, err := openProcess(entry.ProcessID)
@@ -102,8 +120,8 @@ func processChildren(named string) ([]testProcess, error) {
 		if err != nil {
 			return nil, fmt.Errorf("the creation time of the process %d: %w", entry.ProcessID, err)
 		}
-		if created >= selfCreated {
-			children = append(children, testProcess{entry.ProcessID, created})
+		if created >= parent.created {
+			children = append(children, namedProcess{testProcess{entry.ProcessID, created}, name})
 		}
 	}
 	if !errors.Is(err, syscall.ERROR_NO_MORE_FILES) {

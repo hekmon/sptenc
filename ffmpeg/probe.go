@@ -7,10 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hekmon/sptenc/internal/childprocess"
 )
 
 // GetStreamsInfosConfig holds the configuration for GetStreamsInfos.
@@ -42,7 +43,7 @@ func GetStreamsInfos(ctx context.Context, config GetStreamsInfosConfig) (stats F
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Extract input file metadata: %s", getPrintableCMDLine(FFProbeBinary, args)))
 	}
-	cmd := exec.CommandContext(ctx, FFProbeBinary, args...)
+	cmd := childprocess.CommandContext(ctx, FFProbeBinary, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

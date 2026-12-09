@@ -4,15 +4,16 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strings"
+
+	"github.com/hekmon/sptenc/internal/childprocess"
 )
 
 // GetMKVPropEditVersion runs mkvpropedit --version and parses its output.
 func GetMKVPropEditVersion(ctx context.Context) (version string, err error) {
 	args := []string{"--version"}
-	cmd := exec.CommandContext(ctx, MKVPropEdit, args...)
+	cmd := childprocess.CommandContext(ctx, MKVPropEdit, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

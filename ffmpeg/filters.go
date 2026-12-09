@@ -5,15 +5,16 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strings"
+
+	"github.com/hekmon/sptenc/internal/childprocess"
 )
 
 // GetFilters runs ffmpeg -filters and parses its output.
 func GetFilters(ctx context.Context) (info FiltersInfo, err error) {
 	args := []string{"-filters"}
-	cmd := exec.CommandContext(ctx, FFMPEGBinary, args...)
+	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

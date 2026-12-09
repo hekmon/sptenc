@@ -10,12 +10,12 @@ import (
 	"io"
 	"math"
 	"os"
-	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
 	"syscall"
 
+	"github.com/hekmon/sptenc/internal/childprocess"
 	"github.com/hekmon/sptenc/transnetv2"
 
 	"al.essio.dev/pkg/shellescape"
@@ -165,7 +165,7 @@ func runNetworkInChild(ctx context.Context, executable string, runtimeError func
 		return nil, fmt.Errorf("creating the output pipe of the TransNetV2 process: %w", err)
 	}
 	args := []string{probabilitiesCommandName, processIdentity()}
-	cmd := exec.Command(executable, args...)
+	cmd := childprocess.Command(executable, args...)
 	stderr := &tailWriter{max: childStderrTail}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdinRead, stdoutWrite, stderr
 	if debug != nil {

@@ -21,6 +21,7 @@ The measurements behind the quality, banding, search time, file size and disk sp
 17. [TransNetV2's threads](#transnetv2s-threads)
 18. [TransNetV2's input frames](#transnetv2s-input-frames)
 19. [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs)
+20. [Children of a sptenc killed without notice](#children-of-a-sptenc-killed-without-notice)
 
 ## Setup
 
@@ -1310,3 +1311,28 @@ What they do not settle:
 - PyTorch run once per content, on the CPU of the same machine; whether it gives the same probabilities from one run to the next was checked on the episode only (twice, and 4 windows per forward pass against 1: the same). seedvr2x's revision and how torch was built were not recorded.
 - The frames extracted once, on 2026-12-03, by ffmpeg 9.1 in software: the network is compared on them, not on frames the feed of `18635c8` extracts, nor on frames decoded by a hardware decoder.
 - Two contents, both 8-bit 1080p H.264 Blu-ray remuxes at 24000/1001 fps.
+
+## Children of a sptenc killed without notice
+
+What becomes of the processes sptenc started when sptenc itself is killed without a chance to end them (see [The processes sptenc starts end with it](AGENTS.md#the-processes-sptenc-starts-end-with-it)). Run on 2026-12-09, once per case.
+
+- **Machine:** the AMD Ryzen 9 9950X3D of [Setup](#setup). Linux under WSL2 (kernel 6.6.87.2), ffmpeg n9.0.2-22-g46d8f462ee-20261001 (a static build). Windows 10.0.26300, the runs started from WSL2 through its interop, ffmpeg 9.0.1 (the full build of gyan.dev, its version read afterwards from the same files, unchanged since August).
+- **Builds:** sptenc with the change that added this section, before its last revision (below), built for each platform (`go build`, `CGO_ENABLED=0 GOOS=windows GOARCH=amd64` for Windows), and a control of each without the mechanism: on Linux the constructor setting no `Pdeathsig`, on Windows `main` setting up no job object.
+- **Clips:** `testsrc2` at 320×240 and 24 fps, 900 s encoded by libx264 (21,600 frames), for the detection; 10 s of grey at 1280×720 encoded by libx264 and looped 180 times by a stream copy (30 min, 45,000 frames), for the master.
+- **Commands:** `sptenc split --list-scenes clip.mkv` (the TransNetV2 process and the feed's ffmpeg) and `sptenc master long.mkv out.mkv` (the FFV1 encode's ffmpeg), sptenc killed once its child had been listed for 3 s: `kill -9` on Linux, `Stop-Process -Force` (TerminateProcess) on Windows. The children listed while sptenc ran (`ps --ppid` on Linux with the start time of `/proc/<pid>/stat`; `Get-CimInstance Win32_Process` by parent PID on Windows, with the creation time), then each looked for again 5 s after the kill, by PID and start time.
+
+| Platform | Command | Children listed | sptenc | Control |
+|---|---|---|---|---|
+| Linux | `split --list-scenes` | the TransNetV2 process, the feed's ffmpeg | both gone | both gone |
+| Linux | `master` | the FFV1 encode's ffmpeg | gone | **still running**, killed by the script |
+| Windows | `split --list-scenes` | the TransNetV2 process, the feed's ffmpeg | both gone | both gone |
+| Windows | `master` | the FFV1 encode's ffmpeg | gone | **still running**, stopped by the script |
+
+The detection's children end without the mechanism too: the feed's ffmpeg writes into a pipe sptenc no longer reads, and the TransNetV2 process reads from one nobody writes, unless it is scoring a window. ffmpeg encoding into a file has nothing to notice: it ran on alone. On Windows every process of the runs, the controls included, was in a job (`IsProcessInJob`): the one WSL2's interop starts it in, which ended nothing when the control's sptenc was stopped. Nothing was left running afterwards on either platform.
+
+Also run, on Windows: `sptenc --debug split --list-scenes` on a clip of 20 s with the creation of the job forced to fail, which printed one line saying so and ended with status 0.
+
+What they do not settle:
+- One machine, one run per case, the Windows runs started through WSL2's interop and not from a Windows session of their own.
+- Whether the TransNetV2 process was scoring a window when sptenc was killed was not observed: a process held inside a window is the case of `TestChildrenEndWithSptenc`, not of these runs.
+- The builds predate the last revision of the change, in which the detection's child stopped setting itself up: on Linux that set-up does nothing, on Windows the child of these runs made a job of its own nested in sptenc's. The forced failure was run on the revised build.
