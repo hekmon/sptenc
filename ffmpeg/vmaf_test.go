@@ -1435,11 +1435,13 @@ func TestVMAFComputePropertiesChange(t *testing.T) {
 	accepted("colour description appearing, H.264 decoded by VideoToolbox", h264Appear, h264Plain, x264, HWDecoderConfig{VideoToolboxDec: true})
 }
 
-// TestVMAFComputeReportPathEscaping scores for real, in a directory whose name holds every character
+// TestVMAFComputeReportPathEscaping scores for real, in a directory whose path holds every character
 // FFREPORT's file value treats specially (: \ ' %, % template sequences) and a space, a source whose
 // picture size changes mid-stream: the refusal can only come from ffmpeg's report, written where
 // VMAFCompute reads it. Wrongly escaped, ffmpeg writes it under another name or not at all, the
-// file read stays empty and the change goes through. On Windows every path holds : and \.
+// file read stays empty and the change goes through. On Windows every absolute path holds : and \,
+// and a file name can hold neither (: is refused, \ separates): there the directory's name holds
+// the others, and its path the two.
 func TestVMAFComputeReportPathEscaping(t *testing.T) {
 	if _, err := exec.LookPath(FFMPEGBinary); err != nil {
 		t.Skipf("%s not found: %s", FFMPEGBinary, err)
@@ -1470,7 +1472,14 @@ func TestVMAFComputeReportPathEscaping(t *testing.T) {
 	plain := twoParts("plain", "null")
 	resized := twoParts("resized", "scale=352:288")
 	parent := t.TempDir()
-	dir := filepath.Join(parent, `a:b\c'd%e f%p%t%%g`)
+	name := `a:b\c'd%e f%p%t%%g`
+	if runtime.GOOS == "windows" {
+		name = `c'd%e f%p%t%%g`
+	}
+	dir := filepath.Join(parent, name)
+	if !strings.Contains(dir, ":") || !strings.Contains(dir, `\`) {
+		t.Fatalf("the report directory %q does not hold both : and \\", dir)
+	}
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
