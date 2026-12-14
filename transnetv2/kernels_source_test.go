@@ -3,7 +3,6 @@
 package transnetv2
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -36,7 +35,10 @@ type encodedInstruction struct {
 	decode      func(w uint32) string
 }
 
-// encodedInstructions lists the only encodings the kernels may write as a WORD or a BYTE.
+// encodedInstructions lists the only encodings a kernel's source may write as an encoded WORD: the
+// other directives that put encoded bytes into a text, BYTE, LONG, QUAD and DWORD, and DATA, which
+// writes them into a symbol, a function's text included, are refused whole by
+// encodedInstructionProblems, none of their encodings being listed here.
 var encodedInstructions = []encodedInstruction{{
 	// FMUL (by element), vector, single precision, Q=1: 0 1 0 01111 1 0 L M Rm 1001 H 0 Rn Rd. A
 	// multiplication alone, rounded to float32; FMLA (by element) differs by its opcode, 0001.
@@ -1187,86 +1189,272 @@ func kernelSources(t *testing.T, goarch string) map[string][]string {
 	return sources
 }
 
+// assemblyArchitecture is the architecture of an assembly file of the package, the text between the
+// last _ of its name and .s: kernel_arm64.s is arm64's, kernel_amd64.s and kernel_avx512_amd64.s
+// amd64's.
+func assemblyArchitecture(file string) string {
+	return strings.TrimSuffix(file[strings.LastIndex(file, "_")+1:], ".s")
+}
+
+// encodedInstructionProblems reads the assembly source of an architecture, goarch, for the
+// instructions it writes as encoded data rather than as mnemonics: the disassembly of
+// TestKernelsNotFused reads the kernels of the machine's own architecture alone, where this reading
+// runs on every architecture. It returns its problems in the order of the lines, each "line N: …",
+// N counted from 1, and the number of lines it read as an encoded instruction. The source is split
+// on \n and one trailing \r is dropped from each line, as bufio.ScanLines drops it. Per line, in
+// this order:
+//   - a line whose text, trimmed, starts with // is a comment, and is read no further;
+//   - a macro definition, however its directive is spelled (macroDefinition), is refused, and the
+//     line read on;
+//   - an include that is not exactly textflagInclude (macroInclude) is refused, then a " anywhere
+//     on any other line, then, on the line cut of its // comment, a /* */ comment (blockComment)
+//     and a DATA or GLOBL directive (dataDirective), each line refused there being read no further;
+//   - a WORD, BYTE, LONG, QUAD or DWORD alone on its line, with its operand and an optional //
+//     comment, is an encoded instruction: any of them but a WORD is refused, no encoding of theirs
+//     being listed; a WORD whose operand is not a literal, which is no encoding encodedInstructions
+//     lists for goarch, or whose comment is not the decoding of the entry it matches, the empty
+//     comment included, is refused;
+//   - one of those five words elsewhere on a line, after a label for instance, is refused as an
+//     encoded instruction this reading does not read.
+//
+// The DWORD, the include, the " and the two rules on the line cut of its comment each close a way
+// of putting a fused multiply-add into an arm64 kernel past this reading, measured with go tool asm
+// then go tool objdump -gnu (go1.27.4, GOOS=linux GOARCH=arm64), 0x4f911215 being FMLA (by
+// element), fmla v21.4s, v16.4s, v17.s[0]:
+//   - DWORD, the arm64 assembler's eight-byte directive (its other one is WORD, both in
+//     cmd/internal/obj/arm64/anames.go; BYTE, LONG and QUAD are amd64's, LONG $0x90909090 being an
+//     unrecognized instruction on arm64), is no WORD to \bWORD\b, which finds no word boundary
+//     inside it: DWORD $0x4f911215 assembles to that FMLA then four zero bytes, and so does
+//     loop: DWORD $0x4f911215 after a label. No entry is eight bytes long, so it is refused whole.
+//   - A /* */ comment continues the statement it is in across the lines it spans, so what follows a
+//     // on a later line is code to the assembler and a comment to this reading: /* a then
+//     // */ WORD $0x4f911215 assembles to that FMLA at the second line. The line that opens such a
+//     comment is refused: the assembler takes whichever of // and /* comes first on a line outside
+//     a string literal (RET // a /* b assembles to a RET alone), so the line is cut of its //
+//     comment before the match, and a // comment naming a /* is not refused. That holds on a line
+//     holding no string literal, which is every line this rule reads, a " being refused before it.
+//   - An include of another header brings in its macros, and this reading reads no header:
+//     #include "m.h", m.h holding #define FMULX VFMLA V1.S4, V2.S4, V3.S4, then FMULX assembles to
+//     4e21cc43, VFMLA V1.S4, V2.S4, V3.S4. textflag.h is the one include a kernel's source holds,
+//     and TestNoTextflagHeaderBesideTheKernel keeps it GOROOT's.
+//   - A DATA directive writes bytes into a symbol, a function's text included: TEXT ·h(SB),
+//     NOSPLIT, $0-0, MOVD $1, R0 and RET, then DATA ·h+0(SB)/4, $0x4f911215, assembles, and linked
+//     into a program calling h (go build, GOOS=linux GOARCH=arm64) gives h that FMLA as its first
+//     instruction. GLOBL is refused with it, the pair a constant of the file is written as, as the
+//     readings of the amd64 kernels refuse them (GLOBL ·g(SB), RODATA, $4 after a text assembles,
+//     go tool nm giving R main.g).
+//   - A // inside a string literal is no comment to the assembler and cuts the line for this
+//     reading, so the two rules on the cut line would not see what follows it, and on arm64 a RET
+//     takes a string literal where amd64's statements do not (RET $"//" assembles, see blockComment
+//     for amd64): MOVD $1, R0 then RET $"//"; DATA ·h+0(SB)/4, $0x4f911215 assembles with that FMLA
+//     first in h, and B fused, RET $"//" /* a, // */ ; fused: WORD $0x4f911215, RET assembles to a
+//     jump landing on that FMLA (go tool objdump -gnu of each object). A " is refused on the whole
+//     line, before the cut, on every line read but textflagInclude, the one line of a kernel's
+//     source that holds one: so a " is refused in a // comment after a statement too, which is not
+//     code, where a line that is a // comment alone is skipped before.
+//
+// None of the package's assembly files holds a DWORD, a /* or a */, a DATA or a GLOBL, an include
+// but #include "textflag.h", or a " outside it, so these rules refuse nothing they hold today, and
+// this is a test: no run of sptenc changes with them. It reads text, not what the assembler makes
+// of it: a fused instruction written as a mnemonic (VFMLA V1.S4, V2.S4, V3.S4 assembles) is left to
+// the disassembly of TestKernelsNotFused, so on arm64 alone for the NEON kernel.
+func encodedInstructionProblems(source, goarch string) (problems []string, words int) {
+	encoded := regexp.MustCompile(`^\s*(WORD|BYTE|LONG|QUAD|DWORD)\s+\$(\S+)\s*(?://\s*(.*))?$`)
+	directive := regexp.MustCompile(`\b(WORD|BYTE|LONG|QUAD|DWORD)\b`)
+	for n, line := range strings.Split(source, "\n") {
+		where := fmt.Sprintf("line %d", n+1)
+		line = strings.TrimSuffix(line, "\r")
+		if strings.HasPrefix(strings.TrimSpace(line), "//") {
+			continue
+		}
+		if macroDefinition.MatchString(line) {
+			problems = append(problems, fmt.Sprintf("%s: a macro, which could hide an encoded instruction from this test: %s", where, strings.TrimSpace(line)))
+		}
+		if macroInclude.MatchString(line) && strings.TrimSpace(line) != textflagInclude {
+			problems = append(problems, fmt.Sprintf("%s: an include that is not exactly #include \"textflag.h\", which could bring in a macro hiding an encoded instruction from this test: %s", where, strings.TrimSpace(line)))
+			continue
+		}
+		if strings.Contains(line, `"`) && strings.TrimSpace(line) != textflagInclude {
+			problems = append(problems, fmt.Sprintf("%s: a \" outside #include \"textflag.h\", which can open a string literal whose // the assembler reads as no comment where this test cuts the line: %s", where, strings.TrimSpace(line)))
+			continue
+		}
+		code, _, _ := strings.Cut(line, "//")
+		code = strings.TrimSpace(code)
+		if blockComment.MatchString(code) {
+			problems = append(problems, fmt.Sprintf("%s: a /* */ comment, which the assembler takes wherever a token separator may go and this test does not follow: %s", where, code))
+			continue
+		}
+		if dataDirective.MatchString(code) {
+			problems = append(problems, fmt.Sprintf("%s: a DATA or GLOBL directive, which can write an instruction into a function's text past this test: %s", where, code))
+			continue
+		}
+		m := encoded.FindStringSubmatch(line)
+		if m == nil {
+			if directive.MatchString(line) {
+				problems = append(problems, fmt.Sprintf("%s: an encoded instruction this test does not read: %s", where, strings.TrimSpace(line)))
+			}
+			continue
+		}
+		words++
+		if m[1] != "WORD" {
+			problems = append(problems, fmt.Sprintf("%s: a %s, none listed: %s", where, m[1], strings.TrimSpace(line)))
+			continue
+		}
+		w, err := strconv.ParseUint(m[2], 0, 32)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: not a literal word: %s", where, m[2]))
+			continue
+		}
+		var known bool
+		for _, instruction := range encodedInstructions {
+			if instruction.goarch != goarch || uint32(w)&instruction.mask != instruction.value {
+				continue
+			}
+			known = true
+			if decoded := instruction.decode(uint32(w)); m[3] != decoded {
+				problems = append(problems, fmt.Sprintf("%s: %#08x is %q, the comment says %q", where, w, decoded, m[3]))
+			}
+		}
+		if !known {
+			problems = append(problems, fmt.Sprintf("%s: %#08x is not an encoding the kernels may use", where, w))
+		}
+	}
+	return problems, words
+}
+
+// TestEncodedInstructionReading: encodedInstructionProblems, the reading of TestKernelsNotFused,
+// holds each of its rules on a literal text, so that loosening one fails here and not only on the
+// day a source holds the form it refuses: the package's three assembly files as the cases that
+// pass, with the number of encoded instructions each holds, then the cases of each rule, each
+// refusal written whole, among them lines a refusal must stop the reading of, a later rule then
+// refusing them too if it did not. The encodings are arm64's, assembled by go tool asm and
+// disassembled by go tool objdump -gnu (go1.27.4): 0x4f919215 is fmul v21.4s, v16.4s, v17.s[0], the
+// one listed, 0x4f911215 fmla v21.4s, v16.4s, v17.s[0] and 0x4e22d420 fadd v0.4s, v1.4s, v2.4s.
+// BYTE, LONG and QUAD are no arm64 directive, hence their cases under amd64, where each assembles,
+// alone on its line and after a label, to one, four and eight 0x90 bytes. Every case but the three
+// files was seen failing with its own rule reverted in the reading, or the reading of its line not
+// stopped, and passing once it was restored.
+func TestEncodedInstructionReading(t *testing.T) {
+	const listed = "\tWORD $0x4f919215 // fmul v21.4s, v16.4s, v17.s[0]"
+	type readingCase struct {
+		name, goarch, source string
+		want                 []string
+		words                int
+	}
+	var cases []readingCase
+	for _, kernel := range []struct {
+		file  string
+		words int
+	}{{"kernel_arm64.s", 16}, {avxKernelFile, 0}, {avx512KernelFile, 0}} {
+		raw, err := os.ReadFile(kernel.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cases = append(cases, readingCase{kernel.file, assemblyArchitecture(kernel.file), string(raw), nil, kernel.words})
+	}
+	cases = append(cases, []readingCase{
+		{"a listed encoding with its decoding", "arm64", listed + "\n", nil, 1},
+		{"a comment line holding a WORD", "arm64", "// WORD $0x4f911215\n", nil, 0},
+		{"a macro defined with a space after the #", "arm64", "# define FMULX VFMLA V1.S4, V2.S4, V3.S4\n",
+			[]string{"line 1: a macro, which could hide an encoded instruction from this test: # define FMULX VFMLA V1.S4, V2.S4, V3.S4"}, 0},
+		{"a macro defined with a tab after the #", "arm64", "#\tdefine FMULX VFMLA V1.S4, V2.S4, V3.S4\n",
+			[]string{"line 1: a macro, which could hide an encoded instruction from this test: #\tdefine FMULX VFMLA V1.S4, V2.S4, V3.S4"}, 0},
+		{"a macro defined as #define", "arm64", "#define FMULX VFMLA V1.S4, V2.S4, V3.S4\n",
+			[]string{"line 1: a macro, which could hide an encoded instruction from this test: #define FMULX VFMLA V1.S4, V2.S4, V3.S4"}, 0},
+		{"an encoded LONG", "amd64", "\tLONG $0x90909090\n",
+			[]string{"line 1: a LONG, none listed: LONG $0x90909090"}, 1},
+		{"an encoded QUAD", "amd64", "\tQUAD $0x9090909090909090\n",
+			[]string{"line 1: a QUAD, none listed: QUAD $0x9090909090909090"}, 1},
+		{"an encoded BYTE", "amd64", "\tBYTE $0x90\n",
+			[]string{"line 1: a BYTE, none listed: BYTE $0x90"}, 1},
+		{"a LONG after a label", "amd64", "loop:\tLONG $0x90909090\n",
+			[]string{"line 1: an encoded instruction this test does not read: loop:\tLONG $0x90909090"}, 0},
+		{"a WORD after a label", "arm64", "loop:\tWORD $0x4f911215\n",
+			[]string{"line 1: an encoded instruction this test does not read: loop:\tWORD $0x4f911215"}, 0},
+		{"a WORD not listed", "arm64", "\tWORD $0x4e22d420 // fadd v0.4s, v1.4s, v2.4s\n",
+			[]string{"line 1: 0x4e22d420 is not an encoding the kernels may use"}, 1},
+		{"a fused instruction encoded", "arm64", "\tWORD $0x4f911215 // fmla v21.4s, v16.4s, v17.s[0]\n",
+			[]string{"line 1: 0x4f911215 is not an encoding the kernels may use"}, 1},
+		{"a listed encoding under another architecture", "amd64", listed + "\n",
+			[]string{"line 1: 0x4f919215 is not an encoding the kernels may use"}, 1},
+		{"a listed encoding whose comment names another instruction", "arm64", "\tWORD $0x4f919215 // fmul v22.4s, v16.4s, v17.s[0]\n",
+			[]string{`line 1: 0x4f919215 is "fmul v21.4s, v16.4s, v17.s[0]", the comment says "fmul v22.4s, v16.4s, v17.s[0]"`}, 1},
+		{"a listed encoding with no comment", "arm64", "\tWORD $0x4f919215\n",
+			[]string{`line 1: 0x4f919215 is "fmul v21.4s, v16.4s, v17.s[0]", the comment says ""`}, 1},
+		{"a WORD that is not a literal", "arm64", "\tWORD $(0x4f919215)\n",
+			[]string{"line 1: not a literal word: (0x4f919215)"}, 1},
+		{"a line ending in a carriage return", "arm64", listed + "\r\n", nil, 1},
+		{"an encoded DWORD", "arm64", "\tDWORD $0x4f911215\n",
+			[]string{"line 1: a DWORD, none listed: DWORD $0x4f911215"}, 1},
+		{"a /* */ comment hiding a line behind a //", "arm64", "\t/* a\n\t// */ WORD $0x4f911215\n",
+			[]string{"line 1: a /* */ comment, which the assembler takes wherever a token separator may go and this test does not follow: /* a"}, 0},
+		{"an include of another header", "arm64", "#include \"textflag.h\"\n#include \"m.h\"\n",
+			[]string{"line 2: an include that is not exactly #include \"textflag.h\", which could bring in a macro hiding an encoded instruction from this test: #include \"m.h\""}, 0},
+		{"a // comment naming a /*, which the assembler reads as no comment", "arm64", "\tRET // a /* b\n", nil, 0},
+		{"a DATA directive", "arm64", "DATA ·h+0(SB)/4, $0x4f911215\n",
+			[]string{"line 1: a DATA or GLOBL directive, which can write an instruction into a function's text past this test: DATA ·h+0(SB)/4, $0x4f911215"}, 0},
+		{"a GLOBL directive", "arm64", "GLOBL ·g(SB), RODATA, $4\n",
+			[]string{"line 1: a DATA or GLOBL directive, which can write an instruction into a function's text past this test: GLOBL ·g(SB), RODATA, $4"}, 0},
+		{"a BYTE after a label", "amd64", "loop:\tBYTE $0x90\n",
+			[]string{"line 1: an encoded instruction this test does not read: loop:\tBYTE $0x90"}, 0},
+		{"a QUAD after a label", "amd64", "loop:\tQUAD $0x9090909090909090\n",
+			[]string{"line 1: an encoded instruction this test does not read: loop:\tQUAD $0x9090909090909090"}, 0},
+		{"a DWORD after a label", "arm64", "loop:\tDWORD $0x4f911215\n",
+			[]string{"line 1: an encoded instruction this test does not read: loop:\tDWORD $0x4f911215"}, 0},
+		{"a DATA after a RET whose string literal holds a //", "arm64", "#include \"textflag.h\"\n\nTEXT ·h(SB), NOSPLIT, $0-0\n\tMOVD $1, R0\n\tRET $\"//\"; DATA ·h+0(SB)/4, $0x4f911215\n",
+			[]string{"line 5: a \" outside #include \"textflag.h\", which can open a string literal whose // the assembler reads as no comment where this test cuts the line: RET $\"//\"; DATA ·h+0(SB)/4, $0x4f911215"}, 0},
+		{"a /* */ comment after a RET whose string literal holds a //", "arm64", "#include \"textflag.h\"\n\nTEXT ·h(SB), NOSPLIT, $0-0\n\tB fused\n\tRET $\"//\" /* a\n\t// */ ; fused: WORD $0x4f911215\n\tRET\n",
+			[]string{"line 5: a \" outside #include \"textflag.h\", which can open a string literal whose // the assembler reads as no comment where this test cuts the line: RET $\"//\" /* a"}, 0},
+		{"a WORD after a RET whose string literal holds a //", "arm64", "\tRET $\"//\"; WORD $0x4f911215\n",
+			[]string{"line 1: a \" outside #include \"textflag.h\", which can open a string literal whose // the assembler reads as no comment where this test cuts the line: RET $\"//\"; WORD $0x4f911215"}, 0},
+		{"a /* */ comment before a WORD", "arm64", "\t/* x */ WORD $0x4f911215\n",
+			[]string{"line 1: a /* */ comment, which the assembler takes wherever a token separator may go and this test does not follow: /* x */ WORD $0x4f911215"}, 0},
+		{"a DATA directive before a WORD", "arm64", "DATA ·f+0(SB)/4, $0x4f911215; WORD $0x4f911215\n",
+			[]string{"line 1: a DATA or GLOBL directive, which can write an instruction into a function's text past this test: DATA ·f+0(SB)/4, $0x4f911215; WORD $0x4f911215"}, 0},
+		{"a DATA named in a // comment", "arm64", "\tRET // DATA\n", nil, 0},
+	}...)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, words := encodedInstructionProblems(c.source, c.goarch)
+			if !slices.Equal(got, c.want) {
+				t.Errorf("encodedInstructionProblems: expected %q, got %q", c.want, got)
+			}
+			if words != c.words {
+				t.Errorf("encodedInstructionProblems: expected %d encoded instructions, got %d", c.words, words)
+			}
+		})
+	}
+}
+
 // TestKernelsNotFused: (a) the kernels of the build of the tests, built again and disassembled by
-// go tool objdump, hold no fused multiply-add instruction; (b) every instruction a kernel's source
-// writes as an encoded WORD, BYTE, LONG or QUAD is one of encodedInstructions, and the comment
-// after it names the instruction it encodes, no macro being written in a kernel's source, which
-// could hide such an instruction from this reading; and on amd64 no instruction of a kernel is left
-// undecoded by the disassembler, which would hide it from (a). The forms the texts of the two amd64
-// kernels may hold are read by TestAVXKernelForms and TestAVX512KernelForms. The order of the terms
-// of each output is held by TestKernelEqualsGo and by the SHA-256 of the fixture's probabilities.
-// Needs the go command in the PATH for (a). Two of the forms (b) reads are unverified: no .s file
-// of this package holds a macro written as "# define", with a space after the #, nor a LONG or a
-// QUAD, so nothing exercises either the #\s*define spelling this reads (macroDefinition, where the
-// measurement that a space after the # still defines a macro is written) or the LONG and QUAD of
-// its two patterns, and reverting both to "#define" read literally and to WORD and BYTE alone
-// leaves this test passing. What would exercise them is a case of its own on a literal text, as
-// TestAVXKernelForms and TestAVX512KernelForms have for every rule of theirs, which would mean
-// this reader taking a source rather than reading the files of the package itself.
+// go tool objdump, hold no fused multiply-add instruction; (b) every assembly file of the package,
+// whatever its architecture, passes encodedInstructionProblems: every instruction it writes as an
+// encoded WORD is one of encodedInstructions, the comment after it naming the instruction it
+// encodes, and it holds no other encoded directive, no macro, no include but textflag.h, no "
+// outside it, no /* */ comment and no DATA or GLOBL directive, each of which could hide such an
+// instruction from that reading, whose rules TestEncodedInstructionReading holds one by one on
+// literal texts; and on amd64 no instruction of a kernel is left undecoded by the disassembler,
+// which would hide it from (a). (b) runs on every architecture, (a) on the machine's own alone. The
+// forms the texts of the two amd64 kernels may hold are read by TestAVXKernelForms and
+// TestAVX512KernelForms. The order of the terms of each output is held by TestKernelEqualsGo and by
+// the SHA-256 of the fixture's probabilities. Needs the go command in the PATH for (a).
 func TestKernelsNotFused(t *testing.T) {
 	// (b) the encoded instructions of every kernel source, whatever the architecture
 	files, err := filepath.Glob("*.s")
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded := regexp.MustCompile(`^\s*(WORD|BYTE|LONG|QUAD)\s+\$(\S+)\s*(?://\s*(.*))?$`)
-	// the same four words wherever they sit on the line, so that a directive written in a form the
-	// pattern above does not read is reported instead of passed over. No source holds a LONG or a
-	// QUAD, so those two words of both patterns are unverified: see the limit above.
-	directive := regexp.MustCompile(`\b(WORD|BYTE|LONG|QUAD)\b`)
 	words := 0
 	for _, file := range files {
-		goarch := strings.TrimSuffix(file[strings.LastIndex(file, "_")+1:], ".s")
-		f, err := os.Open(file)
+		raw, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		scanner := bufio.NewScanner(f)
-		for n := 1; scanner.Scan(); n++ {
-			line := scanner.Text()
-			if strings.HasPrefix(strings.TrimSpace(line), "//") {
-				continue
-			}
-			// macroDefinition reads the # \s* define spelling, a space after the # defining a macro
-			// all the same; no source holds one, so that spelling is unverified: see the limit above.
-			if macroDefinition.MatchString(line) {
-				t.Errorf("%s:%d: a macro, which could hide an encoded instruction from this test: %s", file, n, strings.TrimSpace(line))
-			}
-			m := encoded.FindStringSubmatch(line)
-			if m == nil {
-				if directive.MatchString(line) {
-					t.Errorf("%s:%d: an encoded instruction this test does not read: %s", file, n, strings.TrimSpace(line))
-				}
-				continue
-			}
-			words++
-			if m[1] != "WORD" {
-				t.Errorf("%s:%d: a %s, none listed: %s", file, n, m[1], strings.TrimSpace(line))
-				continue
-			}
-			w, err := strconv.ParseUint(m[2], 0, 32)
-			if err != nil {
-				t.Errorf("%s:%d: not a literal word: %s", file, n, m[2])
-				continue
-			}
-			var known bool
-			for _, instruction := range encodedInstructions {
-				if instruction.goarch != goarch || uint32(w)&instruction.mask != instruction.value {
-					continue
-				}
-				known = true
-				if decoded := instruction.decode(uint32(w)); m[3] != decoded {
-					t.Errorf("%s:%d: %#08x is %q, the comment says %q", file, n, w, decoded, m[3])
-				}
-			}
-			if !known {
-				t.Errorf("%s:%d: %#08x is not an encoding the kernels may use", file, n, w)
-			}
+		problems, n := encodedInstructionProblems(string(raw), assemblyArchitecture(file))
+		for _, problem := range problems {
+			t.Errorf("%s: %s", file, problem)
 		}
-		if err = scanner.Err(); err != nil {
-			t.Fatal(err)
-		}
-		f.Close()
+		words += n
 	}
 	t.Logf("%d encoded instructions read in %d assembly files", words, len(files))
 
