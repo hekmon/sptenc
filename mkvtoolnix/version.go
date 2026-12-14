@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/hekmon/sptenc/internal/childprocess"
+	"github.com/hekmon/sptenc/childprocess"
 )
 
 // GetMKVPropEditVersion runs mkvpropedit --version and parses its output.

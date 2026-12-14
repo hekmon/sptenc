@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hekmon/sptenc/childprocess"
 	"github.com/hekmon/sptenc/ffmpeg"
-	"github.com/hekmon/sptenc/internal/childprocess"
 )
 
 // childrenEndTimeout is how long after its parent ended a child may take to be gone.

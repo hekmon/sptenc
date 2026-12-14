@@ -39,9 +39,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/hekmon/sptenc/childprocess"
 	"github.com/hekmon/sptenc/core"
 	"github.com/hekmon/sptenc/ffmpeg"
-	"github.com/hekmon/sptenc/internal/childprocess"
 	"github.com/hekmon/sptenc/pipeline"
 )
 
@@ -256,9 +256,9 @@ func verdict(encoder ffmpeg.Encoder, alone, together []encodeResult) (summary st
 
 // run starts a program, its output on ours, and waits for it. Its output is copied to ours
 // through pipes, not written to our files themselves: on Windows the program runs in a console of
-// its own, without a window (CREATE_NO_WINDOW, see internal/childprocess), and what it writes to a
-// handle of our console shows nowhere. Seen on Windows with the program given our files: from a
-// console, the error a failed encode prints was missing, the run saying only "exit status 1".
+// its own, without a window (CREATE_NO_WINDOW, see the package childprocess), and what it writes
+// to a handle of our console shows nowhere. Seen on Windows with the program given our files: from
+// a console, the error a failed encode prints was missing, the run saying only "exit status 1".
 // The pipes are used on every platform, one way of running its programs for all: elsewhere they
 // only take the terminal from the programs, ffmpeg colouring its log on a terminal alone, the text
 // staying the same (run on Linux; the colours read, not compared).

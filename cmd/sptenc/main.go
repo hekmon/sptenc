@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/hekmon/sptenc"
+	"github.com/hekmon/sptenc/childprocess"
 	"github.com/hekmon/sptenc/ffmpeg"
-	"github.com/hekmon/sptenc/internal/childprocess"
 	"github.com/hekmon/sptenc/mkvtoolnix"
 	"github.com/hekmon/sptenc/transnetv2"
 

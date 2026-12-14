@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/hekmon/sptenc/internal/childprocess"
+	"github.com/hekmon/sptenc/childprocess"
 )
 
 // GetFilters runs ffmpeg -filters and parses its output.

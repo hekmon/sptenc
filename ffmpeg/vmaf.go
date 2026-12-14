@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hekmon/sptenc/internal/childprocess"
+	"github.com/hekmon/sptenc/childprocess"
 
 	"github.com/hekmon/processpriority"
 	"github.com/olekukonko/tablewriter"

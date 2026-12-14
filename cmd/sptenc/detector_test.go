@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hekmon/sptenc/childprocess"
 	"github.com/hekmon/sptenc/ffmpeg"
-	"github.com/hekmon/sptenc/internal/childprocess"
 	"github.com/hekmon/sptenc/mkvtoolnix"
 
 	"github.com/urfave/cli/v3"

@@ -193,19 +193,19 @@ func f(file *uint16) error { return windows.ShellExecute(0, nil, file, nil, nil,
 import "golang.org/x/sys/windows"
 var start = windows.ShellExecuteEx`,
 		"SysProcAttr replaced": `package p
-import "github.com/hekmon/sptenc/internal/childprocess"
+import "github.com/hekmon/sptenc/childprocess"
 func f() { cmd := childprocess.Command("ffmpeg"); cmd.SysProcAttr = nil; _ = cmd.Run() }`,
 		"SysProcAttr replaced by another": `package p
-import ("syscall"; "github.com/hekmon/sptenc/internal/childprocess")
+import ("syscall"; "github.com/hekmon/sptenc/childprocess")
 func f() { cmd := childprocess.Command("ffmpeg"); cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}; _ = cmd.Run() }`,
 		"a field of SysProcAttr set": `package p
-import "github.com/hekmon/sptenc/internal/childprocess"
+import "github.com/hekmon/sptenc/childprocess"
 func f() { cmd := childprocess.Command("ffmpeg"); cmd.SysProcAttr.Setpgid = true; _ = cmd.Run() }`,
 		"SysProcAttr overwritten through its pointer": `package p
-import ("syscall"; "github.com/hekmon/sptenc/internal/childprocess")
+import ("syscall"; "github.com/hekmon/sptenc/childprocess")
 func f() { cmd := childprocess.Command("ffmpeg"); *cmd.SysProcAttr = syscall.SysProcAttr{}; _ = cmd.Run() }`,
 		"SysProcAttr among several assigned": `package p
-import "github.com/hekmon/sptenc/internal/childprocess"
+import "github.com/hekmon/sptenc/childprocess"
 func f() { cmd := childprocess.Command("ffmpeg"); var n int; n, cmd.SysProcAttr = 1, nil; _ = n }`,
 		"os.StartProcess": `package p
 import "os"
@@ -234,7 +234,7 @@ func f() { go func() { rt.LockOSThread() }() }`,
 	}
 	accepted := map[string]string{
 		"this package's constructors and the other names of os/exec": `package p
-import ("errors"; "os/exec"; "github.com/hekmon/sptenc/internal/childprocess")
+import ("errors"; "os/exec"; "github.com/hekmon/sptenc/childprocess")
 func f() error {
 	var cmd *exec.Cmd = childprocess.Command("ffmpeg")
 	var exitErr *exec.ExitError
@@ -252,7 +252,7 @@ func f() { runtime.UnlockOSThread() }`,
 		"a blank import": `package p
 import _ "os/exec"`,
 		"SysProcAttr read": `package p
-import "github.com/hekmon/sptenc/internal/childprocess"
+import "github.com/hekmon/sptenc/childprocess"
 func f() bool { return childprocess.Command("ffmpeg").SysProcAttr != nil }`,
 	}
 	fset := token.NewFileSet()

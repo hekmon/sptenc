@@ -19,7 +19,7 @@ import (
 	"testing/iotest"
 	"time"
 
-	"github.com/hekmon/sptenc/internal/childprocess"
+	"github.com/hekmon/sptenc/childprocess"
 	"github.com/hekmon/sptenc/transnetv2"
 	"github.com/hekmon/sptenc/transnetv2/cores"
 )

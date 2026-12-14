@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/hekmon/sptenc/internal/childprocess"
+	"github.com/hekmon/sptenc/childprocess"
 )
 
 // Encoder is an FFmpeg encoder identifier (e.g. "libx265").

@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/hekmon/sptenc/internal/childprocess"
+	"github.com/hekmon/sptenc/childprocess"
 )
 
 // GetFFProbeVersion runs ffprobe -version, validates the binary is actually ffprobe, and parses its output.
