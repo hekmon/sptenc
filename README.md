@@ -21,7 +21,7 @@ You probably don't need sptenc for a quick encode you will not keep. Standard to
 sptenc is built for workflows where you want the **smallest file size that still meets a VMAF floor you can prove, scene by scene**:
 
 - **Archival & preservation** — You have a high-bitrate source or lossless master (or an expensive AI-upscaled restoration) and want to compress it without any scene dropping below a VMAF floor you can prove.
-- **Small files** — You want small files, for a small NAS or a slow connection, and accept a visible loss, but not a scene falling apart. A fixed size or bitrate gives no scene a floor: each one gets what the rate control makes of the budget. With sptenc you set a lower floor instead, every scene meets it, and the size follows the content: the manual has a profile for it (see [Recommended Values](MANUAL.md#recommended-values)). Only the video is encoded: the audio tracks are copied, shrinking them is up to you.
+- **Small files** — You want small files, for a small NAS or a slow connection, and accept a visible loss, but not a scene falling apart. A fixed size or bitrate gives no scene a floor: each one gets what the rate control makes of the budget. With sptenc you set a lower floor instead, every scene meets it, and the size follows the content: the manual has a profile for it (see [Recommended Values](MANUAL.md#recommended-values)). Only the video is encoded: the audio tracks are copied (compressed losslessly to FLAC when all of them are PCM), shrinking them is up to you.
 - **Quality-per-bit optimization** — You target a specific visual fidelity at the smallest size and currently do manual CRF sweeps, screenshot comparisons, or test encodes to find the right settings. sptenc automates that search and writes the resulting VMAF scores into the output file.
 - **Large collection processing** — You process many files against a single, carefully tuned quality profile. sptenc treats that profile as a contract: every segment is encoded, measured, and corrected until it passes, without you checking scores by hand.
 - **NAS / media server optimization** — You maintain a personal library of high-bitrate remuxes and need to balance quality against storage costs. sptenc replaces manual CRF trial-and-error with a measurable guarantee, so you keep the quality that matters and reclaim the space that doesn't.
@@ -39,7 +39,7 @@ Coming from Av1an or CRF with VMAF spot checks? See [how sptenc compares](MANUAL
 - 📊 **Multi-metric validation** - Combine mean, harmonic mean, median, percentiles (P1/P5/P10/P25) and worst frame; every enabled threshold must pass
 - 🧠 **Adaptive QP search** - Each segment converges on the highest QP that still passes in a few attempts, and stats kept from previous runs make the next ones start closer (see [Adaptive QP Search](MANUAL.md#adaptive-qp-search))
 - ⚡ **CPU and GPU encoders** - HEVC and AV1 with `libx265`, `libsvtav1`, NVENC, VAAPI, D3D12VA and VideoToolbox, the floor proven the same way with each. Keep the GPU encode as the final file, or encode the final file on the CPU for a smaller one: the CPU saved 3% over NVENC, 17% over an Intel iGPU and 23% over an Apple M4 Max on the episode measured. The GPU is also the fast way to try a VMAF profile (see [Encoders](MANUAL.md#encoders))
-- 🚀 **Hardware acceleration wherever it helps** - GPU decoding even alongside a CPU encoder and several segments searched in parallel: same output, less time. VMAF itself runs on the CPU: the v1 models have no GPU implementation (see [why](MANUAL.md#vmaf-runs-on-the-cpu))
+- 🚀 **Hardware acceleration wherever it helps** - GPU decoding even alongside a CPU encoder and several segments searched in parallel: same output, less time. VMAF itself runs on the CPU: the v1 models have no CUDA implementation (see [why](MANUAL.md#vmaf-runs-on-the-cpu))
 - 📋 **A file that remembers** - The output's tags record how it was made and what it scored: the whole-file VMAF and banding, the model and the thresholds, the encoder and its preset, the QP statistics and the number of best effort segments, and how its segments were cut (scene detector and threshold) (see [Metadata tags](MANUAL.md#metadata-tags))
 
 ## How It Works
@@ -50,7 +50,7 @@ Coming from Av1an or CRF with VMAF spot checks? See [how sptenc compares](MANUAL
 4. **Adaptive QP search** - Each segment starts from a smart QP estimate, brackets the valid range with stepped probes, then uses interpolation to converge on the highest valid QP (smallest file) in just a few attempts. Persistent stats from previous runs further accelerate this (see [Adaptive QP Search](MANUAL.md#adaptive-qp-search)).
 5. **Banding check** - At the QP found, CAMBI measures the banding the encoder added. Above its threshold, lower QPs are tried one at a time until one passes both.
 6. **Best effort** - If the encoder's minimum QP is reached and thresholds are still not met (e.g. pathological scene), the segment is accepted, flagged as "best effort" in the logs and counted in the output's tags. A segment where no QP meets the banding threshold is a banding best effort, counted apart.
-7. **Muxing & tagging** - Segments are merged into a single output file. Audio, subtitles, and other streams from the original source are remuxed into the final file. When every audio track is 16 or 24-bit PCM (as in MKV remuxes of Blu-ray discs), they are losslessly compressed to FLAC; audio is copied as is otherwise. A final VMAF comparison between the complete encoded file and original source is performed, with results displayed in logs and embedded in the output file's metadata tags. The Matroska statistics tags (bitrate, duration, frame count), which players and tools display, are regenerated for the new video track.
+7. **Muxing & tagging** - Segments are merged into a single output file. Audio, subtitles, and other streams from the original source are remuxed into the final file. When every audio track is 16 or 24-bit PCM (as in MKV remuxes of Blu-ray discs), they are losslessly compressed to FLAC; audio is copied as is otherwise. A final VMAF comparison between the complete encoded file and original source is performed, with results displayed in logs and embedded in the output file's metadata tags. The Matroska statistics tags (bitrate, duration, frame count), which players and tools display, are regenerated for every track.
 
 ## Commands
 
@@ -96,7 +96,7 @@ sptenc is organized into subcommands. Run `sptenc <command> --help` for detailed
 # The same floor as with libx265, in less time and a larger file, and the fast way to try a VMAF
 # profile. -C searches several segments at a time: raise it until the CPU, which still decodes
 # the lossless intermediate and computes VMAF, is saturated
-./sptenc encode video.mkv output.mkv --encoder hevc_nvenc -C 3 --vmaf-hmean 93
+./sptenc encode video.mkv output.mkv --encoder hevc_nvenc -C 3
 ```
 
 ### CPU encode with the GPU decoding on the side
@@ -104,7 +104,7 @@ sptenc is organized into subcommands. Run `sptenc <command> --help` for detailed
 # libx265 runs on the CPU: the source and the encoded segments are decoded by NVDEC instead (a
 # hardware encoder does this by itself), only the lossless intermediate stays decoded by the CPU.
 # A single encode does not keep a many-core CPU busy: 2 or 3 segments at a time encode faster
-./sptenc encode video.mkv output.mkv --nvdec -C 2 --vmaf-hmean 93
+./sptenc encode video.mkv output.mkv --nvdec -C 2
 ```
 
 ### Pre-segmented directory
@@ -128,12 +128,13 @@ sptenc is organized into subcommands. Run `sptenc <command> --help` for detailed
 ./sptenc vmaf --vmaf-model vmaf_v1.0.16_1d5h_2160 original.mkv encoded.mkv
 ```
 
-### Manual pipeline (master → split → encode)
+### Split, then encode the segments
 ```bash
-./sptenc master video.mkv master.mkv
-./sptenc split master.mkv ./segments/ --master --threshold 0.5
+./sptenc split video.mkv ./segments/ --threshold 0.5
 ./sptenc encode ./segments/ output.mkv --original-file video.mkv
 ```
+
+> `split` detects the scenes on the source and writes the lossless master directly as its segments, so the master is never on disk whole beside them. `master` writes it whole, for your own tools. An output encoded from a directory carries no scene tags.
 
 > `split --list-scenes` prints the scenes a threshold gives, with the score of every cut, without writing any file. `--threshold` (`-T`) is a probability from 0.3 to 1: higher values keep fewer cuts, and 0.3, the default, keeps every cut TransNetV2 finds. The score of a cut, given as `--threshold`, keeps it and the stronger ones. To cut a source another way (another detector, a minimum length, cuts of your own), split it yourself and give `encode` the directory of its segments (see [Pre-segmented Input](MANUAL.md#pre-segmented-input-optional)).
 >
@@ -141,24 +142,24 @@ sptenc is organized into subcommands. Run `sptenc <command> --help` for detailed
 
 ## Installation
 
-Standalone binaries for most platforms are available on the [releases page](https://github.com/hekmon/sptenc/releases).
+Standalone binaries for Windows (amd64, arm64), Linux (amd64, arm64) and macOS (arm64) are available on the [releases page](https://github.com/hekmon/sptenc/releases).
 
 **External Dependencies:**
-- `ffmpeg` - built with `libvmaf` **3.2.0 or newer**, the first release with the VMAF v1 models, and with `libx265` (or another supported encoder). As of September 2026:
+- `ffmpeg` - built with `libvmaf` **3.2.0 or newer**, the first release with the VMAF v1 models, and with `libx265` (or another supported encoder). Availability:
   - Arch Linux's and Homebrew's (libvmaf 3.2.1), and the builds linked from [ffmpeg.org](https://ffmpeg.org/download.html) for Windows and Linux (BtbN's GPL ones, gyan.dev's from 9.0.1 on) have both. gyan.dev's 8.1.1 has a libvmaf without the v1 models.
   - Debian's and Ubuntu's have no `libvmaf`, RPM Fusion's uses Fedora's, which is 3.0.0 on Fedora 43 and 44 (3.2.1 in Rawhide), and Fedora's own `ffmpeg-free` has no `libx265` (`libsvtav1` works with it).
   - If yours lacks one, the [build guide](https://gist.github.com/hekmon/b273e55139183370c5000f766fccc128) compiles a static ffmpeg with both, libvmaf included from its current sources. It is written for Ubuntu 24.04 under WSL on Windows.
 - `ffprobe` - bundled with ffmpeg
 - `mkvpropedit` - from [MKVToolNix](https://mkvtoolnix.download/)
 
-Run `sptenc check` to verify everything is found and usable: it loads both VMAF models for real and prints the libvmaf version. On Windows, `ffmpeg.exe` and `ffprobe.exe` are looked for in the current directory, not in `PATH`: see [where the binaries are looked for](MANUAL.md#installation-details).
+Run `sptenc check` to verify everything is found and usable: it loads both VMAF models for real and prints the version libvmaf reports. On Windows, `ffmpeg.exe` and `ffprobe.exe` are looked for in the current directory, not in `PATH`: see [where the binaries are looked for](MANUAL.md#installation-details).
 
 ## Going further
 
-Still here? The [manual](MANUAL.md) covers everything else: VMAF models and thresholds, encoder choice and file size, scene detection, the QP search and its cache, the output and its tags, and how sptenc compares to other approaches. The measurements behind the figures, on two real contents and synthetic clips, are in [BENCHMARKS](BENCHMARKS.md).
+Still here? The [manual](MANUAL.md) covers everything else: VMAF models and thresholds, encoder choice and file size, scene detection, the QP search and its cache, the output and its tags, and how sptenc compares to other approaches. The measurements behind the figures, on real contents and synthetic clips, are in [BENCHMARKS](BENCHMARKS.md).
 
 ## License
 
 MIT. See [LICENSE](LICENSE).
 
-sptenc embeds TransNetV2's network and weights, under the MIT License, Copyright (c) 2020 Tomáš Souček: see [transnetv2/transnetv2.LICENSE](transnetv2/transnetv2.LICENSE). `sptenc --license` prints both licences. sptenc runs the network in Go, in a child process at the idle priority (its own executable started again, see [TransNetV2](MANUAL.md#transnetv2)), its matrix products in assembly on arm64 (NEON) and on amd64 CPUs with AVX-512 (AVX512F) or AVX, and in Go on the other architectures and on amd64 CPUs without AVX: all give the same bits, held by its tests (`TestKernelEqualsGo`, and `TestFallback` running the tests of the bits on the Go code; see [TransNetV2](MANUAL.md#transnetv2)). `sptenc --version`, and every scene detection before it starts, say which one runs: `TransNetV2 runs on its NEON assembly kernel`, `TransNetV2 runs on its AVX512 assembly kernel`, `TransNetV2 runs on its AVX assembly kernel`, or `TransNetV2 runs on its Go code, not accelerated:` followed by the reason. The Go code gives the same cuts, more slowly: it is how sptenc runs where no kernel exists or the CPU cannot run it.
+sptenc embeds TransNetV2's network and weights, under the MIT License, Copyright (c) 2020 Tomáš Souček: see [transnetv2/transnetv2.LICENSE](transnetv2/transnetv2.LICENSE). `sptenc --license` prints both licences. TransNetV2 runs in a child process at the idle priority, its matrix products in assembly where the CPU allows, the same cuts everywhere; `sptenc --version` says which code runs (see [TransNetV2](MANUAL.md#transnetv2)).
