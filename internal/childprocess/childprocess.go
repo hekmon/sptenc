@@ -23,7 +23,10 @@
 //     when its last handle closes (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). The process holds that
 //     handle alone and gives it to no child, so the job closes when it ends, however it ends; the
 //     processes it creates afterwards are in the job by inheritance, os/exec asking for no
-//     breakaway. Nothing to set per start.
+//     breakaway. Nothing to set per start for that; every start is given CREATE_NO_WINDOW, for
+//     another reason: a console program started by a process without a console (a GUI program
+//     importing these packages) otherwise opens a console window for as long as it runs (see
+//     configure in childprocess_windows.go).
 //   - Elsewhere (darwin included): nothing. The children of a process killed without notice
 //     outlive it there.
 //
@@ -57,7 +60,8 @@ import (
 )
 
 // Command returns exec.Command(name, arg...), configured to end with the process starting it
-// where the platform does it per start (see the package comment).
+// where the platform does it per start, and on Windows to open no console window (see the package
+// comment).
 func Command(name string, arg ...string) *exec.Cmd {
 	cmd := exec.Command(name, arg...)
 	configure(cmd)

@@ -31,6 +31,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -253,12 +254,23 @@ func verdict(encoder ffmpeg.Encoder, alone, together []encodeResult) (summary st
 	}
 }
 
-// run starts a program, its output on ours, and waits for it.
+// run starts a program, its output on ours, and waits for it. Its output is copied to ours
+// through pipes, not written to our files themselves: on Windows the program runs in a console of
+// its own, without a window (CREATE_NO_WINDOW, see internal/childprocess), and what it writes to a
+// handle of our console shows nowhere. Seen on Windows with the program given our files: from a
+// console, the error a failed encode prints was missing, the run saying only "exit status 1".
+// The pipes are used on every platform, one way of running its programs for all: elsewhere they
+// only take the terminal from the programs, ffmpeg colouring its log on a terminal alone, the text
+// staying the same (run on Linux; the colours read, not compared).
 func run(name string, args ...string) error {
 	cmd := childprocess.Command(name, args...)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	cmd.Stdout, cmd.Stderr = writerOnly{os.Stdout}, writerOnly{os.Stderr}
 	return cmd.Run()
 }
+
+// writerOnly hides the *os.File it holds from os/exec, which then gives the program a pipe and
+// copies what comes out of it, instead of the file itself.
+type writerOnly struct{ io.Writer }
 
 // failure prints an error and returns the exit code of a failed check.
 func failure(err error) int {
