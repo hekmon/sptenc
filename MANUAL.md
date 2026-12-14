@@ -244,7 +244,7 @@ sptenc supports multiple HEVC and AV1 encoders. The `--encoder` flag (alias `-e`
 
 ### Encoder selection vs file size
 
-A CPU encoder makes the smallest file, a hardware encoder a larger one, by an amount that depends on the hardware encoder. Measured on one 26 min 1080p episode at the default (see [BENCHMARKS](BENCHMARKS.md#encoders)):
+A CPU encoder makes the smallest file, a hardware encoder a larger one, by an amount that depends on the hardware encoder. Measured on one 26 min 1080p episode at the default, cut into segments by `scdet` with a 5 s minimum segment length, which sptenc no longer does (see [BENCHMARKS](BENCHMARKS.md#encoders) and its [Setup](BENCHMARKS.md#setup)):
 
 | Hardware encoder | `libx265`'s stream against it |
 |---|---|
