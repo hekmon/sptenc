@@ -646,10 +646,10 @@ var encodeCommand = &cli.Command{
 		duration = time.Since(start)
 		fmt.Fprintf(bypass, "\tMKV statistics tags regenerated in %s\n", duration.Round(time.Second))
 		// Verify container-level color metadata was propagated correctly.
-		// Bitstream-level HDR SEIs (mastering display, content light level)
-		// are the encoder's responsibility and are verified implicitly by
-		// the -c:v copy remux; this check only validates the Matroska
-		// Colour elements we explicitly injected.
+		// This check only validates the Matroska Colour elements sptenc
+		// injects (transfer, primaries). HDR static metadata (mastering
+		// display, content light level) is not handled: nothing passes it
+		// to the encoders and nothing checks whether it reaches the output.
 		// If this fails (e.g. due to an ffmpeg muxer regression), a future
 		// fallback could use mkvpropedit to fix the container tags.
 		verifyColorMetadata(ctx, outputPath, videoStream, encodedSegmentsMerged, cmd.Bool(debugFlagName))
