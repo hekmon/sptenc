@@ -25,6 +25,9 @@ const (
 	encoderFlagName      = "encoder"
 	cacheProfileFlagName = "cache-profile"
 	originalFileFlagName = "original-file"
+	// skipOriginalFrameCheckFlagName turns off the comparison of the frames of a pre-split directory
+	// and of its output with the original file's (see checkSegmentsFrames and checkOutputFrames)
+	skipOriginalFrameCheckFlagName = "skip-original-frame-check"
 )
 
 var encodeCommand = &cli.Command{
@@ -42,7 +45,12 @@ var encodeCommand = &cli.Command{
 		"    rate, and none may be interlaced: a directory that disagrees is refused before anything\n" +
 		"    is encoded, naming the file and both values. They must also be all RGB or all YUV: RGB\n" +
 		"    ones, an upscaler's for instance, are converted to YUV first, and 4:4:4 ones subsampled\n" +
-		"    to 4:2:0, as the master of a file is (see MANUAL.md, RGB sources).\n\n" +
+		"    to 4:2:0, as the master of a file is (see MANUAL.md, RGB sources).\n" +
+		"    The frames of the segments are counted against the video of --" + originalFileFlagName + " before the\n" +
+		"    search, and the frames of the output after the remux: a difference is a warning giving both\n" +
+		"    counts and how far the audio would be from the pictures at the end of the output, and the run\n" +
+		"    goes on. --" + skipOriginalFrameCheckFlagName + " turns that comparison off (see MANUAL.md,\n" +
+		"    Pre-segmented Input).\n\n" +
 		"SCENE DETECTION\n" +
 		"A single video file is cut at every cut TransNetV2, a neural network built into sptenc, finds\n" +
 		"with a score at or above --" + thresholdFlagName + " (" + pipeline.FormatSceneThreshold(pipeline.SceneThresholdDefault) + " by default, every cut it finds). Every cut is a\n" +
@@ -123,8 +131,15 @@ var encodeCommand = &cli.Command{
 			&cli.StringFlag{
 				Name:     originalFileFlagName,
 				Aliases:  []string{"f"},
-				Usage:    "Original media file for remuxing to recover audio, subtitles, etc.",
+				Usage:    "Original media file for remuxing to recover audio, subtitles, etc. The frames of the segments and of the output are counted against its video",
 				Value:    "",
+				OnlyOnce: true,
+				Category: "Pre-Split Video Files",
+			},
+			&cli.BoolFlag{
+				Name:     skipOriginalFrameCheckFlagName,
+				Usage:    "Do not compare the frame counts of the segments and of the output with the original file's: only the comparisons with the original file are skipped, the frame checks of the encodes and before the final VMAF are not affected. The comparison costs a decode of the original file and of every segment before the search, and of the output after the remux",
+				Value:    false,
 				OnlyOnce: true,
 				Category: "Pre-Split Video Files",
 			},
@@ -198,6 +213,10 @@ var encodeCommand = &cli.Command{
 			// --original-file is only meaningful with directory input; reject it for single files
 			if cmd.String(originalFileFlagName) != "" {
 				return ctx, errors.New("--original-file can not be used when input path is a single file")
+			}
+			// the comparison it turns off is made with --original-file alone
+			if cmd.Bool(skipOriginalFrameCheckFlagName) {
+				return ctx, errors.New("--" + skipOriginalFrameCheckFlagName + " can not be used when input path is a single file")
 			}
 		} else {
 			// Directory input: need original file for remuxing audio/subs
@@ -328,6 +347,7 @@ var encodeCommand = &cli.Command{
 			segmentsMasters   bool             // the segments of a directory get masters, see writeSegmentsMasters
 			setup             vmafSetup
 			sceneCuts         *metadata.SceneCuts // how a file was cut, for its tags: none for a directory, nothing was detected
+			originalStats     ffmpeg.FFProbeStats // the original file of a directory, for the comparison of its frames (checkSegmentsFrames)
 		)
 		if !inputInfos.IsDir() {
 			fmt.Fprintf(bypass, "\nStarting split encoding of %s (%s) with %s.\n",
@@ -418,9 +438,16 @@ var encodeCommand = &cli.Command{
 			// also be another version of the content, only there for its audio and subtitles
 			// (segments cut from a copy converted to another frame rate): its rate is not used
 			// then, as before.
+			//
+			// An original file ffprobe can not read is refused here, whatever
+			// --skip-original-frame-check says: the remux takes the audio, subtitles and other
+			// streams of the output from it, with the same library, and the run paid the whole
+			// search to fail there.
 			if segmentVideoStream := sourceStats.VideoTrack(); segmentVideoStream != nil {
-				originalStats, probeErr := getStreamsInfos(ctx, cmd.String(originalFileFlagName), cmd.Bool(debugFlagName))
-				if probeErr == nil && originalStats.VideoTrack() != nil {
+				if originalStats, err = probeOriginalFile(ctx, cmd.String(originalFileFlagName), cmd.Bool(debugFlagName)); err != nil {
+					return
+				}
+				if originalStats.VideoTrack() != nil {
 					originalFrameRate := originalStats.VideoTrack().RFrameRate
 					if same, _ := core.SameFrameRate(originalFrameRate, segmentVideoStream.RFrameRate); same {
 						sourceFrameRate = originalFrameRate
@@ -468,6 +495,20 @@ var encodeCommand = &cli.Command{
 		encoderAdapter.VMAFModel = setup.model
 		encoderAdapter.VMAFModelCAMBI = setup.modelCAMBI
 		encoderAdapter.VMAFScore = setup.score
+		// The frames of the segments of a directory against the original file's, before anything
+		// long is written: a difference is a warning while interrupting the run loses nothing (see
+		// checkSegmentsFrames)
+		var (
+			original       originalFrames // what was found of the original file's video
+			segmentsFrames int            // the sum of the segments' frames
+		)
+		checkOriginalFrames := inputInfos.IsDir() && !cmd.Bool(skipOriginalFrameCheckFlagName)
+		if checkOriginalFrames {
+			if original, segmentsFrames, err = checkSegmentsFrames(ctx, bypass, cmd.String(originalFileFlagName), originalStats,
+				segmentsPaths, segmentsDurations, videoStream.RFrameRate, segmentsMasters, cmd.Bool(debugFlagName), hwDecoder); err != nil {
+				return
+			}
+		}
 		// The RGB or full chroma segments of a directory get the master a source gets (see
 		// writeSegmentsMasters): the search and the final VMAF work on those
 		if segmentsMasters {
@@ -645,6 +686,14 @@ var encodeCommand = &cli.Command{
 		}
 		duration = time.Since(start)
 		fmt.Fprintf(bypass, "\tMKV statistics tags regenerated in %s\n", duration.Round(time.Second))
+		// The frames of the output of a directory against the segments' and the original file's: a
+		// line or a warning, never an error, the output being written (see checkOutputFrames)
+		if checkOriginalFrames {
+			if err = checkOutputFrames(ctx, bypass, outputPath, segmentsFrames, videoStream.RFrameRate, original,
+				cmd.Bool(debugFlagName), hwDecoder); err != nil {
+				return
+			}
+		}
 		// Verify container-level color metadata was propagated correctly.
 		// This check only validates the Matroska Colour elements sptenc
 		// injects (transfer, primaries). HDR static metadata (mastering

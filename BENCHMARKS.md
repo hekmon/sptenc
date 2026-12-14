@@ -14,21 +14,22 @@ The measurements behind the quality, banding, search time, file size and disk sp
 10. [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes)
 11. [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property)
 12. [Pre-split segments holding their video at another index](#pre-split-segments-holding-their-video-at-another-index)
-13. [Files of a concat differing in a property](#files-of-a-concat-differing-in-a-property)
-14. [Minimum picture sizes](#minimum-picture-sizes)
-15. [Scene detectors per shot](#scene-detectors-per-shot)
-16. [TransNetV2's speed](#transnetv2s-speed)
-17. [TransNetV2's threads](#transnetv2s-threads)
-18. [TransNetV2's input frames](#transnetv2s-input-frames)
-19. [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs)
-20. [Children of a sptenc killed without notice](#children-of-a-sptenc-killed-without-notice)
-21. [Concurrent segments with a CPU encoder](#concurrent-segments-with-a-cpu-encoder)
-22. [VMAF scores from one run to the next](#vmaf-scores-from-one-run-to-the-next)
-23. [Hardware decoding against the software decode](#hardware-decoding-against-the-software-decode)
-24. [Segment durations at the concat](#segment-durations-at-the-concat)
-25. [CRF against constant QP](#crf-against-constant-qp)
-26. [A lossless HEVC master against FFV1](#a-lossless-hevc-master-against-ffv1)
-27. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
+13. [Frames of a pre-split directory against the original file](#frames-of-a-pre-split-directory-against-the-original-file)
+14. [Files of a concat differing in a property](#files-of-a-concat-differing-in-a-property)
+15. [Minimum picture sizes](#minimum-picture-sizes)
+16. [Scene detectors per shot](#scene-detectors-per-shot)
+17. [TransNetV2's speed](#transnetv2s-speed)
+18. [TransNetV2's threads](#transnetv2s-threads)
+19. [TransNetV2's input frames](#transnetv2s-input-frames)
+20. [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs)
+21. [Children of a sptenc killed without notice](#children-of-a-sptenc-killed-without-notice)
+22. [Concurrent segments with a CPU encoder](#concurrent-segments-with-a-cpu-encoder)
+23. [VMAF scores from one run to the next](#vmaf-scores-from-one-run-to-the-next)
+24. [Hardware decoding against the software decode](#hardware-decoding-against-the-software-decode)
+25. [Segment durations at the concat](#segment-durations-at-the-concat)
+26. [CRF against constant QP](#crf-against-constant-qp)
+27. [A lossless HEVC master against FFV1](#a-lossless-hevc-master-against-ffv1)
+28. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
 
 ## Setup
 
@@ -617,7 +618,50 @@ What these runs do not settle:
 - No directory whose segments hold **different numbers** of streams, their videos all at one index, was run: that shape maps each video to the right output stream by index.
 - Where masters are written (an RGB directory, or one holding a full chroma segment), the reference of the final VMAF becomes sptenc's masters, each written video only and so each holding its video at index 0, and the demuxer cannot mix: read in the code, not run.
 - Whether a segment holding a second video stream beside its own, where every segment's video sits at index 0, takes the right stream into the merge: read in the code, the mapping taking the demuxer's first video stream, not run.
-- Only what each segment declares, plus the index of its video stream, is compared, and nothing is decoded: a segment whose pictures do not match its declarations is not detected, and neither is a property changing inside a segment.
+- Only what each segment declares, plus the index of its video stream, is compared between the segments, and nothing is decoded for that comparison: a segment whose pictures do not match its declarations is not detected, and neither is a property changing inside a segment.
+
+## Frames of a pre-split directory against the original file
+
+The measurements behind the comparison of the frames of a pre-split directory, and of its output, with the original file's (see [Pre-segmented Input](MANUAL.md#pre-segmented-input-optional)): the tolerance at another frame rate, the original files that are not compared, and what the counts cost. Run on 2026-12-14 on the first machine of [Setup](#setup), its ffmpeg and ffprobe `n9.0.2-22-g46d8f462ee-20261001`, linux/amd64 under WSL2.
+
+### Frames converted to another rate
+
+`testsrc2` at 24000/1001 of 1, 7.3 and 61 s (24, 176 and 1463 frames), each converted by ffmpeg's `fps` filter (`-vf fps=<rate>`, its default rounding to the nearest frame) to 25, 30000/1001 and 60000/1001, written as FFV1 in Matroska and as MPEG-4 Part 2 in MP4, the frames of every file counted by `ffprobe -count_frames`; the durations computed from the counts and the rates in exact fractions (Python's `fractions`).
+
+| Source frames | To | Frames | Difference from the source | Half a frame of the new rate |
+|---|---|---|---|---|
+| 24 | 25 | 25 | −1.000 ms | 20.000 ms |
+| 24 | 30000/1001 | 30 | 0 | 16.683 ms |
+| 24 | 60000/1001 | 60 | 0 | 8.342 ms |
+| 176 | 25 | 184 | +19.333 ms | 20.000 ms |
+| 176 | 30000/1001 | 220 | 0 | 16.683 ms |
+| 176 | 60000/1001 | 440 | 0 | 8.342 ms |
+| 1463 | 25 | 1525 | −19.292 ms | 20.000 ms |
+| 1463 | 30000/1001 | 1829 | +8.342 ms | 16.683 ms |
+| 1463 | 60000/1001 | 3657 | −8.342 ms, exactly half a frame | 8.342 ms |
+
+- The two containers gave the same counts. Every difference is within half a frame of the new rate, the largest 19.333 ms against 20 ms, and 1463 frames converted to 3657 at 60000/1001 land exactly on it (3657 × 1001 / 60000 against 1463 × 1001 / 24000 is 1001/120000 s): hence a tolerance of half a frame of the segments, the bound included, in exact arithmetic.
+- The Matroska files of 60000/1001 declare `19001/317`, the MP4 ones `60000/1001`. Read at `19001/317`, the 3657 frames are 8.345 ms from the source, 3.2 µs over the bound (1463/456024000 s): the comparison reads a Matroska approximation as the usual rate it stands for. In the microseconds sptenc rounds durations to elsewhere, the case on the bound falls over it at either reading (8.342 ms against 8.3417 ms, the difference of the two rounded durations).
+
+### What is not the original's video
+
+- **Cover art.** A FLAC file in Matroska carrying a 16×16 PNG attached as `image/png`: ffprobe lists the PNG as a video stream (`codec_type=video`, `r_frame_rate=90000/1`, `attached_pic=1`), and decoding the first video stream (`-map 0:v:0`) gives 1 frame. Compared, that one frame would stand against the whole of the segments.
+- **A variable frame rate.** 1 s of `testsrc2` at 24 fps and 1 s at 30 fps, FFV1 320×192, joined by the concat demuxer with `-c copy` into Matroska: ffprobe gives `r_frame_rate=24/1`, `avg_frame_rate=24/1`, 54 frames read and a duration of 2.000000 s, and sptenc measured its frames lasting from 33 ms to 42 ms. Segments holding those 54 frames at 24 fps last 2.25 s, and their count agrees with the original's; segments converted to 48 frames at 24 fps last the 2 s of the original, and their count differs.
+
+### What a count costs
+
+Clips of 240 frames of 1920×1080 `testsrc2` at 24 fps, 10-bit 4:2:0: FFV1; the same with noise added (`noise=alls=12:allf=t`), FFV1 again; that noisy clip encoded by `libx265` at the `ultrafast` preset and QP 28; and a single frame in FFV1. Each counted three times by the command `ffmpeg.CountFrames` runs (software decode, `-map 0:v:0`, the metadata filter printing every frame's timestamp, `-fps_mode passthrough`, null output), timed by the shell's realtime clock.
+
+| Clip | Size | Three runs | Frames per second |
+|---|---|---|---|
+| FFV1 | 30.2 MB | 0.434, 0.430, 0.433 s | about 555 |
+| FFV1 with noise | 553.5 MB | 2.250, 2.260, 2.298 s | about 106 |
+| HEVC 10-bit (`libx265`) | 32.4 MB | 0.472, 0.469, 0.460 s | about 515 |
+| One frame of FFV1 | 0.14 MB | 0.032, 0.031, 0.031 s | the cost of one start |
+
+With a hardware decoder, each segment's count starts an ffprobe first (the decoder is chosen for the segment's codec, which the count is not given: `ffmpeg.CountFrames` probes it), where the original and the output are counted after a probe the comparison makes anyway. ffprobe as `ffmpeg.GetStreamsInfos` runs it (`-loglevel error -print_format json -show_format -show_streams`), on the one-frame FFV1 clip, five runs: 7.8, 7.1, 7.1, 7.1 and 7.0 ms. In software, the case of the segments when masters are written, no ffprobe is started.
+
+Extrapolated, not measured on real content: a 2 h film at 24 fps is 172,800 frames, cut in about 2,250 segments at TransNetV2's default threshold of 0.3 (1,885 for the 101 min film of [Setup](#setup): its 1,884 cuts at 0.3, see [The whole film, detection only](#the-whole-film-detection-only), make one segment more than they are; 492 for the 26 min episode, see [TransNetV2 at 0.3 against 0.5, without a minimum](#transnetv2-at-03-against-05-without-a-minimum)). Counting the segments takes from 5 min (FFV1 of clean pictures) to 27 min (noisy ones), plus about 70 s of ffmpeg starts, and with a hardware decoder about 16 s of ffprobe starts; the original, decoded in software at the rate of the HEVC clip, about 5.6 min, less with a hardware decoder (not measured); the output after the remux about as long again. In all, roughly 18 to 40 min. At the default, `hevc_nvenc -C 6`, the search took 19m10s on the 26 min episode and 1h13m41s on the 101 min film (see [Search time](#search-time)), about 88 min scaled to 2 h: the counts add a fifth to nearly a half of it. With `libx265`, whose search took 3.2 times as long at the default (see [Encoders](#encoders)), they add about a tenth.
 
 ## Files of a concat differing in a property
 

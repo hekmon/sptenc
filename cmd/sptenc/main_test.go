@@ -217,23 +217,47 @@ func holdThreads(value string) {
 	os.Exit(0)
 }
 
+// fakeFFmpegHoldEnv makes the test binary a fake ffmpeg (holdAsFakeFFmpeg) that writes an empty file
+// at the path its value names, then waits to be killed: started as ffmpeg.FFMPEGBinary, it is an
+// ffmpeg known to have started and to hold its count until the run is cancelled, on Unix and on
+// Windows alike (TestCountOriginalFramesCancel). Its standard input is not a pipe (ffmpeg.CountFrames
+// gives it none), so nothing it reads can end it.
+const fakeFFmpegHoldEnv = "SPTENC_TEST_FAKE_FFMPEG_HOLD"
+
+// holdAsFakeFFmpeg runs the fake ffmpeg of fakeFFmpegHoldEnv, mark the file it writes. It does not
+// return. It sleeps rather than blocking forever on nothing: Go's runtime ends a program whose
+// goroutines are all blocked with no timer pending.
+func holdAsFakeFFmpeg(mark string) {
+	if err := os.WriteFile(mark, nil, 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	for {
+		time.Sleep(time.Hour)
+	}
+}
+
 // TestMain runs, by the first argument or the environment of the test binary, the child process
-// of a detection (runChild), the child holding its threads (sptencHoldThreadsEnv), sptenc itself
-// (sptencMainEnv), the start-up of a command (sptencBeforeEnv), the parent of a process acting as
-// sptenc (sptencParentEnv), or the tests. The child comes first, whatever the environment: a
+// of a detection (runChild), a fake ffmpeg (fakeFFmpegHoldEnv), the child holding its threads
+// (sptencHoldThreadsEnv), sptenc itself (sptencMainEnv), the start-up of a command
+// (sptencBeforeEnv), the parent of a process acting as sptenc (sptencParentEnv), or the tests. The child comes first, whatever the environment: a
 // detection run by a test starts the test binary itself (os.Executable), which must run the child
 // command and never the tests, again and again.
 //
 // Before the start-up of a command, the parent and the tests, it sets the process up as main does
 // (childprocess.SetUpProcess: on Windows, the job ending every process it starts when it ends), so
 // that a test binary ending without notice, or by its own timeout, takes the processes it started
-// acting as sptenc with it. Not before sptenc itself, the child and the threads: sptenc runs main,
-// which sets itself up, and a set-up here would hide the one main makes from the test of it
-// (TestChildrenEndWithSptenc); the child runs main too, which sets up nothing for it, sptenc's job
-// holding it already (setsUpProcess).
+// acting as sptenc with it. Not before sptenc itself, the child, the fake ffmpeg and the threads:
+// sptenc runs main, which sets itself up, and a set-up here would hide the one main makes from the
+// test of it (TestChildrenEndWithSptenc); the child runs main too, which sets up nothing for it,
+// sptenc's job holding it already (setsUpProcess); the fake ffmpeg starts no process, and is in the
+// job of the tests that start it already, as ffmpeg is in sptenc's.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == probabilitiesCommandName {
 		runChild()
+	}
+	if mark := os.Getenv(fakeFFmpegHoldEnv); mark != "" {
+		holdAsFakeFFmpeg(mark)
 	}
 	if value := os.Getenv(sptencHoldThreadsEnv); value != "" {
 		holdThreads(value)

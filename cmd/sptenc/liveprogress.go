@@ -255,6 +255,67 @@ func liveSegmentsMasters(ctx context.Context, segments, masters []string, durati
 	return
 }
 
+// liveCountSegmentsFrames counts the frames of every segment of a pre-split directory by decoding
+// them (see checkSegmentsFrames), one after the other, with one bar over their total duration
+// (durations, as their containers declare them), and returns their sum. A segment whose count fails
+// ends the count, named: the search would fail on the same count, once it had encoded the segments
+// before it. The cancellation of the run is returned as it is.
+func liveCountSegmentsFrames(ctx context.Context, segments []string, durations []time.Duration, debug bool,
+	dec ffmpeg.HWDecoderConfig) (total int, err error) {
+	var all time.Duration
+	for _, duration := range durations {
+		all += duration
+	}
+	var (
+		done         time.Duration // the segments counted already
+		current      int
+		currentStats ffmpeg.ProgressStats
+	)
+	bar := liveprogress.AddBar(
+		liveprogress.WithTotal(uint64(all)),
+		liveprogress.WithRunes(fileProgressRunes),
+		liveprogress.WithSameAutoSizeInternalPadding(true, false),
+		liveprogress.WithPrependDecorator(func(bar *liveprogress.Bar) string {
+			return "   Counting | "
+		}),
+		liveprogress.WithPrependTimeElapsed(liveprogress.BaseStyle()),
+		liveprogress.WithAppendPercent(liveprogress.BaseStyle()),
+		liveprogress.WithAppendTimeRemaining(liveprogress.BaseStyle()),
+		liveprogress.WithAppendDecorator(func(bar *liveprogress.Bar) string {
+			return fmt.Sprintf(" left | segment %d/%d | speed: %sx", current+1, len(segments), formatSpeed(currentStats.Speed))
+		}),
+	)
+	defer liveprogress.RemoveBar(bar)
+	for current = range segments {
+		frames, countErr := ffmpeg.CountFrames(ctx, ffmpeg.CountFramesConfig{
+			Path:            segments[current],
+			HWDecoderConfig: dec,
+			Debug: func(s string) {
+				if debug {
+					fmt.Fprintf(liveprogress.Bypass(), "DEBUG: %s\n", s)
+				}
+			},
+			RuntimeError: func(err error) {
+				fmt.Fprintf(liveprogress.Bypass(), "ERROR: %s\n", err)
+			},
+			FFMPEGStatsReport: func(stats ffmpeg.ProgressStats) {
+				currentStats = stats
+				bar.CurrentSet(uint64(done + stats.Time))
+			},
+		})
+		if countErr != nil {
+			if countCancelled(ctx, countErr) {
+				return 0, countErr
+			}
+			return 0, fmt.Errorf("failed to count the frames of segment %s: %w", shellescape.Quote(filepath.Base(segments[current])), countErr)
+		}
+		total += frames.Nb
+		done += durations[current]
+		bar.CurrentSet(uint64(done))
+	}
+	return
+}
+
 // sceneScorer computes the probabilities of each window of frames the scene detection scores, in
 // the child process running the network (probabilitiesCommand, the only reader): nil for
 // TransNetV2's network with its embedded weights, the only scorer outside tests, which give the

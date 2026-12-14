@@ -899,3 +899,414 @@ func TestProbePreSplitSegmentsPictureSize(t *testing.T) {
 		}
 	}
 }
+
+// TestCompareFrames compares counts of frames with the original file's on literal values: at the same
+// rate the counts, exactly, and 19001/317, Matroska's reading of 60000/1001, the same rate as it; at
+// another rate the durations within half a frame of the frames compared, the bound included, on the
+// case measured to land on it (1463 frames at 24000/1001 converted to 3657 at 60000/1001 by the fps
+// filter) whichever of its two spellings the converted frames declare.
+func TestCompareFrames(t *testing.T) {
+	for _, tc := range []struct {
+		frames        int
+		rate          string
+		originalCount int
+		originalRate  string
+		sameRate      bool
+		agree         bool
+		short         bool
+		offset        string // milliseconds, as the lines print them
+	}{
+		{35, "24/1", 36, "24/1", true, false, true, "41.7"},
+		{37, "24/1", 36, "24/1", true, false, false, "41.7"},
+		{36, "24/1", 36, "24/1", true, true, false, "0.0"},
+		{3657, "19001/317", 3657, "60000/1001", true, true, false, "0.0"},
+		{3656, "19001/317", 3657, "60000/1001", true, false, true, "16.7"},
+		{36, "24/1", 45, "30/1", false, true, false, "0.0"},
+		{184, "25/1", 176, "24000/1001", false, true, false, "19.3"},
+		{3657, "60000/1001", 1463, "24000/1001", false, true, true, "8.3"},
+		{3657, "19001/317", 1463, "24000/1001", false, true, true, "8.3"},
+		{35, "24/1", 45, "30/1", false, false, true, "41.7"},
+		// rates core reads and big.Rat's parser does not, or reads otherwise: read as core reads them
+		{35, "24/+1", 36, "24/1", true, false, true, "41.7"},
+		{36, " 24/1", 45, "30 / 1", false, true, false, "0.0"},
+		{3657, "60000/1001", 1463, "24000/+1001", false, true, true, "8.3"},
+		{3657, " 19001/317", 1463, "24000/1001", false, true, true, "8.3"},
+		{36, "024/1", 45, "30/1", false, true, false, "0.0"},
+	} {
+		c := compareFrames(tc.frames, tc.rate, tc.originalCount, tc.originalRate)
+		if c.sameRate != tc.sameRate || c.agree != tc.agree || c.short != tc.short || fmt.Sprintf("%.1f", c.offset) != tc.offset {
+			t.Errorf("%d at %s against %d at %s: got same rate %t, agree %t, short %t, %.3f ms; want %t, %t, %t, %s ms",
+				tc.frames, tc.rate, tc.originalCount, tc.originalRate, c.sameRate, c.agree, c.short, c.offset,
+				tc.sameRate, tc.agree, tc.short, tc.offset)
+		}
+	}
+	// 184 at 25/1 against 176 at 24000/1001: 19.333 ms, inside the 20 ms of half a frame at 25 fps
+	if c := compareFrames(184, "25/1", 176, "24000/1001"); fmt.Sprintf("%.3f", c.offset) != "19.333" {
+		t.Errorf("184 at 25/1 against 176 at 24000/1001: want 19.333 ms, got %.6f", c.offset)
+	}
+}
+
+// TestFrameRateValueReadsWhatCoreReads holds frameRateValue to core's reading of a frame rate: every
+// string readableFrameRate accepts (core.SameFrameRate) is a number for frameRateValue, the same one
+// core computes with, and every string it refuses is not, so that compareFrames, whose rates are
+// readable, never divides by a nil number. The strings are those of ffprobe's r_frame_rate and the
+// ones on which big.Rat's parser and core's disagree.
+func TestFrameRateValueReadsWhatCoreReads(t *testing.T) {
+	for _, tc := range []struct {
+		rate string
+		want string // the number, "" when not a rate
+	}{
+		{"24/1", "24"},
+		{"24000/1001", "24000/1001"},
+		{"19001/317", "19001/317"},
+		{"48000/2002", "24000/1001"},
+		{"25", "25"},
+		{"24/+1", "24"},
+		{"+24/1", "24"},
+		{" 24/1", "24"},
+		{"24/1 ", "24"},
+		{"24 / 1", "24"},
+		{"024/1", "24"},
+		{"9223372036854775807/1", "9223372036854775807"},
+		{"0/1", ""},
+		{"0/0", ""},
+		{"24/0", ""},
+		{"-24/1", ""},
+		{"24/-1", ""},
+		{"29.97", ""},
+		{"1e3", ""},
+		{"0x18/1", ""},
+		{"abc", ""},
+		{"", ""},
+		{"/1", ""},
+		{"24/", ""},
+		{"24/1/1", ""},
+		{"9223372036854775808/1", ""},
+	} {
+		value := frameRateValue(tc.rate)
+		if readable := readableFrameRate(tc.rate); readable != (value != nil) {
+			t.Errorf("%q: core reads it %t, frameRateValue gives %v", tc.rate, readable, value)
+		}
+		got := ""
+		if value != nil {
+			got = value.RatString()
+		}
+		if got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.rate, got, tc.want)
+		}
+		if usual := usualFrameRate(tc.rate); (usual != nil) != (value != nil) {
+			t.Errorf("%q: usualFrameRate gives %v where frameRateValue gives %v", tc.rate, usual, value)
+		}
+	}
+	// a Matroska approximation written with a space is still read as the rate it stands for
+	if usual := usualFrameRate(" 19001/317"); usual == nil || usual.RatString() != "60000/1001" {
+		t.Errorf("\" 19001/317\": got %v, want 60000/1001", usual)
+	}
+}
+
+// TestFramesComparisonLines holds the lines of the comparison before the search and in the output
+// on literal values: a difference at the same rate and at another, in both directions, the counts
+// agreeing, every case of the output (E1 to E4 here, E5 in TestCheckOutputFramesUncounted), the
+// output's own difference with the segments classified against the segments whatever the original
+// says, and nothing of the original when its frames are not usable.
+func TestFramesComparisonLines(t *testing.T) {
+	usable := func(count int, rate string) originalFrames {
+		return originalFrames{usable: true, count: count, rate: rate}
+	}
+	const (
+		late       = "\tThe audio and subtitles of the original file, laid over the encoded video, will be 41.7 ms late against the pictures at the end of the output, from wherever the frames differ: sptenc can not tell which segment differs, the tool that made them can."
+		early      = "\tThe audio and subtitles of the original file, laid over the encoded video, will be 41.7 ms early against the pictures at the end of the output, from wherever the frames differ: sptenc can not tell which segment differs, the tool that made them can."
+		nothingYet = "\tNothing has been encoded yet: interrupting the run now loses nothing."
+		check      = "\tThe output is written: check it before keeping it."
+	)
+	for _, tc := range []struct {
+		name     string
+		segments int
+		rate     string
+		original originalFrames
+		want     []string
+	}{
+		{"one frame fewer", 35, "24/1", usable(36, "24/1"), []string{
+			"WARNING: the segments hold 35 frames where the original file holds 36: 1 frame fewer.", late, nothingYet}},
+		{"one frame more", 37, "24/1", usable(36, "24/1"), []string{
+			"WARNING: the segments hold 37 frames where the original file holds 36: 1 frame more.", early, nothingYet}},
+		{"the same frames", 36, "24/1", usable(36, "24/1"), []string{
+			"\tThe segments hold the 36 frames of the original file."}},
+		{"another rate, agreeing", 36, "24/1", usable(45, "30/1"), []string{
+			"\tThe segments last what the video of the original file lasts: 1.500 s (36 frames at 24/1 fps) against 1.500 s (45 frames at 30/1 fps)."}},
+		{"another rate, shorter", 35, "24/1", usable(45, "30/1"), []string{
+			"WARNING: the segments last 1.458 s (35 frames at 24/1 fps) where the video of the original file lasts 1.500 s (45 frames at 30/1 fps): 41.7 ms shorter.", late, nothingYet}},
+		{"the original not usable", 35, "24/1", originalFrames{}, nil},
+	} {
+		if got := segmentsComparisonLines(tc.segments, tc.rate, tc.original); !slices.Equal(got, tc.want) {
+			t.Errorf("before the search, %s:\ngot  %q\nwant %q", tc.name, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		name             string
+		output, segments int
+		rate             string
+		original         originalFrames
+		want             []string
+	}{
+		{"E1, the same rate", 36, 36, "24/1", usable(36, "24/1"), []string{
+			"\tThe output holds the 36 frames of the original file."}},
+		{"E1, another rate", 36, 36, "24/1", usable(45, "30/1"), []string{
+			"\tThe output lasts what the video of the original file lasts: 1.500 s (36 frames at 24/1 fps) against 1.500 s (45 frames at 30/1 fps)."}},
+		{"E2, the same rate", 35, 35, "24/1", usable(36, "24/1"), []string{
+			"WARNING: the output holds 35 frames where the original file holds 36: 1 frame fewer, the difference found in the segments before the search.",
+			"\tIts audio and subtitles are 41.7 ms late against the pictures at its end."}},
+		{"E2, another rate", 35, 35, "24/1", usable(45, "30/1"), []string{
+			"WARNING: the output lasts 1.458 s (35 frames at 24/1 fps) where the video of the original file lasts 1.500 s (45 frames at 30/1 fps): 41.7 ms shorter, the difference found in the segments before the search.",
+			"\tIts audio and subtitles are 41.7 ms late against the pictures at its end."}},
+		{"E3, the output differing from the original", 34, 35, "24/1", usable(36, "24/1"), []string{
+			"WARNING: the output holds 34 frames where the segments hold 35: 1 frame lost by sptenc, in its concat of the encodes or in the remux, 41.7 ms of video shorter.",
+			"\tAgainst the original file, its audio and subtitles are 83.3 ms late against the pictures at its end.", check}},
+		{"E3, the output agreeing with the original", 36, 35, "24/1", usable(36, "24/1"), []string{
+			"WARNING: the output holds 36 frames where the segments hold 35: 1 frame added by sptenc, in its concat of the encodes or in the remux, 41.7 ms of video longer.",
+			"\tAgainst the original file, the output agrees with its audio: these frames make up for the difference the segments had.", check}},
+		{"E3, the original not usable", 34, 35, "24/1", originalFrames{}, []string{
+			"WARNING: the output holds 34 frames where the segments hold 35: 1 frame lost by sptenc, in its concat of the encodes or in the remux, 41.7 ms of video shorter.", check}},
+		{"E4, a variable original", 54, 54, "24/1", originalFrames{}, []string{
+			"\tThe output holds the 54 frames of the segments."}},
+	} {
+		if got := outputComparisonLines(tc.output, tc.segments, tc.rate, tc.original); !slices.Equal(got, tc.want) {
+			t.Errorf("in the output, %s:\ngot  %q\nwant %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestCheckOutputFramesUncounted: an output that can not be counted is a warning (E5), never an error,
+// the run being live: the output is written.
+func TestCheckOutputFramesUncounted(t *testing.T) {
+	var out strings.Builder
+	missing := filepath.Join(t.TempDir(), "missing.mkv")
+	if err := checkOutputFrames(t.Context(), &out, missing, 36, "24/1", originalFrames{usable: true, count: 36, rate: "24/1"},
+		false, ffmpeg.HWDecoderConfig{}); err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if want := "WARNING: could not count the frames of the output, it is not compared with the segments nor with the original file: "; !strings.Contains(out.String(), want) {
+		t.Errorf("expected %q in:\n%s", want, out.String())
+	}
+}
+
+// TestOriginalVideo selects the video of the original file whose frames are compared on literal
+// probes: none without a video stream, none when the only video streams are attached pictures (the
+// cover art of an audio file, which ffmpeg exposes as a video stream of one frame), none when the
+// first one is an attached picture whatever follows (the counts decode the first video stream), and
+// the first video stream otherwise.
+func TestOriginalVideo(t *testing.T) {
+	audio := &ffmpeg.FFProbeBinaryStream{CodecType: "audio"}
+	cover := &ffmpeg.FFProbeBinaryStream{CodecType: "video", CodecName: "png"}
+	cover.Disposition.AttachedPic = 1
+	video := &ffmpeg.FFProbeBinaryStream{CodecType: "video", CodecName: "ffv1"}
+	for _, tc := range []struct {
+		name    string
+		streams []*ffmpeg.FFProbeBinaryStream
+		video   *ffmpeg.FFProbeBinaryStream
+		line    string
+	}{
+		{"no video stream", []*ffmpeg.FFProbeBinaryStream{audio}, nil,
+			"\tThe original file holds no video stream: its frames are not compared with the segments'."},
+		{"an attached picture alone", []*ffmpeg.FFProbeBinaryStream{audio, cover}, nil,
+			"\tThe original file holds no video stream but an attached picture: its frames are not compared with the segments'."},
+		{"two attached pictures", []*ffmpeg.FFProbeBinaryStream{audio, cover, cover}, nil,
+			"\tThe original file holds no video stream but an attached picture: its frames are not compared with the segments'."},
+		{"an attached picture first", []*ffmpeg.FFProbeBinaryStream{cover, video, audio}, nil,
+			"\tThe first video stream of the original file is an attached picture: its frames are not compared with the segments'."},
+		{"a video stream", []*ffmpeg.FFProbeBinaryStream{audio, video, cover}, video, ""},
+	} {
+		got, line := originalVideo(ffmpeg.FFProbeStats{Streams: tc.streams})
+		if got != tc.video || line != tc.line {
+			t.Errorf("%s: got %v and %q, want %v and %q", tc.name, got, line, tc.video, tc.line)
+		}
+	}
+}
+
+// TestOriginalFramesUnreadableRate: a frame rate core.SameFrameRate can not read, the original's or
+// the segments', is said before anything is counted, and the frames are not compared. 0/1 is a
+// rational a parser of rationals takes and whose duration is a division by zero, 29.97 a decimal core
+// never reads, 0/0 what ffprobe writes for a stream with no rate. Nothing is decoded: the path given
+// does not exist.
+func TestOriginalFramesUnreadableRate(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.mkv")
+	stats := func(rate string) ffmpeg.FFProbeStats {
+		return ffmpeg.FFProbeStats{Streams: []*ffmpeg.FFProbeBinaryStream{{CodecType: "video", RFrameRate: rate}}}
+	}
+	for _, rate := range []string{"0/1", "29.97", "abc", "0/0"} {
+		var out strings.Builder
+		original, err := countOriginalFrames(t.Context(), &out, missing, stats(rate), "24/1", "/dir/seg_01.mkv", false, ffmpeg.HWDecoderConfig{})
+		if err != nil || original.usable {
+			t.Errorf("the original at %q: got %v, usable %t", rate, err, original.usable)
+		}
+		if want := fmt.Sprintf("WARNING: the original file declares a frame rate of %q, which sptenc can not read: its frames are not compared with the segments'.\n", rate); !strings.Contains(out.String(), want) {
+			t.Errorf("expected %q in:\n%s", want, out.String())
+		}
+		out.Reset()
+		original, err = countOriginalFrames(t.Context(), &out, missing, stats("24/1"), rate, "/dir/seg_01.mkv", false, ffmpeg.HWDecoderConfig{})
+		if err != nil || original.usable {
+			t.Errorf("the segments at %q: got %v, usable %t", rate, err, original.usable)
+		}
+		if want := fmt.Sprintf("WARNING: segment seg_01.mkv declares a frame rate of %q, which sptenc can not read: the frames of the original file are not compared with the segments'.\n", rate); !strings.Contains(out.String(), want) {
+			t.Errorf("expected %q in:\n%s", want, out.String())
+		}
+		if strings.Contains(out.String(), "could not count") {
+			t.Errorf("the rate is checked before the count, got:\n%s", out.String())
+		}
+	}
+}
+
+// TestCountCancelled tells a cancellation from a failure on literal values: by the context, whatever
+// the error says. ffmpeg killed by the cancellation returns the kill's error, which does not wrap
+// context.Canceled, where one started on a context already cancelled returns one that does.
+func TestCountCancelled(t *testing.T) {
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	killed := errors.New("error during ffmpeg execution: signal: killed")
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want bool
+	}{
+		{"killed, the context cancelled", cancelled, killed, true},
+		{"killed, the context live", t.Context(), killed, false},
+		{"not started, the context cancelled", cancelled, fmt.Errorf("error starting ffmpeg: %w", context.Canceled), true},
+		{"no error", cancelled, nil, false},
+	} {
+		if got := countCancelled(tc.ctx, tc.err); got != tc.want {
+			t.Errorf("%s: got %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
+// cancelWhileHeld runs call on a context it cancels while the program *binary names runs: *binary is
+// set to the test binary with fakeFFmpegHoldEnv, whose fake marks its start then waits to be killed,
+// so the cancel falls while the count or the probe runs, on Unix and on Windows, where the kill ends it
+// with exit status 1. *binary is restored when the test ends.
+func cancelWhileHeld(t *testing.T, binary *string, call func(ctx context.Context)) {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := *binary
+	t.Cleanup(func() { *binary = previous })
+	*binary = executable
+	mark := filepath.Join(t.TempDir(), "started")
+	t.Setenv(fakeFFmpegHoldEnv, mark)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		call(ctx)
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, statErr := os.Stat(mark); statErr == nil {
+			break
+		}
+		select {
+		case <-done:
+			t.Fatal("the call returned before the fake started")
+		default:
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatal("the fake did not start within 30 s")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+}
+
+// TestCountOriginalFramesCancel cancels the count of the original file while ffmpeg runs (see
+// cancelWhileHeld). The count returns the cancellation, not the warning of a count that failed, which
+// a test of the error for context.Canceled would give: the kill's error does not wrap it.
+func TestCountOriginalFramesCancel(t *testing.T) {
+	ctx := t.Context()
+	original := testSegmentDeclaring(t, ctx, t.TempDir(), "original.mkv", "testsrc2=size=320x192:rate=24:duration=1.5",
+		"-pix_fmt", "yuv420p", "-c:v", "ffv1")
+	stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: original})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var (
+		found    originalFrames
+		countErr error
+		out      strings.Builder
+	)
+	cancelWhileHeld(t, &ffmpeg.FFMPEGBinary, func(ctx context.Context) {
+		found, countErr = countOriginalFrames(ctx, &out, original, stats, "24/1", "seg_01.mkv", false, ffmpeg.HWDecoderConfig{})
+	})
+	if countErr == nil || found.usable {
+		t.Errorf("expected the cancellation, got %v, usable %t", countErr, found.usable)
+	}
+	if strings.Contains(out.String(), "could not count") {
+		t.Errorf("the cancellation was taken for a count that failed:\n%s", out.String())
+	}
+}
+
+// TestProbeOriginalFileCancel cancels the probe of the original file while ffprobe runs (see
+// cancelWhileHeld): the probe returns the cancellation, not the refusal of a file ffprobe can not read,
+// which the kill's error would otherwise be taken for.
+func TestProbeOriginalFileCancel(t *testing.T) {
+	original := filepath.Join(t.TempDir(), "original.mkv")
+	if err := os.WriteFile(original, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var probeErr error
+	cancelWhileHeld(t, &ffmpeg.FFProbeBinary, func(ctx context.Context) {
+		_, probeErr = probeOriginalFile(ctx, original, false)
+	})
+	if probeErr == nil {
+		t.Fatal("expected the cancellation, got no error")
+	}
+	if strings.Contains(probeErr.Error(), "can not be read") {
+		t.Errorf("the cancellation was taken for a file that can not be read: %v", probeErr)
+	}
+}
+
+// TestCountSegmentsFramesCancel cancels the count of the segments while ffmpeg runs (see
+// cancelWhileHeld): the count returns the cancellation, not the failure of a segment's count.
+func TestCountSegmentsFramesCancel(t *testing.T) {
+	segment := filepath.Join(t.TempDir(), "seg_01.mkv")
+	if err := os.WriteFile(segment, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var countErr error
+	cancelWhileHeld(t, &ffmpeg.FFMPEGBinary, func(ctx context.Context) {
+		_, countErr = liveCountSegmentsFrames(ctx, []string{segment}, []time.Duration{time.Second}, false, ffmpeg.HWDecoderConfig{})
+	})
+	if countErr == nil {
+		t.Fatal("expected the cancellation, got no error")
+	}
+	if strings.Contains(countErr.Error(), "failed to count the frames of segment") {
+		t.Errorf("the cancellation was taken for a segment whose count failed: %v", countErr)
+	}
+}
+
+// TestCheckOutputFramesCancel cancels the count of the output while ffmpeg runs (see cancelWhileHeld):
+// the check returns the cancellation, not the warning of a count that failed, which it returns as no
+// error.
+func TestCheckOutputFramesCancel(t *testing.T) {
+	ctx := t.Context()
+	output := testSegmentDeclaring(t, ctx, t.TempDir(), "output.mkv", "testsrc2=size=320x192:rate=24:duration=1.5",
+		"-pix_fmt", "yuv420p", "-c:v", "ffv1")
+	var (
+		checkErr error
+		out      strings.Builder
+	)
+	cancelWhileHeld(t, &ffmpeg.FFMPEGBinary, func(ctx context.Context) {
+		checkErr = checkOutputFrames(ctx, &out, output, 36, "24/1", originalFrames{}, false, ffmpeg.HWDecoderConfig{})
+	})
+	if checkErr == nil {
+		t.Errorf("expected the cancellation, got no error:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "could not count") {
+		t.Errorf("the cancellation was taken for a count that failed:\n%s", out.String())
+	}
+}

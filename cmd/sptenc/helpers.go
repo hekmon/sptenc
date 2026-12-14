@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
@@ -809,4 +811,474 @@ func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *f
 	if sourceStream.ColorPrimaries != "" && outStream.ColorPrimaries != sourceStream.ColorPrimaries {
 		fmt.Fprintf(bypass, "WARNING: output color_primaries (%s) does not match source (%s)\n", outStream.ColorPrimaries, sourceStream.ColorPrimaries)
 	}
+}
+
+/*
+ * The frames of a pre-split directory against the original file
+ */
+
+// originalFrames is what the frames of a pre-split directory are compared with: the frames of the
+// video of the original file (--original-file), counted by decoding it before the search
+// (countOriginalFrames). usable is false when they are not compared: the original holds no video
+// but maybe an attached picture, a frame rate can not be read, the count failed, or the frame rate
+// of the original varies. Each of those cases was said when it was found.
+type originalFrames struct {
+	usable bool
+	count  int    // the frames of its first video stream, decoded
+	rate   string // the frame rate that stream declares, as ffprobe writes it
+}
+
+// checkSegmentsFrames counts the frames of the video of the original file and of every segment of a
+// pre-split directory, and compares their sum with the original's, before anything long is written:
+// a difference is a warning, said while interrupting the run loses nothing. It returns what was
+// found of the original and the sum of the segments, for checkOutputFrames to compare the output
+// with once it is written. err is the cancellation of the run, or the failure of a segment's count.
+// Nothing is written: a run ending here leaves its working directory empty, which the cleanup of
+// encode removes unannounced.
+//
+// # WHY THE SEGMENTS ARE COUNTED AGAINST THE ORIGINAL FILE
+//
+// The remux lays the audio and subtitles of the original file over the encoded video, which holds
+// the frames of the segments and nothing else: the frame checks of the run compare each encode with
+// its segment and the merge of the encodes with the merge of the segments, never the segments with
+// the file they were cut from. A frame the tool making the segments lost or added put every picture
+// after it a frame away from its sound, in an output that passed every check. Counted here, the
+// difference is told before the search, its offset at the end of the output with it.
+//
+// # WHY THE SUM OF THE SEGMENTS
+//
+// It is what the output holds: each encode is counted and must hold its segment's count (see
+// core.FindAllSegmentsQP), and the masters of a directory are written frame for frame from their
+// segments (see writeSegmentsMasters). No merge of the segments is written before the search: the
+// counts need none, and that merge is the reference of the final VMAF, written after the search.
+//
+// # WHY DECODED
+//
+// The frames are those a decoder gives, which is what every later step reads: a packet count would
+// not tell a segment cut by stream copy in the middle of a group of pictures, whose first frames do
+// not decode. The segments are decoded as the run reads them: in software when they get masters (the
+// masters are written from a software decode, see liveSegmentsMasters), with the run's hardware
+// decoder otherwise, as the search counts them and the encoders read them.
+//
+// # WHY A WARNING AND NOT A REFUSAL
+//
+// The original file can legitimately be another version of the content, only there for its audio and
+// subtitles, and the segments can hold on purpose fewer frames than it (a trimmed end): the user is the
+// one who knows. The warning gives both counts and the offset the audio would have, and says that
+// nothing has been encoded yet.
+//
+// # EDGE CASES
+//
+//   - At another frame rate than the segments', the durations are compared within half a frame of
+//     the segments (see compareFrames).
+//   - A warning says that the frames differ, not where: sptenc has nothing to compare one segment
+//     with. A frame lost in one segment and one added in another cancel out.
+//   - --skip-original-frame-check turns the comparison off, nothing of it is counted nor printed:
+//     the frame checks of the encodes and before the final VMAF are not this one.
+func checkSegmentsFrames(ctx context.Context, out io.Writer, originalPath string, originalStats ffmpeg.FFProbeStats,
+	segments []string, durations []time.Duration, segmentsRate string, segmentsMasters, debug bool,
+	dec ffmpeg.HWDecoderConfig) (original originalFrames, segmentsFrames int, err error) {
+	if original, err = countOriginalFrames(ctx, out, originalPath, originalStats, segmentsRate, segments[0], debug, dec); err != nil {
+		return
+	}
+	fmt.Fprintln(out, "Counting the frames of the segments...")
+	segmentsDecoder := dec
+	if segmentsMasters {
+		segmentsDecoder = ffmpeg.HWDecoderConfig{} // see the comment of this function, WHY DECODED
+	}
+	start := time.Now()
+	if segmentsFrames, err = liveCountSegmentsFrames(ctx, segments, durations, debug, segmentsDecoder); err != nil {
+		return
+	}
+	fmt.Fprintf(out, "\tCounted %d %s in the %d %s in %s\n", segmentsFrames, pluralize(segmentsFrames, "frame", "frames"),
+		len(segments), pluralize(len(segments), "segment", "segments"), time.Since(start).Round(time.Second))
+	for _, line := range segmentsComparisonLines(segmentsFrames, segmentsRate, original) {
+		fmt.Fprintln(out, line)
+	}
+	return
+}
+
+// countOriginalFrames counts the frames of the video of the original file (path, stats its probe),
+// for checkSegmentsFrames. The segments declare segmentsRate, the first of them being named
+// firstSegment. Every case where the frames are not compared is said, as a line or a warning, and
+// the run goes on: original is then not usable. err is the cancellation of the run alone.
+//
+// # WHY AN ATTACHED PICTURE IS NOT THE ORIGINAL'S VIDEO
+//
+// ffmpeg exposes a cover image as a video stream of one frame (a Matroska attachment, an MP4 cover):
+// an audio original carrying its cover art would be compared as one frame against the whole of the
+// segments, a warning of their whole duration on a sound run. The count decodes the first video
+// stream (see ffmpeg.CountFrames), so an original whose first video stream is a cover is not compared
+// either, whatever follows it.
+//
+// # WHY A VARIABLE FRAME RATE ORIGINAL IS NOT COMPARED
+//
+// Its count says nothing of how long its video lasts. Measured: 1 s at 24 fps and 1 s at 30 fps joined
+// by stream copy into Matroska declare 24/1, decode to 54 frames and last 2 s. Segments holding those
+// 54 frames at 24 fps last 2.25 s, and the counts agree; segments converted to the 48 frames of 2 s at
+// 24 fps last what its audio does, and the counts differ. An agreeing count would assert a sync that
+// is wrong: the frame rate is measured as the master of a source measures it (see
+// FFProbeBinaryStream.IsConstantFrameRate), and a variable one is said and not compared.
+//
+// # WHY A RATE IS CHECKED BEFORE THE COUNT
+//
+// The comparison needs both rates as numbers, read as core.SameFrameRate reads them (positive whole
+// terms): one it can not read is said before the decode, which would be spent for nothing.
+func countOriginalFrames(ctx context.Context, out io.Writer, path string, stats ffmpeg.FFProbeStats,
+	segmentsRate, firstSegment string, debug bool, dec ffmpeg.HWDecoderConfig) (original originalFrames, err error) {
+	fmt.Fprintln(out, "Counting the frames of the original file...")
+	video, notCompared := originalVideo(stats)
+	if video == nil {
+		fmt.Fprintln(out, notCompared)
+		return
+	}
+	if !readableFrameRate(video.RFrameRate) {
+		fmt.Fprintf(out, "WARNING: the original file declares a frame rate of %q, which sptenc can not read: its frames are not compared with the segments'.\n",
+			video.RFrameRate)
+		return
+	}
+	if !readableFrameRate(segmentsRate) {
+		fmt.Fprintf(out, "WARNING: segment %s declares a frame rate of %q, which sptenc can not read: the frames of the original file are not compared with the segments'.\n",
+			shellescape.Quote(filepath.Base(firstSegment)), segmentsRate)
+		return
+	}
+	start := time.Now()
+	counted, _, countErr := liveProbeVideoCF(ctx, path, debug, dec)
+	if countErr != nil {
+		if countCancelled(ctx, countErr) {
+			err = countErr
+			return
+		}
+		fmt.Fprintf(out, "WARNING: could not count the frames of the original file, its frames are not compared with the segments': %s\n", countErr)
+		return
+	}
+	fmt.Fprintf(out, "\tCounted %d %s in %s\n", counted.NbReadFrames, pluralize(counted.NbReadFrames, "frame", "frames"),
+		time.Since(start).Round(time.Second))
+	if !counted.IsConstantFrameRate() {
+		fmt.Fprintf(out, "WARNING: the frame rate of the original file varies (its frames last from %s to %s, it declares %s fps): the output is at a constant frame rate, so its audio and subtitles may drift against the pictures, and comparing frame counts can not tell whether they do. Its frames are not compared with the segments'.\n",
+			counted.ShortestFrameDuration, counted.LongestFrameDuration, counted.RFrameRate)
+		return
+	}
+	return originalFrames{usable: true, count: counted.NbReadFrames, rate: video.RFrameRate}, nil
+}
+
+// originalVideo returns the video stream of the original file whose frames are compared with the
+// segments' (see countOriginalFrames): its first video stream, unless it is an attached picture.
+// Otherwise video is nil and notCompared the line saying why.
+func originalVideo(stats ffmpeg.FFProbeStats) (video *ffmpeg.FFProbeBinaryStream, notCompared string) {
+	first := stats.VideoTrack()
+	if first == nil {
+		return nil, "\tThe original file holds no video stream: its frames are not compared with the segments'."
+	}
+	if first.Disposition.AttachedPic == 0 {
+		return first, ""
+	}
+	for _, stream := range stats.Streams {
+		if stream.CodecType == "video" && stream.Disposition.AttachedPic == 0 {
+			return nil, "\tThe first video stream of the original file is an attached picture: its frames are not compared with the segments'."
+		}
+	}
+	return nil, "\tThe original file holds no video stream but an attached picture: its frames are not compared with the segments'."
+}
+
+// readableFrameRate reports whether rate is a frame rate the comparison of frames can compute with:
+// one core.SameFrameRate reads, of positive whole terms, which frameRateValue then reads the same way
+// (TestFrameRateValueReadsWhatCoreReads holds the two together). big.Rat's own parser would take 0/1,
+// whose duration is a division by zero, and the decimals 29.97 or 1e3, which core never reads.
+func readableFrameRate(rate string) bool {
+	_, err := core.SameFrameRate(rate, rate)
+	return err == nil
+}
+
+// frameRateValue reads rate as core.SameFrameRate does, "num/den" or "num" alone, each term a whole
+// number in base 10 once its spaces are trimmed and above 0, and returns it as an exact number; nil when
+// it is not such a rate.
+//
+// # WHY NOT big.Rat's PARSER
+//
+// It does not read the strings core reads: "24/+1", " 24/1" and "24 / 1" are rates for core and not for
+// big.Rat.SetString, which returns nil for them, and "024/1" is 24 for core and 20 for it (an octal
+// literal). A rate core accepted would then be a nil number in the arithmetic of compareFrames, or
+// another rate than the one the run decided on.
+func frameRateValue(rate string) *big.Rat {
+	numerator, denominator, isFraction := strings.Cut(rate, "/")
+	if !isFraction {
+		denominator = "1"
+	}
+	num, err := strconv.ParseInt(strings.TrimSpace(numerator), 10, 64)
+	if err != nil || num <= 0 {
+		return nil
+	}
+	den, err := strconv.ParseInt(strings.TrimSpace(denominator), 10, 64)
+	if err != nil || den <= 0 {
+		return nil
+	}
+	return big.NewRat(num, den)
+}
+
+// probeOriginalFile probes the original file of a pre-split directory (path), refusing it when ffprobe
+// can not read it: the remux takes the audio, subtitles and other streams of the output from it, with
+// the same library, and the run paid the whole search to fail there. A cancellation during the probe
+// is returned as it is, not as a file that can not be read (see countCancelled).
+func probeOriginalFile(ctx context.Context, path string, debug bool) (stats ffmpeg.FFProbeStats, err error) {
+	if stats, err = getStreamsInfos(ctx, path, debug); err != nil {
+		if countCancelled(ctx, err) {
+			return
+		}
+		err = fmt.Errorf("the original file %s can not be read: %w; the remux takes the audio, subtitles and other streams of the output from it",
+			shellescape.Quote(path), err)
+	}
+	return
+}
+
+// countCancelled reports whether the count or the probe that returned err ended because the run was
+// cancelled. It reads the context and not the error: ffmpeg and ffprobe killed by the cancellation
+// return the kill's error (a signal on Unix, exit status 1 on Windows), which does not wrap
+// context.Canceled, where a context cancelled before the start returns one that does. The context
+// covers both.
+func countCancelled(ctx context.Context, err error) bool {
+	return err != nil && ctx.Err() != nil
+}
+
+// usualFrameRate returns rate as a number for the arithmetic of durations, read by frameRateValue, a
+// Matroska approximation of a usual rate replaced by that rate (see matroskaApproximatedRate): 19001/317
+// is 60000/1001. nil when rate can not be read (see readableFrameRate).
+//
+// # WHY THE USUAL RATE
+//
+// Matroska stores the frame duration in nanoseconds and ffmpeg reads 60000/1001 back as 19001/317. A
+// conversion of 1463 frames at 24000/1001 by the fps filter to 60000/1001 gives 3657 frames, exactly
+// half a frame of 59.94 fps away from the original's duration, the tolerance of compareFrames: written
+// into Matroska, they declare 19001/317, which puts them 3.2 µs over it. Read at the usual rate they are
+// what they are, on the bound.
+func usualFrameRate(rate string) *big.Rat {
+	value := frameRateValue(rate)
+	if value == nil || !readableFrameRate(rate) {
+		return nil
+	}
+	// The approximation is looked for on the number as written by big.Rat, which its parser reads.
+	if usual, found := matroskaApproximatedRate(value.RatString()); found {
+		value = frameRateValue(usual)
+	}
+	return value
+}
+
+// frameComparison is how a number of frames compares with the original file's (see compareFrames).
+type frameComparison struct {
+	sameRate bool    // the two are at the same frame rate: the counts were compared
+	agree    bool    // the same count, or durations within half a frame of the frames compared
+	short    bool    // the frames compared are fewer, or last less, than the original's
+	frames   int     // the difference of the counts, at the same rate
+	offset   float64 // milliseconds: the difference of the durations, whatever the rates
+	// the durations, in seconds, for the lines at another rate
+	seconds, originalSeconds float64
+}
+
+// compareFrames compares frames, at the frame rate rate, with the originalCount frames of the original
+// file, at originalRate. Both rates must be readable (see readableFrameRate). At the same rate, up to
+// Matroska's rounding (core.SameFrameRate, the original's first, as the run decides its own rate), the
+// counts are compared exactly. At another, the durations are, in exact rational arithmetic, on the usual
+// rates (see usualFrameRate), within half a frame of rate, the bound included.
+//
+// # WHY HALF A FRAME, THE BOUND INCLUDED
+//
+// Frames converted from one rate to another fall on the grid of the new rate: converting a count and
+// rounding it to the nearest frame, as ffmpeg's fps filter does by default, leaves at most half a frame
+// of the new rate. Measured (BENCHMARKS.md, Frames converted to another rate): testsrc2 at 24000/1001 of
+// 1, 7.3 and 61 s through the fps filter to 25, 30000/1001 and 60000/1001, every difference within half
+// a frame, the largest 19.333 ms against 20 ms, and 1463 frames converted to 3657 at 60000/1001 exactly
+// on it. At the same rate, half a frame is the count itself.
+//
+// # WHY EXACT ARITHMETIC
+//
+// The case on the bound is on it exactly: in the microseconds core.FramesDuration rounds durations to,
+// it falls on one side or the other of it.
+func compareFrames(frames int, rate string, originalCount int, originalRate string) (c frameComparison) {
+	usual, originalUsual := usualFrameRate(rate), usualFrameRate(originalRate)
+	duration := new(big.Rat).Quo(big.NewRat(int64(frames), 1), usual)
+	originalDuration := new(big.Rat).Quo(big.NewRat(int64(originalCount), 1), originalUsual)
+	c.seconds, _ = duration.Float64()
+	c.originalSeconds, _ = originalDuration.Float64()
+	if same, _ := core.SameFrameRate(originalRate, rate); same {
+		c.sameRate = true
+		c.agree = frames == originalCount
+		c.short = frames < originalCount
+		c.frames = frames - originalCount
+		if c.frames < 0 {
+			c.frames = -c.frames
+		}
+		c.offset = framesMilliseconds(c.frames, usual)
+		return
+	}
+	difference := new(big.Rat).Sub(duration, originalDuration)
+	c.short = difference.Sign() < 0
+	difference.Abs(difference)
+	halfFrame := new(big.Rat).Inv(new(big.Rat).Mul(big.NewRat(2, 1), usual))
+	c.agree = difference.Cmp(halfFrame) <= 0
+	c.offset, _ = new(big.Rat).Mul(difference, big.NewRat(1000, 1)).Float64()
+	return
+}
+
+// framesMilliseconds is how long frames frames last at the frame rate rate, in milliseconds.
+func framesMilliseconds(frames int, rate *big.Rat) float64 {
+	milliseconds, _ := new(big.Rat).Quo(big.NewRat(int64(frames)*1000, 1), rate).Float64()
+	return milliseconds
+}
+
+// lateOrEarly is where the audio and subtitles of the original file end up against the pictures at the
+// end of the output: late when the pictures are short (the audio lasts longer than they do).
+func lateOrEarly(short bool) string {
+	if short {
+		return "late"
+	}
+	return "early"
+}
+
+// segmentsComparisonLines are the lines of the comparison of the segmentsFrames frames of the segments,
+// at segmentsRate, with the original file's, before the search (see checkSegmentsFrames): none when
+// the original's frames are not usable, its case said already.
+func segmentsComparisonLines(segmentsFrames int, segmentsRate string, original originalFrames) []string {
+	if !original.usable {
+		return nil
+	}
+	c := compareFrames(segmentsFrames, segmentsRate, original.count, original.rate)
+	switch {
+	case c.agree && c.sameRate:
+		return []string{fmt.Sprintf("\tThe segments hold the %d %s of the original file.",
+			original.count, pluralize(original.count, "frame", "frames"))}
+	case c.agree:
+		return []string{fmt.Sprintf("\tThe segments last what the video of the original file lasts: %.3f s (%d %s at %s fps) against %.3f s (%d %s at %s fps).",
+			c.seconds, segmentsFrames, pluralize(segmentsFrames, "frame", "frames"), segmentsRate,
+			c.originalSeconds, original.count, pluralize(original.count, "frame", "frames"), original.rate)}
+	}
+	var warning string
+	if c.sameRate {
+		fewer := "more"
+		if c.short {
+			fewer = "fewer"
+		}
+		warning = fmt.Sprintf("WARNING: the segments hold %d %s where the original file holds %d: %d %s %s.",
+			segmentsFrames, pluralize(segmentsFrames, "frame", "frames"), original.count,
+			c.frames, pluralize(c.frames, "frame", "frames"), fewer)
+	} else {
+		shorter := "longer"
+		if c.short {
+			shorter = "shorter"
+		}
+		warning = fmt.Sprintf("WARNING: the segments last %.3f s (%d %s at %s fps) where the video of the original file lasts %.3f s (%d %s at %s fps): %.1f ms %s.",
+			c.seconds, segmentsFrames, pluralize(segmentsFrames, "frame", "frames"), segmentsRate,
+			c.originalSeconds, original.count, pluralize(original.count, "frame", "frames"), original.rate, c.offset, shorter)
+	}
+	return []string{
+		warning,
+		fmt.Sprintf("\tThe audio and subtitles of the original file, laid over the encoded video, will be %.1f ms %s against the pictures at the end of the output, from wherever the frames differ: sptenc can not tell which segment differs, the tool that made them can.",
+			c.offset, lateOrEarly(c.short)),
+		"\tNothing has been encoded yet: interrupting the run now loses nothing.",
+	}
+}
+
+// checkOutputFrames counts the frames of the output of a pre-split directory once it is written, and
+// compares them with the segmentsFrames frames of the segments, at segmentsRate, and with the
+// original file's (see checkSegmentsFrames, which found both). It never fails the run: the output is
+// written, and every case is a line or a warning naming its counts and its offset, for the user to
+// decide. err is the cancellation of the run alone.
+//
+// # WHY THE OUTPUT IS COUNTED
+//
+// The frames compared before the final VMAF are those of the merge of the encodes, and the remux
+// copies its video whole (see ffmpeg.RemuxSwapVideo): reading its arguments says nothing of what the
+// muxer does with the packets, and the output is what the user keeps. Its first video stream is the
+// merge of the encodes, mapped first.
+//
+// # WHY AGAINST THE SEGMENTS FIRST
+//
+// The output and the segments are on the same frame grid, so they are compared exactly: the output
+// holding the segments' frames means that any difference from the original is the one found before
+// the search, the segments'; the output holding others is sptenc's own doing, in its concat of the
+// encodes or in the remux, which the warning says, with what it means against the original when its
+// frames are usable.
+func checkOutputFrames(ctx context.Context, out io.Writer, outputPath string, segmentsFrames int, segmentsRate string,
+	original originalFrames, debug bool, dec ffmpeg.HWDecoderConfig) (err error) {
+	fmt.Fprintln(out, "Counting the frames of the output...")
+	start := time.Now()
+	counted, _, countErr := liveProbeVideoCF(ctx, outputPath, debug, dec)
+	if countErr != nil {
+		if countCancelled(ctx, countErr) {
+			return countErr
+		}
+		fmt.Fprintf(out, "WARNING: could not count the frames of the output, it is not compared with the segments nor with the original file: %s\n", countErr)
+		return nil
+	}
+	fmt.Fprintf(out, "\tCounted %d %s in %s\n", counted.NbReadFrames, pluralize(counted.NbReadFrames, "frame", "frames"),
+		time.Since(start).Round(time.Second))
+	for _, line := range outputComparisonLines(counted.NbReadFrames, segmentsFrames, segmentsRate, original) {
+		fmt.Fprintln(out, line)
+	}
+	return nil
+}
+
+// outputComparisonLines are the lines of the comparison of the outputFrames frames of the output with
+// the segmentsFrames frames of the segments, at segmentsRate, and with the original file's (see
+// checkOutputFrames). segmentsRate is readable here: the merges computed their durations from it, or
+// from the original's when it is the same rate (see core.QPSearchResults.SegmentsDurations).
+func outputComparisonLines(outputFrames, segmentsFrames int, segmentsRate string, original originalFrames) []string {
+	if outputFrames == segmentsFrames {
+		if !original.usable {
+			return []string{fmt.Sprintf("\tThe output holds the %d %s of the segments.",
+				outputFrames, pluralize(outputFrames, "frame", "frames"))}
+		}
+		c := compareFrames(outputFrames, segmentsRate, original.count, original.rate)
+		switch {
+		case c.agree && c.sameRate:
+			return []string{fmt.Sprintf("\tThe output holds the %d %s of the original file.",
+				original.count, pluralize(original.count, "frame", "frames"))}
+		case c.agree:
+			return []string{fmt.Sprintf("\tThe output lasts what the video of the original file lasts: %.3f s (%d %s at %s fps) against %.3f s (%d %s at %s fps).",
+				c.seconds, outputFrames, pluralize(outputFrames, "frame", "frames"), segmentsRate,
+				c.originalSeconds, original.count, pluralize(original.count, "frame", "frames"), original.rate)}
+		}
+		var warning string
+		if c.sameRate {
+			fewer := "more"
+			if c.short {
+				fewer = "fewer"
+			}
+			warning = fmt.Sprintf("WARNING: the output holds %d %s where the original file holds %d: %d %s %s, the difference found in the segments before the search.",
+				outputFrames, pluralize(outputFrames, "frame", "frames"), original.count,
+				c.frames, pluralize(c.frames, "frame", "frames"), fewer)
+		} else {
+			shorter := "longer"
+			if c.short {
+				shorter = "shorter"
+			}
+			warning = fmt.Sprintf("WARNING: the output lasts %.3f s (%d %s at %s fps) where the video of the original file lasts %.3f s (%d %s at %s fps): %.1f ms %s, the difference found in the segments before the search.",
+				c.seconds, outputFrames, pluralize(outputFrames, "frame", "frames"), segmentsRate,
+				c.originalSeconds, original.count, pluralize(original.count, "frame", "frames"), original.rate, c.offset, shorter)
+		}
+		return []string{
+			warning,
+			fmt.Sprintf("\tIts audio and subtitles are %.1f ms %s against the pictures at its end.", c.offset, lateOrEarly(c.short)),
+		}
+	}
+	// sptenc's own difference, on the grid of the segments
+	difference, lost, shorter := outputFrames-segmentsFrames, "added", "longer"
+	if difference < 0 {
+		difference, lost, shorter = -difference, "lost", "shorter"
+	}
+	offset := math.NaN() // never: see the comment of this function
+	if usual := usualFrameRate(segmentsRate); usual != nil {
+		offset = framesMilliseconds(difference, usual)
+	}
+	lines := []string{fmt.Sprintf("WARNING: the output holds %d %s where the segments hold %d: %d %s %s by sptenc, in its concat of the encodes or in the remux, %.1f ms of video %s.",
+		outputFrames, pluralize(outputFrames, "frame", "frames"), segmentsFrames,
+		difference, pluralize(difference, "frame", "frames"), lost, offset, shorter)}
+	if original.usable {
+		if c := compareFrames(outputFrames, segmentsRate, original.count, original.rate); c.agree {
+			lines = append(lines, "\tAgainst the original file, the output agrees with its audio: these frames make up for the difference the segments had.")
+		} else {
+			lines = append(lines, fmt.Sprintf("\tAgainst the original file, its audio and subtitles are %.1f ms %s against the pictures at its end.",
+				c.offset, lateOrEarly(c.short)))
+		}
+	}
+	return append(lines, "\tThe output is written: check it before keeping it.")
 }
