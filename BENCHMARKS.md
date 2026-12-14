@@ -22,6 +22,13 @@ The measurements behind the quality, banding, search time, file size and disk sp
 18. [TransNetV2's input frames](#transnetv2s-input-frames)
 19. [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs)
 20. [Children of a sptenc killed without notice](#children-of-a-sptenc-killed-without-notice)
+21. [Concurrent segments with a CPU encoder](#concurrent-segments-with-a-cpu-encoder)
+22. [VMAF scores from one run to the next](#vmaf-scores-from-one-run-to-the-next)
+23. [Hardware decoding against the software decode](#hardware-decoding-against-the-software-decode)
+24. [Segment durations at the concat](#segment-durations-at-the-concat)
+25. [CRF against constant QP](#crf-against-constant-qp)
+26. [A lossless HEVC master against FFV1](#a-lossless-hevc-master-against-ffv1)
+27. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
 
 ## Setup
 
@@ -62,9 +69,11 @@ The default of v0.2.0, fidelity at 93 with the CAMBI gate at a mean of 1, gave t
 Per segment, at 93:
 - **v1 original against v0.1.0:** v1 lowered the QP of 153 segments out of 163 on the episode (by up to 12) and raised it on 7, of 216 out of 225 on the film (by up to 11) and raised it on one. Most lost 2 to 5 QP (69% of the episode's segments, 80% of the film's), about 3 on average on both. The segments that lost exactly 3 grew 1.44 times on the episode, 1.93 times on the film.
 - **Fidelity against v0.1.0:** lower on 108 segments of the episode, equal on 33, higher on 22 (from 5 below to 7 above); lower on 195 of the film, equal on 25, higher on 5 (from 6 below to 2 above). v0 scores 93 or more the segments holding 83.5% of the episode's frames and 98.9% of the film's. Below it on the episode: the end credits, text on black, where v1 is more lenient than v0 (v0 88.0 to 91.2), and 17 segments within 0.9 of it.
-- **Best efforts:** the two segments per content that no QP could pass with the original score at 95 peak at 94.05 to 94.94, their lowest QP scoring below the peak (see [the banded sources](#sources-against-themselves)). Fidelity at 95 has none.
+- **Best efforts:** the two segments per content that no QP could pass with the original score at 95 peak at 94.05 to 94.94, their lowest QP scoring below the peak (see [the banded sources](#sources-against-themselves)), and end at QP 0 with a stream 1.6 to 1.9 times the size of their peak's (which segment gave which is not recorded). Fidelity at 95 has none.
 
 At 95, v0 scores 95 or more the segments of fidelity holding 65.1% of the episode's frames (117 segments out of 163) and 93.8% of the film's (208 out of 225).
+
+Fidelity at 92, run once on each content in the night before the analysis of 2026-09-27, with `hevc_nvenc -C 6` and a cold cache (AQ not recorded), to see whether a fidelity gate finds the sizes of v0.1.0: 177.4 MiB on the episode (+1.3% against v0.1.0), 2013.2 MiB on the film (+19.3%). v0 scores the outputs 93.31 and 94.19, and below 93 the segments holding 40.2% of the episode's frames and 20.5% of the film's (16.5% and 1.1% at fidelity 93). Their mean QP and attempts are not recorded.
 
 The master profile of the manual, a mean of 99 and a minimum of 94, estimated on the 20 segments encoded every 2 QPs from 0 to 40 for [the banding survey](#sources-against-themselves), fidelity's harmonic mean standing for its mean (it is never higher): at the highest QP reaching 99, the worst frame is at 95.1 to 98.6 on 19 segments, and at 91.7 on the last one, which a minimum of 93 takes 2 QPs lower and one of 94 4 QPs lower. Over the 20 segments, a minimum of 93 adds 0.7% to the size a mean of 99 gives alone, one of 94 1.7%. At those QPs, they add 0.009 of banding at most on average over their frames (0.78 on the worst frame): no CAMBI mean threshold from 0.1 to 1 lowers any of them (NVENC ran with AQ on). With AQ off, the film segment that adds 0.80 at the default adds nothing from QP 14 down, and this profile keeps QP 8 for it. On the [smooth gradients](#the-cambi-gate-on-smooth-gradients), a mean of 0.25 takes the `hevc_nvenc` ramp from QP 19 (0.39) to 18 (0.24), where 0.5 keeps 19, and both take the `libx265` clean sky, which adds 1.12 at QP 14, down to QP 8 (0.06, 1.11 times the size, sampled every 2 QPs); the grainy sky and the vignette reach fidelity 99 at no QP, with `hevc_nvenc` as with `libx265`.
 
@@ -105,12 +114,13 @@ The search alone, wall clock, `hevc_nvenc -C 6`, harmonic mean 93, AQ on but in 
 | Fidelity | 16m19s ² | 1h4m24s | 81%, 78% |
 | Fidelity and the CAMBI gate | 18m20s, 18m51s ³ | 1h12m2s, 1h13m41s ³ | 83%, 79% |
 | Fidelity, CAMBI measured in every attempt ⁴ | 19m18s | 1h17m29s | 87%, 82% |
-| Fidelity and the CAMBI gate, AQ off: the default | 19m10s | 1h13m41s | 85%, 82% |
+| Fidelity and the CAMBI gate, AQ off: the default | 19m10s | 1h13m41s ⁵ | 85%, 82% |
 
 ¹ Its log has no timestamps: sptenc printed 11m13s, corrected by the ratio of that run's printed total to its wall clock total (0.968).
 ² Two runs, in the evening then at night: 16m22s and 16m16s, the same QPs on every segment and the same video.
 ³ Two runs, a development build at night, then the implementation in the evening: the same ffmpeg commands (compared with `--debug` on a synthetic clip), the same QPs on every segment and the same video.
 ⁴ Not what sptenc does: the CAMBI gate measures the banding once per segment, at the QP the VMAF search found (see [Fidelity and banding](MANUAL.md#fidelity-and-banding)).
+⁵ The same time, to the second, as the evening run of fidelity and the CAMBI gate with AQ on, in the notes made from the logs of both runs. The logs were not kept: whether the two runs took the same time or one figure was copied for the other could not be checked again.
 
 Measured once per segment, the CAMBI gate added 12 to 15% to the search time and 14 to 17% to the CPU time, depending on the runs compared. On the episode, 12.7% and 14.2% against the fidelity run of the same night, 15.2% and 17.2% for the evening run against the evening fidelity run of the day before. On the film, 14.4% and 16.3% evening against evening (11.9% and 14.2% for the night run against the evening fidelity run). The same work does not always take the same time on that machine: the evening runs of fidelity and the CAMBI gate (AQ on) took 2.8% (episode) and 2.3% (film) longer than the night ones, and the evening fidelity run of the episode 0.6% longer than the night one (up to about 3% along the way). Measured in every attempt, the banding added 18.6% to the search time and 26.0% to the CPU time of the episode, against the fidelity run of the same night, and 20.3% and 27.3% on the film (its morning run against the evening fidelity run). On each content, the fidelity runs above, with and without the CAMBI gate, gave the same QP on every segment and packet-identical video streams, and both ways of measuring the banding the same values at the QPs kept. NVENC was busy 21 to 26% of the time in every run computing VMAF on the CPU (37% with `libvmaf_cuda`): the CPU is what limits a GPU search, decoding the lossless intermediate twice per attempt (once for the encode, once as the VMAF reference) and computing VMAF.
 
@@ -149,7 +159,7 @@ Each of the 20 segments was smaller with AQ off, with both encoders. With `hevc_
 
 ### The default on the two contents
 
-The whole contents at the default, `hevc_nvenc -C 6` (the rows "AQ off: the default" of [Gates on the two contents](#gates-on-the-two-contents)), against the same runs with AQ on. AQ off made the video stream 12% smaller on the episode and 30% on the film, not on every segment: 9 of the episode's 163 segments came out larger (up to 17%), and 2 of the film's 225, its end credits among them (24% larger at a QP one higher). It lowered the QP of 125 segments of the episode and raised it on 8 (from 4 lower to 3 higher), lowered it on 215 of the film and raised it on 2 (from 5 lower to 1 higher), for 5% and 7% more attempts, and searches 4.5% and 2.3% longer than the night runs with AQ on.
+The whole contents at the default, `hevc_nvenc -C 6` (the rows "AQ off: the default" of [Gates on the two contents](#gates-on-the-two-contents)), against the same runs with AQ on. AQ off made the video stream 12% smaller on the episode and 30% on the film, not on every segment: 9 of the episode's 163 segments came out larger (up to 17%), and 2 of the film's 225, its end credits among them (24% larger at a QP one higher). It lowered the QP of 125 segments of the episode and raised it on 8 (from 4 lower to 3 higher), lowered it on 215 of the film and raised it on 2 (from 5 lower to 1 higher), for 5% and 7% more attempts, and searches 4.5% and 2.3% longer than the night runs with AQ on (the film's time: see note ⁵ of [Search time](#search-time)).
 
 It added more banding. The CAMBI gate lowered no segment in either setting:
 
@@ -162,7 +172,7 @@ It added more banding. The CAMBI gate lowered no segment in either setting:
 
 The segment at 0.80 is grain on a dark wall behind a face, in the film (QP 20; 0.017 at QP 22 with AQ on). Both settings remove the grain, AQ off leaves flatter patches: 75 frames above 1, in bursts of up to 8. With the levels stretched 16 times the difference is plain; at normal levels, on its worst frame (3.62), the encodes look alike. One QP lower it adds 0.52, two lower 0.24 (1.7 times the size), three lower 0.04. The 6.30 is a single frame at the end of a fade to black in the film's end credits: the source is nearly black there, and the encode, at QP 37, still carries the blocks of the frame before, a few codes above black.
 
-Over the whole files, the added banding is 0.0038 on average over the frames and 3.04 on the worst frame of the episode (0.0017 and 2.70 with AQ on), 0.0138 and 6.30 on the film (0.0014 and 1.79). v0 scores the outputs 94.32 and 95.14 (94.05 and 94.96 with AQ on), and 93 or more the segments holding 92.5% of the episode's frames and 94.7% of the film's: below it, the end credits of both, the studio logo of the film, and 5 segments of the episode within 0.8 of it.
+Over the whole files, the added banding is 0.0038 on average over the frames and 3.04 on the worst frame of the episode (0.0017 and 2.70 with AQ on), 0.0138 and 6.30 on the film (0.0014 and 1.79). The sources rate 7.03 on average over the episode's frames and 6.28 over the film's (CAMBI not capped, as the final report gives it); the encode of the episode with AQ on rates 1.88, the encoder having smoothed most of the source's banding (the encodes with AQ off: not recorded). v0 scores the outputs 94.32 and 95.14 (94.05 and 94.96 with AQ on), and 93 or more the segments holding 92.5% of the episode's frames and 94.7% of the film's: below it, the end credits of both, the studio logo of the film, and 5 segments of the episode within 0.8 of it.
 
 ## VideoToolbox
 
@@ -266,6 +276,8 @@ The sections below measure the two contents of [Setup](#setup), on which the CAM
 
 Every segment of both contents scored against itself with the v1 original score: median 98.8 on the film, 96.9 on the episode. 16% and 12% of the frames are in segments at 99.9 or above, 35% and 55% in segments below 97, down to 90.9. CAMBI rates the source's own banding as if the encoder had made it. Fidelity scored 100 on the 8 segments measured, 4 banded and 4 clean.
 
+That penalty is most of the QP v1 costs against v0 behind the same gate (the v1 original score and v0.6.1, both at 93, in [Gates on the two contents](#gates-on-the-two-contents)): the segments whose source scores 99.9 or more against itself lost 0.5 QP on average on the episode and 2.8 on the film, those below 97 lost 4.2 to 4.3 on both. Whether the averages are over the segments or weighted by their frames, and the segments in between, are not recorded.
+
 That banding bends the curve of the original score. A 9 s dark scene of the film (source CAMBI 14.0) scores 91.8 against itself, its encodes less banded by CAMBI's measure (9.5 at QP 0, 7.1 at QP 9, 3.5 at QP 20) and scoring above it: a peak of 94.05 at QP 4, 93.65 at QP 0. The search at 93 kept QP 9, where v0 had been satisfied at QP 20 with a stream 15 times smaller.
 
 Sampled every 2 QPs from 0 to 40 on 20 segments of both contents (self-scores from 93.5 to 100), fidelity never rose with the QP and is 99.94 to 100 at QP 0. The original score rose on 15 of them, by up to 0.41.
@@ -284,6 +296,8 @@ The 776 segment encodes of fidelity at 93 and 95 on both contents, with AQ on (t
 The frames above 1 come in bursts of at most 8 frames. The 10.68 is three frames of a studio logo on flat blue, whose fine line texture the encoder turned into flat plateaus one code apart (visible with the contrast raised 48 times). One QP lower, at 29, the same frames add 0.6 at most, and 0.11 at most at QP 33. The 3.42 of the episode is grain on a near-black background turned into flat one-code blocks.
 
 Over the 1,403 attempts of the two fidelity searches at 93 that measured it on every attempt, at every QP they tried, a single segment mean is above 0.5: 0.51, at a QP fidelity rejected (91.88), on the only segment whose added banding climbs past 0.1 as the QP rises (0.017 at QP 22, 0.218 at 23, 0.514 at 24).
+
+Below the QP it keeps, the VMAF search of fidelity at 93 (AQ on) tried no QP on 28% of the episode's segments and 34% of the film's, and a single one on 54% and 51%: what a measure of the banding in every attempt would have ready for a walk. Which run of each content they come from, and the counts behind the shares, are not recorded.
 
 The added banding is not monotonic in QP. On the 20 segments sampled from QP 0 to 40, 18 add nothing above 0.5 on any frame. One adds more from QP 30 up, above the QP fidelity picks for it at 93 (21). The worst frame of the episode's segment above adds 0.78 at QP 16, 4.89 at 20 to 22, 1.52 at 28, 0.17 at 30 and 2.37 at 40, fidelity picking QP 27 at 93. At high QP, the coarse steps escape CAMBI and fidelity is what catches them.
 
@@ -396,6 +410,22 @@ What it does not settle:
 - The per-frame reports were not kept, so which frames scored what, and how each segment of one frame scored in its own pass, is not known.
 - Other material than the runs above: whether the final pass scores a segment of one frame otherwise with this encoder, or with this material, can not be told from one run.
 - One run, one encoder: VAAPI and D3D12VA were not run on such segments.
+
+### `hevc_nvenc` on the first machine
+
+Run on 2026-12-06, once, to see whether `hevc_nvenc` encodes segments of one frame.
+
+- **Machine:** the AMD Ryzen 9 9950X3D and RTX 5090 of [Setup](#setup), Linux under WSL2, as the log of the session that made the run gives it; the run's own output does not name it. The ffmpeg and the commit of the sptenc build are not recorded.
+- **Segments:** a pre-split directory of three segments of 1, 48 and 1 frames of a 1280×720 `testsrc2` at 24000/1001 fps (how they were written is not recorded), with an original file holding the 50 frames.
+- **Run:** `encode -e hevc_nvenc` on the directory (the rest of the command line is not recorded), at the default profile (fidelity harmonic mean 93, the CAMBI gate at a mean of 1), `vmaf_v1.0.16_3d0h`, its search starting from a mean of 26 and a standard deviation of 13, the cold start of the 0–51 range.
+
+| Segment | Frames | QP kept (attempts) |
+|---|---|---|
+| 1 | 1 | 44 (5) |
+| 2 | 48 | 34 (3) |
+| 3 | 1 | 44 (4) |
+
+The CAMBI gate lowered no segment. The run ended with status 0, its output holding 50 frames. The final VMAF gave a fidelity of 91.132307 at least, 99.79162 at most and 93.936544 of harmonic mean: no frame came to 100 in the final pass, as with `av1_nvenc`. The video timestamps of the output were compared with the original file's and found identical; that comparison is not in the run's log, which holds sptenc's output alone. The per-frame reports were not kept.
 
 ## Pre-split segments of different picture sizes
 
@@ -1357,3 +1387,84 @@ What they do not settle:
 - One machine, one run per case, the Windows runs started through WSL2's interop and not from a Windows session of their own.
 - Whether the TransNetV2 process was scoring a window when sptenc was killed was not observed: a process held inside a window is the case of `TestChildrenEndWithSptenc`, not of these runs.
 - The builds predate the last revision of the change, in which the detection's child stopped setting itself up: on Linux that set-up does nothing, on Windows the child of these runs made a job of its own nested in sptenc's. The forced failure was run on the revised build.
+
+## Concurrent segments with a CPU encoder
+
+Measured on 2026-09-22 on the first machine of [Setup](#setup), with a development build of v0.1.0 whose refusal of `-C` above 1 with a CPU encoder was taken out for these runs (sptenc dropped it in `16578f4`), VMAF v0. The record is a note made during the session; the raw files were not kept.
+
+**The pipeline:** `encode` with `libx265` at preset slow, at 1080p, on 7 segments, a cold cache, at `-C` 1, 2 and 3, VMAF computed on the CPU, then with `libvmaf_cuda`. The content, the gate and the times themselves are not recorded. Frames encoded per second, against `-C 1`:
+
+| VMAF | `-C 2` | `-C 3` |
+|---|---|---|
+| On the CPU | +26% | +31% |
+| `libvmaf_cuda` | +36% | +46% |
+
+The video stream had the same checksum (MD5) in every run. The search's wall clock time gained only 10 to 23%: on 7 segments, the segments started together can not learn from each other, which cost 5 to 7 more attempts, and the last segment ran alone.
+
+**The encoders alone:** encodes run outside sptenc, 2 and 4 at a time, their total frames per second against one encode alone (the content, the length of the encodes and the command are not recorded):
+
+| Encoder, picture size | 2 at a time | 4 at a time |
+|---|---|---|
+| `libx265` slow, 720p | +53% | +74% |
+| `libx265` slow, 1080p | +45% | +60% |
+| `libx265` slow, 2160p | +21% | not recorded; no more at 3 at a time |
+| `libsvtav1` preset 3, 1080p | +34% | +58% |
+
+`libsvtav1` at 2160p gave +42%, with 2 or with 4 encodes at a time: the note does not say.
+
+**x265's threads:** x265 makes one thread per logical CPU, 32 on this machine. Given the 16 physical cores instead (`pools=16`), it wrote the same output, bit for bit, 10% slower (on which encode is not recorded).
+
+## VMAF scores from one run to the next
+
+**v1 on the CPU**, on 2026-09-25 on the first machine (ffmpeg n9.0.2, libvmaf f85a8536), with a build of `e4420b3`, which moved sptenc to the v1 models: the same pair of files got the same scores, bit for bit, in repeated runs, with libvmaf on 1, 16 and 32 threads, and with 4 runs at once; `encode` at `-C 1` and `-C 2` kept the same QPs and wrote video streams of the same checksum (MD5). The files, the encoder and the number of runs are not recorded.
+
+**`libvmaf_cuda`**, through sptenc v0.1.0's `--vmaf-cuda` (v0.6.1), on the RTX 5090 of the same machine:
+- On 2026-09-25, 8 runs of `sptenc vmaf --vmaf-cuda` on one pair of 96 frames at 640×360: the minimum ranged from 89.48 to 92.96, the 5th percentile from 91.10 to 93.19, the harmonic mean from 94.44 to 94.63. Computed on the CPU, the same pair got the same scores in every run (92.998, 93.469 and 94.697). ffmpeg run alone with the same filter varied too (the harmonic mean within ±0.015), and more with the lower priority and the progress reporting sptenc ran it with.
+- On 2026-09-22, the final VMAF of one encode, computed three times on the same files (which encode is not recorded), gave 90.9519, 90.9500 and 90.9509, and two searches of the episode with `hevc_nvenc`, at `-C 3` and `-C 6`, kept QP 29 and QP 28 for one of its segments.
+
+## Hardware decoding against the software decode
+
+On 2026-09-25, on the RTX 5090 of the first machine, ffmpeg 9.0.2: a clip of each codec decoded by NVDEC and by ffmpeg's software decoder, their frames compared.
+
+- **The same frames:** H.264, HEVC, VP8, VP9, AV1 and VC-1, every frame identical, HEVC, VP9 and AV1 in 8 and 10 bits, AV1 with film grain as well. The VC-1 clips were conformance streams of ffmpeg's FATE suite; what the others were is not recorded.
+- **Other frames:** MPEG-1, MPEG-2, MPEG-4 Part 2 and MJPEG, every frame different, at a PSNR of 60 to 66 dB. Checked again on 2026-09-28: 61 to 76 dB, every frame different. ffmpeg's own inverse DCTs (`-idct simple` against `-idct int`) also gave different frames for these four.
+- **Once these four were left to the CPU**, MPEG-1, MPEG-2, MPEG-4 and MJPEG masters matched a software decode frame for frame, through `encode` with `hevc_nvenc` and with pre-split MPEG-2 segments with `hevc_nvenc` and `av1_nvenc` as well.
+
+Not recorded: the length and size of the clips, and whether the PSNR was taken per frame or over a clip.
+
+## Segment durations at the concat
+
+Before the concat list stated every segment's duration, on 2026-09-22, on the first machine: the output of an `encode` of the episode with `libx265` (the build not recorded; 37,393 frames at 24000/1001 fps, 163 segments), its video timestamps compared with the source's. They drifted at the segment boundaries, 0.284 ms per boundary on average and flat inside each segment, up to 46 ms at the end: the video ended 46 ms behind the audio. The source's own timestamps were exact. Counting the frames of the merged file, ffmpeg's null muxer printed `non monotonically increasing dts` on frames 13,561 to 14,471.
+
+Reproduced on a synthetic clip at 24000/1001 fps cut in 7 segments: 3 ms at its end. With the duration lines, the same clip stayed within 1 ms of its source on every frame, without accumulating, and the null muxer printed nothing.
+
+## CRF against constant QP
+
+Evaluated on 2026-09-21, at sptenc's presets (`libx265` slow, `libsvtav1` preset 3), on three synthetic clips of a single scene each: the size each encoder needs to reach a VMAF harmonic mean of 93 and of 95 with CRF, against its size with a constant QP. Not recorded: the machine, the VMAF model (sptenc selected v0.6.1 then), how the size at a score was found, the clips beyond what follows, and the figure of each clip. The record is a note made during the session; the raw files were not kept.
+
+| Encoder | Size with CRF against constant QP |
+|---|---|
+| `libx265` | −7% to +49%, the +49% on grain |
+| `libsvtav1` | −19% to 0% |
+
+On one of the clips, temporal noise everywhere, CRF made no difference. With `libx265`, CRF was found as deterministic as the QP (the same value, the same file), its VMAF falling as it rose (on which clips is not recorded).
+
+## A lossless HEVC master against FFV1
+
+On 2026-09-25, on the first machine (ffmpeg n9.0.2), the episode: its FFV1 master (14.29 GiB) and an all-intra lossless HEVC master made from it by NVENC (`-preset p1 -tune lossless -g 1`), both cut at the same 163 segments of [Setup](#setup), of the same durations. The record is a note made during the session; the raw files were not kept.
+
+- **Bit for bit:** the frames of the HEVC master, decoded in software and by NVDEC, hashed the same as the FFV1 master's; its 37,393 packets are all keyframes, on the same timestamps.
+- **The search:** `encode` on each directory of segments, `hevc_nvenc -C 6`, the v1 original score at harmonic mean 93 (the gate of v0.2.0's development then: the run on the FFV1 segments is the row "v1 original at 93" of [Gates on the two contents](#gates-on-the-two-contents)), AQ not recorded, a cold cache each: the same QP on all 163 segments and the same output. The search took 17m46s on the FFV1 segments and 21m7s on the HEVC ones (wall clock; sptenc printed 17.2 and 20.5 minutes), the whole run 30.7k CPU-seconds and 10.6k (65% less). During the HEVC run the CPU was 27% busy and NVDEC 49%.
+- **Decoding:** 12 segments decoded at once, read from memory, ran at 411 frames per second from the HEVC master on NVDEC (NVDEC 87% busy) and at 693 from the FFV1 master on the CPU (its 32 threads). Read from the Windows drive mounted in WSL2 that held the runs' segments: 381 and 691.
+- **Size:** the HEVC master of the whole episode took 36.92 GiB, 2.58 times the FFV1 master. On a 2 min excerpt (2,878 frames), all-intra lossless masters took 2.42 times the FFV1 size with NVENC p1, 2.58 with x265 `ultrafast` and 1.93 with x265 `medium` (`lossless=1:keyint=1`), each bit for bit the FFV1 master's pictures, in software and on NVDEC.
+
+The x265 master declares Main 10 Intra, a profile of the range extensions, which ffmpeg's VA-API and DXVA decoders do not take (read in ffmpeg n9.0.2's source, not run).
+
+## The weight of the cache's seed
+
+A simulation, on 2026-09-22: sptenc's search of that day (`core.FindAllSegmentsQP`) over synthetic segments, the encoder replaced by a mock whose VMAF falls with the QP along curves, each segment's threshold drawn from a normal distribution around the file's mean QP; runs of 160 and of 20 segments, 5 seeds, at `-C 1` and `-C 6`; the persistent cache replaced by snapshots of a given mean and standard deviation, weighing 5,000 segments down to 1 in the run's statistics, and a cold start. The script was not kept.
+
+- **Cache mean 6 QP away from the file's:** a seed weighing what its cache holds cost 0.7 more attempt per segment (up to 2.1 at 12 QP away, and 67% more attempts with a tight cache standard deviation); a seed weighing one segment, 0.02 more than a cold start, 0.05 at most over the shifts simulated. The note of the session also gives 1.1 more attempts per segment for a 6 QP shift, in a configuration it does not name.
+- **Cache mean matching the file's:** every weight within 0.03 attempt per segment of the others; the heaviest gained 0.07 at most.
+- **Against a cold start**, a seed weighing one segment saved about 0.1 attempt per segment on 160 segments, and up to 1.2 on a clip of 6 segments whose mean QP sits near an end of the range (44 on 0–51).
+- **`-C 6`** changed none of these: its first wave starts from the seed whatever its weight.
