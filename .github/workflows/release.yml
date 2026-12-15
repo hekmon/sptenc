@@ -1,0 +1,121 @@
+# The zips of a release are built here, from its tag, on a machine holding nothing else, and
+# attached to a draft of the release: its notes and its publishing stay a human's.
+name: release
+
+on:
+  push:
+    # a version and nothing else: a tag such as vtest opens no draft
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  # By hand: the zips are built and kept with the run, without a release. What a change to this
+  # file is tried with, a tag being spent otherwise.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The line of Go go.mod asks for (1.27, for its go 1.27.0), taken at its latest patch when the
+  # release is built: a release never carries a standard library known vulnerable when it was
+  # made, whatever the patch go.mod names as the oldest sptenc builds with. setup-go sets
+  # GOTOOLCHAIN=local: the release is built with that patch whatever go.mod's toolchain line
+  # names, and a go.mod asking for a newer Go than this line fails the build rather than fetching
+  # another Go unseen.
+  GO_LINE: "1.27"
+
+jobs:
+  build:
+    name: Build the zips
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # the whole history: Go stamps a commit that is not a tag after the last tag before it
+          # (v0.1.1-0.…, as build.sh does in a clone), where a shallow checkout finds no tag and
+          # stamps v0.0.0-…; a tag is stamped as the tag either way
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_LINE }}
+          check-latest: true
+          # nothing an earlier run left: the modules are downloaded and checked against go.sum
+          cache: false
+      # build.sh runs the same commands by hand and names its files the same, its list of targets
+      # and this one kept the same; their zips differ in bytes all the same (zip stores when the
+      # binary was written), and so do their binaries when the Go patch differs. It is not run
+      # here, so that this job runs no script of the repository, go build alone.
+      - name: Build
+        run: |
+          # a run step's default shell sets -e alone: without pipefail, a go version -m that fails
+          # would leave the version empty and the zips misnamed
+          set -euo pipefail
+          # go version: the Go of the release is read in the log of its run
+          go version
+          version=""
+          for target in windows/amd64 windows/arm64 linux/amd64 linux/arm64 darwin/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            if [ "$os" == "windows" ]; then
+              name="sptenc.exe"
+            else
+              name="sptenc"
+            fi
+            echo "Compiling sptenc for ${os}/${arch}..."
+            # no cgo: static binaries, independent of the libc of the machine building them
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s" -o "$name" ./cmd/sptenc
+            # the version Go stamped, which --version reports: the tag when the checkout is on it,
+            # a pseudo-version otherwise, "+dirty" for uncommitted changes
+            version=$(go version -m "$name" | awk '$1 == "mod" { print $3 }')
+            zip -9 "sptenc_${version}_${os}_${arch}.zip" "$name"
+            rm "$name"
+            # the zip stays in the work tree while the next target builds: .gitignore's /sptenc*
+            # is what keeps that build from being stamped "+dirty", which the tag check would fail
+            echo
+          done
+          # the sums of the five zips, in one file
+          shasum -a 256 sptenc_"${version}"_*.zip > "sptenc_${version}_SHA256SUMS"
+          ls -l sptenc*
+      # the Build step names its files after the version Go stamped, which is the tag only when the
+      # checkout is on it, unmodified: files named otherwise are not the ones of this tag
+      - name: Check the files carry the tag
+        if: github.event_name == 'push'
+        run: test -f "sptenc_${GITHUB_REF_NAME}_SHA256SUMS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zips
+          path: |
+            sptenc*.zip
+            sptenc_*_SHA256SUMS
+          if-no-files-found: error
+          # zips already
+          compression-level: 0
+          retention-days: 7
+
+  draft:
+    name: Draft the release
+    # a pushed tag only: a run by hand stops at its zips
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # The only job allowed to write, and it runs nothing of the repository: no checkout, gh on
+    # the files the build left. In a single job, the build would run next to that permission.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zips
+      - name: Check the sums
+        run: shasum -a 256 -c "sptenc_${GITHUB_REF_NAME}_SHA256SUMS"
+      # A draft, which nobody else sees: publishing it is a human's, once its notes written. gh
+      # creates a new release each time and changes none that exists.
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "Split Encoder - $GITHUB_REF_NAME" --notes "" \
+            sptenc*_"${GITHUB_REF_NAME}"_*.zip "sptenc_${GITHUB_REF_NAME}_SHA256SUMS"

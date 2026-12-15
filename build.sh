@@ -23,8 +23,15 @@ crosscompile () {
     echo
 }
 
+# the targets of a release: .github/workflows/release.yml runs the same commands without this
+# script and names its zips the same, its list of targets kept the same as this one
 crosscompile 'sptenc' 'windows' 'amd64'
 crosscompile 'sptenc' 'windows' 'arm64'
 crosscompile 'sptenc' 'linux' 'amd64'
 crosscompile 'sptenc' 'linux' 'arm64'
 crosscompile 'sptenc' 'darwin' 'arm64'
+
+# the sums of the zips, checked with shasum -a 256 -c: the release workflow writes a file of the
+# same name for its own zips, whose bytes differ from these (zip stores when the binary was
+# written), and its draft job checks them against it
+shasum -a 256 sptenc_"${version}"_*.zip > "sptenc_${version}_SHA256SUMS"
