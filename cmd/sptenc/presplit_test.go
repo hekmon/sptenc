@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"al.essio.dev/pkg/shellescape"
+
 	"github.com/hekmon/sptenc/ffmpeg"
 )
 
@@ -430,7 +432,9 @@ func TestEncodePreSplitOriginalUnreadable(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%v: expected the run refused, it completed\n%s", extra, log)
 		}
-		if want := "the original file " + original + " can not be read: "; !strings.Contains(log, want) {
+		// the path as the program writes it, quoted where a shell would need it: every Windows path
+		// (its backslashes), and a temporary directory holding a space or a ~
+		if want := "the original file " + shellescape.Quote(original) + " can not be read: "; !strings.Contains(log, want) {
 			t.Errorf("%v: expected %q in:\n%s", extra, want, log)
 		}
 		if dirs, globErr := filepath.Glob(filepath.Join(work, "sptenc-*")); globErr != nil || len(dirs) != 0 {

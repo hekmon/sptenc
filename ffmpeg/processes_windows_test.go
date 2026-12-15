@@ -64,6 +64,20 @@ func openProcess(id uint32) (h syscall.Handle, gone bool, err error) {
 // its PID names that PID as its parent too), those whose executable is named named alone when it
 // is not empty (case ignored). A snapshot lists a process while it runs: one that ended while a
 // handle still holds it is not listed (measured on Windows 10.0.26300), which processLeft sees.
+//
+// A process listed is opened for its creation time alone, with PROCESS_QUERY_LIMITED_INFORMATION,
+// and one the test is denied even that is left out: it is not the test's. A process gets the
+// default DACL of its creator's token, which grants the creator's user every access to it, and the
+// creator's integrity level: a child of the test is opened (measured on Windows 10.0.26300, the
+// DACL of a child started with and without CREATE_NO_WINDOW reading D:(A;;0x1fffff;;;<the test's
+// user>)…, at medium integrity as the test). Another process can deny it, and be listed
+// all the same when it was created before the test: the csrss.exe and winlogon.exe of a session
+// named as their parent a PID no process held, a process given that PID saw both listed as its
+// children, and both refused it PROCESS_QUERY_LIMITED_INFORMATION (measured): a listing failing on
+// a denial failed there.
+// What it gives up: a child that changed its own DACL after its start, to deny the test, would be
+// left out too, so a check that nothing is left would miss it. Whether ffmpeg, ffprobe or
+// mkvpropedit ever change their own DACL was not checked.
 func processChildren(named string) ([]testProcess, error) {
 	self, err := syscall.GetCurrentProcess()
 	if err != nil {
@@ -86,9 +100,12 @@ func processChildren(named string) ([]testProcess, error) {
 		if entry.ParentProcessID != parent || (named != "" && !strings.EqualFold(syscall.UTF16ToString(entry.ExeFile[:]), named)) {
 			continue
 		}
-		h, gone, err := openProcess(entry.ProcessID)
-		if gone {
+		h, err := syscall.OpenProcess(processQueryLimitedInformation, false, entry.ProcessID)
+		if errors.Is(err, errorInvalidParameter) {
 			continue // ended and released since the snapshot
+		}
+		if errors.Is(err, syscall.ERROR_ACCESS_DENIED) {
+			continue // denied: not the test's (see above)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("opening the process %d: %w", entry.ProcessID, err)
