@@ -155,7 +155,7 @@ var splitCommand = &cli.Command{
 				}
 			},
 			RuntimeError: func(err error) {
-				fmt.Fprintf(bypass, "ERROR: %s\n", err)
+				printRuntimeError(ctx, bypass, "", err)
 			},
 		}); err != nil {
 			return fmt.Errorf("failed to get streams infos: %w", err)

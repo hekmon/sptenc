@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -138,7 +139,7 @@ func liveCountFrames(ctx context.Context, path string, codec ffmpeg.CodecName, d
 			}
 		},
 		RuntimeError: func(err error) {
-			fmt.Fprintf(liveprogress.Bypass(), "ERROR: %s\n", err)
+			printRuntimeError(ctx, liveprogress.Bypass(), "", err)
 		},
 		FFMPEGStatsReport: progress,
 	})
@@ -189,7 +190,7 @@ func liveFFV1Master(ctx context.Context, inputFilePath, finalFile string, nbFram
 			}
 		},
 		RuntimeError: func(err error) {
-			fmt.Fprintf(liveprogress.Bypass(), "ERROR: %s\n", err)
+			printRuntimeError(ctx, liveprogress.Bypass(), "", err)
 		},
 		StatsReport: progress,
 	}
@@ -240,7 +241,7 @@ func liveSegmentsMasters(ctx context.Context, segments, masters []string, durati
 				}
 			},
 			RuntimeError: func(err error) {
-				fmt.Fprintf(liveprogress.Bypass(), "ERROR: %s\n", err)
+				printRuntimeError(ctx, liveprogress.Bypass(), "", err)
 			},
 			StatsReport: func(stats ffmpeg.ProgressStats) {
 				currentStats = stats
@@ -296,7 +297,7 @@ func liveCountSegmentsFrames(ctx context.Context, segments []string, durations [
 				}
 			},
 			RuntimeError: func(err error) {
-				fmt.Fprintf(liveprogress.Bypass(), "ERROR: %s\n", err)
+				printRuntimeError(ctx, liveprogress.Bypass(), "", err)
 			},
 			FFMPEGStatsReport: func(stats ffmpeg.ProgressStats) {
 				currentStats = stats
@@ -387,7 +388,7 @@ func liveDetectScenes(ctx context.Context, path string, threshold float64, total
 		}
 	}
 	runtimeError := func(err error) {
-		fmt.Fprintf(liveprogress.Bypass(), "ERROR: %s\n", err)
+		printRuntimeError(ctx, liveprogress.Bypass(), "", err)
 	}
 	return pipeline.DetectScenesTransNetV2(ctx, pipeline.TransNetV2ScenesConfig{
 		Path:            path,
@@ -451,7 +452,7 @@ func liveSplitScenes(ctx context.Context, path, outputDir string, totalDuration 
 			}
 		},
 		RuntimeError: func(err error) {
-			fmt.Fprintf(liveprogress.Bypass(), "ERROR: %s\n", err)
+			printRuntimeError(ctx, liveprogress.Bypass(), "", err)
 		},
 		FFMPEGStatsReport: progress,
 	})
@@ -503,7 +504,7 @@ func liveConcatDuration(ctx context.Context, workingDir, outputFile string, segm
 			}
 		},
 		RuntimeError: func(err error) {
-			fmt.Fprintf(liveprogress.Bypass(), "ERROR: %s\n", err)
+			printRuntimeError(ctx, liveprogress.Bypass(), "", err)
 		},
 		FFMPEGStatsReport: progress,
 	})
@@ -535,14 +536,32 @@ func probeStreams(ctx context.Context, path string, countPackets, debug bool) (s
 			}
 		},
 		RuntimeError: func(err error) {
-			fmt.Fprintf(liveprogress.Bypass(), "ERROR: %s\n", err)
+			printRuntimeError(ctx, liveprogress.Bypass(), "", err)
 		},
 	})
+}
+
+// printRuntimeError prints err on w as an "ERROR: " line, prefix before it, unless ctx is
+// cancelled: every runtime error callback of the commands goes through it, the failures a running
+// step reports while it goes on (a line of ffmpeg's standard error, its progress pipe ending
+// without its last block, a priority that could not be lowered). Once the run's context is
+// cancelled, which only a signal does, its children are killed by it, and the pipes of a killed
+// ffmpeg end without their last block: "error reading ffmpeg progress: unexpected end" was the
+// cancel's doing, not a failure, and printed it read as a crash of ffmpeg where the user had asked
+// the run to stop. main then says the run was interrupted (reportRunEnd). The ffmpeg package does
+// not know why its pipe ended, and does not decide this: its callers do.
+func printRuntimeError(ctx context.Context, w io.Writer, prefix string, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	fmt.Fprintf(w, "%sERROR: %s\n", prefix, err)
 }
 
 // LiveQPSearch received and process search progress signals to translate them as terminal UI progress
 // it implements the core.QPSearchCallbacks interface required by core.FindAllSegmentsQP()
 type LiveQPSearch struct {
+	// Context is the run's: once it is cancelled, Error prints nothing
+	Context     context.Context
 	PrintDebug  bool
 	Concurrency int
 	// Global progress
@@ -665,11 +684,14 @@ func (to *LiveQPSearch) Warning(workerID int, format string, a ...any) {
 	}
 }
 
+// Error prints nothing once the run is cancelled (see printRuntimeError): core reports through it
+// the progress pipe of an encode or of a VMAF pass the cancel killed, and the encode it could not
+// remove, which the removal of the working directory at the end of encode reports in its place.
 func (to *LiveQPSearch) Error(workerID int, err error) {
 	if to.Concurrency > 1 {
-		fmt.Fprintln(liveprogress.Bypass(), fmt.Sprintf("[worker %d] ERROR: ", workerID)+err.Error())
+		printRuntimeError(to.Context, liveprogress.Bypass(), fmt.Sprintf("[worker %d] ", workerID), err)
 	} else {
-		fmt.Fprintln(liveprogress.Bypass(), "ERROR: "+err.Error())
+		printRuntimeError(to.Context, liveprogress.Bypass(), "", err)
 	}
 }
 
@@ -1025,7 +1047,7 @@ func liveVMAF(ctx context.Context, config ffmpeg.VMAFComputeConfig, totalFrames 
 	}
 	origRuntimeError := config.RuntimeError
 	config.RuntimeError = func(err error) {
-		fmt.Fprintf(bypass, "ERROR: %s\n", err)
+		printRuntimeError(ctx, bypass, "", err)
 		if origRuntimeError != nil {
 			origRuntimeError(err)
 		}
@@ -1078,7 +1100,7 @@ func liveConcat(ctx context.Context, workingDir, outputFile string, segments []s
 			}
 		},
 		RuntimeError: func(err error) {
-			fmt.Fprintf(liveprogress.Bypass(), "ERROR: %s\n", err)
+			printRuntimeError(ctx, liveprogress.Bypass(), "", err)
 		},
 		FFMPEGStatsReport: progress,
 	})
@@ -1148,7 +1170,7 @@ func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputF
 			}
 		},
 		RuntimeError: func(err error) {
-			fmt.Fprintf(liveprogress.Bypass(), "ERROR: %s\n", err)
+			printRuntimeError(ctx, liveprogress.Bypass(), "", err)
 		},
 		FFMPEGStatsReport: progress,
 	})
@@ -1178,7 +1200,7 @@ func liveGenerateMKVStats(ctx context.Context, outputPath string, debug bool) (e
 			}
 		},
 		RuntimeError: func(err error) {
-			fmt.Fprintf(liveprogress.Bypass(), "ERROR: %s\n", err)
+			printRuntimeError(ctx, liveprogress.Bypass(), "", err)
 		},
 		ProgressReport: func(percent int) {
 			mkvStatsBar.CurrentSet(uint64(percent))

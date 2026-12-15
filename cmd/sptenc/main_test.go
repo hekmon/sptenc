@@ -386,6 +386,47 @@ func TestVersion(t *testing.T) {
 	}
 }
 
+// TestReportRunEnd: what main prints once Run returned, and its exit status. No error, and the
+// licences printed, are status 0 and print nothing, a cancelled context or not: the licences are
+// checked first. An error with the context not cancelled is a FATAL ERROR line, --debug or not.
+// An error with the context cancelled is the Interrupted line with the cancel's cause, the error
+// below it prefixed DEBUG with --debug alone. Every failure is status 1.
+func TestReportRunEnd(t *testing.T) {
+	const killed = "failed to encode segments: failed to produce QP 26: error during ffmpeg execution: signal: killed"
+	failure := errors.New(killed)
+	live := context.Background()
+	cancelled, cancel := context.WithCancelCause(context.Background())
+	cancel(errors.New("interrupt signal received"))
+	for _, c := range []struct {
+		name       string
+		ctx        context.Context
+		err        error
+		debug      bool
+		wantStatus int
+		want       string
+	}{
+		{"no error", live, nil, false, 0, ""},
+		{"no error, cancelled", cancelled, nil, true, 0, ""},
+		{"licences printed", live, errLicensesPrinted, true, 0, ""},
+		{"licences printed, cancelled", cancelled, errLicensesPrinted, true, 0, ""},
+		{"licences printed, wrapped, cancelled", cancelled, fmt.Errorf("before: %w", errLicensesPrinted), false, 0, ""},
+		{"failure", live, failure, false, 1, "FATAL ERROR: " + killed + "\n"},
+		{"failure, debug", live, failure, true, 1, "FATAL ERROR: " + killed + "\n"},
+		{"cancelled", cancelled, failure, false, 1, "Interrupted: interrupt signal received\n"},
+		{"cancelled, debug", cancelled, failure, true, 1, "Interrupted: interrupt signal received\nDEBUG: " + killed + "\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var out bytes.Buffer
+			if status := reportRunEnd(c.ctx, &out, c.err, c.debug); status != c.wantStatus {
+				t.Errorf("expected status %d, got %d", c.wantStatus, status)
+			}
+			if out.String() != c.want {
+				t.Errorf("expected %q, got %q", c.want, out.String())
+			}
+		})
+	}
+}
+
 // TestSetsUpProcess: main sets the process up for every run but the child process of a detection,
 // started as runNetworkInChild starts it (its command first, then the identity).
 func TestSetsUpProcess(t *testing.T) {

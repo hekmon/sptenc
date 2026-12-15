@@ -63,13 +63,41 @@ func main() {
 	defer stop()
 
 	// Start application
-	if err := rootCommand().Run(ctx, os.Args); err != nil {
-		if errors.Is(err, errLicensesPrinted) {
-			return
-		}
-		fmt.Fprintf(os.Stderr, "FATAL ERROR: %v\n", err)
-		os.Exit(1)
+	root := rootCommand()
+	err := root.Run(ctx, os.Args)
+	if status := reportRunEnd(ctx, os.Stderr, err, root.Bool(debugFlagName)); status != 0 {
+		os.Exit(status)
 	}
+}
+
+// reportRunEnd prints on w what main says of the error err the root command's Run returned, ctx the
+// context Run was given and debug the value of --debug once Run returned, and returns the exit
+// status: 0 for no error and for the licences printed (errLicensesPrinted, checked first: it is no
+// failure), 1 otherwise.
+//
+// A run whose context was cancelled, which only a signal does (signal.NotifyContext in main), prints
+// "Interrupted: " and the cause of the cancel, the signal's own description ("interrupt signal
+// received" for a Ctrl+C), instead of "FATAL ERROR: ": the error Run returns then is what the cancel
+// did, a child killed by its context failing with "signal: killed" on Unix and "exit status 1" on
+// Windows, and printed as a failure it read as a crash of ffmpeg where the user had asked the run to
+// stop. The context is the fact, not the error's text, which depends on the platform and on which
+// child died first. The status stays 1, what scripts and the runs measured on Windows see. The error
+// is printed below that line with --debug alone, prefixed "DEBUG: ": a run that failed on its own
+// while a signal arrived (a crash racing the Ctrl+C, a Ctrl+C during the cleanup of a failure) prints
+// "Interrupted: " too, and --debug is how its error is still seen.
+func reportRunEnd(ctx context.Context, w io.Writer, err error, debug bool) (status int) {
+	switch {
+	case err == nil, errors.Is(err, errLicensesPrinted):
+		return 0
+	case ctx.Err() != nil:
+		fmt.Fprintf(w, "Interrupted: %v\n", context.Cause(ctx))
+		if debug {
+			fmt.Fprintf(w, "DEBUG: %v\n", err)
+		}
+	default:
+		fmt.Fprintf(w, "FATAL ERROR: %v\n", err)
+	}
+	return 1
 }
 
 // setsUpProcess reports whether main sets the process up (childprocess.SetUpProcess) for the

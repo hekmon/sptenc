@@ -725,6 +725,7 @@ func processSegments(ctx context.Context, segmentsPaths []string, workingDir str
 	fmt.Fprintf(bypass, "\tStarting search with mean %d and stddev %d on the %d-%d QP range of %s\n",
 		mean, stddev, qpMin, qpMax, encoder.Name())
 	lqps := LiveQPSearch{
+		Context:     ctx,
 		PrintDebug:  debug,
 		Concurrency: concurrency,
 	}
