@@ -30,4 +30,8 @@ go.work.sum
 # Personal AI agents flow
 AGENTS_REVIEW.md
 AGENT_CONDUCTOR.md
+OPEN.md
 .conductor/
+
+# Working material of the detector study, never committed.
+/contrib/
