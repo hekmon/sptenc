@@ -50,7 +50,10 @@ var encodeCommand = &cli.Command{
 		"    search, and the frames of the output after the remux: a difference is a warning giving both\n" +
 		"    counts and how far the audio would be from the pictures at the end of the output, and the run\n" +
 		"    goes on. --" + skipOriginalFrameCheckFlagName + " turns that comparison off (see MANUAL.md,\n" +
-		"    Pre-segmented Input).\n\n" +
+		"    Pre-segmented Input).\n" +
+		"A source declaring an HDR transfer (PQ or HLG), a file or the segments of a directory, is\n" +
+		"refused before anything is written: sptenc's VMAF models are SDR models, whose scores on HDR\n" +
+		"pictures are not meaningful (see MANUAL.md, HDR sources).\n\n" +
 		"SCENE DETECTION\n" +
 		"A single video file is cut at every cut TransNetV2, a neural network built into sptenc, finds\n" +
 		"with a score at or above --" + thresholdFlagName + " (" + pipeline.FormatSceneThreshold(pipeline.SceneThresholdDefault) + " by default, every cut it finds). Every cut is a\n" +
@@ -368,6 +371,11 @@ var encodeCommand = &cli.Command{
 			if videoStream, err = checkSourceVideo(sourceStats); err != nil {
 				return
 			}
+			// An HDR source, before anything is written: no VMAF model sptenc selects scores it
+			// meaningfully (see checkSDRSource)
+			if err = checkSDRSource(videoStream, "the source "+shellescape.Quote(filepath.Base(inputPath))); err != nil {
+				return
+			}
 			if sourceRGBToYUV, err = sourceYUVMatrix(cmd, bypass, videoStream); err != nil {
 				return
 			}
@@ -484,6 +492,15 @@ var encodeCommand = &cli.Command{
 		// for the others with a directory)
 		if videoStream, err = checkSourceVideo(sourceStats); err != nil {
 			return
+		}
+		// The segments of a directory declaring an HDR transfer, before their frames are counted
+		// and anything is written: probePreSplitSegments made every segment declare the first
+		// one's transfer (a file was checked before its scenes were detected, see checkSDRSource)
+		if inputInfos.IsDir() {
+			if err = checkSDRSource(videoStream, fmt.Sprintf("segment %s, and with it every segment of %s,",
+				shellescape.Quote(filepath.Base(segmentsPaths[0])), shellescape.Quote(filepath.Base(inputPath)))); err != nil {
+				return
+			}
 		}
 		// The VMAF model of the run and how it scores, now that the resolution is known (a file
 		// had it set up before its master already)
@@ -694,13 +711,13 @@ var encodeCommand = &cli.Command{
 				return
 			}
 		}
-		// Verify container-level color metadata was propagated correctly.
-		// This check only validates the Matroska Colour elements sptenc
-		// injects (transfer, primaries). HDR static metadata (mastering
-		// display, content light level) is not handled: nothing passes it
-		// to the encoders and nothing checks whether it reaches the output.
-		// If this fails (e.g. due to an ffmpeg muxer regression), a future
-		// fallback could use mkvpropedit to fix the container tags.
+		// Verify container-level color metadata was propagated correctly: the
+		// color range, the matrix, the transfer and the primaries the output
+		// declares (see verifyColorMetadata), and nothing else. HDR sources do
+		// not reach this point, refused before anything is written (see
+		// checkSDRSource). If this fails (e.g. due to an ffmpeg muxer
+		// regression), a future fallback could use mkvpropedit to fix the
+		// container tags.
 		verifyColorMetadata(ctx, outputPath, videoStream, encodedSegmentsMerged, cmd.Bool(debugFlagName))
 
 		// Done

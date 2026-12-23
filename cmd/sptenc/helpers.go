@@ -76,6 +76,61 @@ func checkSourceVideo(stats ffmpeg.FFProbeStats) (videoStream *ffmpeg.FFProbeBin
 	return
 }
 
+// checkSDRSource refuses the video stream encode is about to work on when it declares an HDR
+// transfer, PQ (smpte2084) or HLG (arib-std-b67), as ffprobe names them (see isHDRTransfer). what
+// names it in the error: the source file, or the first segment of a pre-split directory, which
+// stands for every other one (probePreSplitSegments refuses a segment declaring another transfer
+// than the first one's, a missing transfer included, before this runs).
+//
+// # WHY ENCODE REFUSES AN HDR SOURCE
+//
+// The VMAF models sptenc selects or names, the v1.0.16 and v0.6.1 ones, are SDR models, and
+// Netflix's documentation of the v1 models (resource/doc/models_v1.md) says an SDR model given HDR
+// pictures converts nothing and warns of nothing: it scores them as if they were SDR, and the
+// result is not meaningful. Every gate of encode acts on those scores, and the CAMBI gate acts on a
+// banding measure reading the pictures with the transfer of SDR ones, its default: on a 2 s excerpt
+// of a 2160p PQ upscale encoded with hevc_nvenc, the VMAF search found QP 16 and the CAMBI walk
+// took the segment down to QP 1, 32.7 MiB for 2 s, where CAMBI rated the source's own banding 2.19
+// with its default transfer and 0.07 with PQ's (BENCHMARKS.md, An HDR source through the SDR
+// models). A floor held on such scores is no floor.
+//
+// # WHY ENCODE ALONE, AND NO WAY AROUND IT
+//
+//   - master and split compute no VMAF: what they write keeps the transfer of its source, and is
+//     refused when given to encode. vmaf scores HDR files with a warning: it gates nothing.
+//   - Rejected: a warning in encode, which would go on acting on the score it warns about, every QP
+//     of the run chosen on it; a flag turning the refusal off, and a model forced with
+//     --vmaf-model getting past it. No SDR model's score is meaningful on HDR pictures, and
+//     libvmaf's HDR models, in no release of libvmaf, need the colorimetry of the frames, which
+//     ffmpeg's libvmaf filter hands libvmaf on ffmpeg's master branch only, not in its 9.1 release
+//     (see MANUAL.md, What VMAF sees).
+//
+// # LIMITS
+//
+//   - Only the transfer the stream declares is read: a stream holding PQ or HLG pictures without
+//     declaring its transfer is not detected, and is encoded as an SDR one.
+//   - The original file of a pre-split directory is not read: it is not what is encoded.
+func checkSDRSource(stream *ffmpeg.FFProbeBinaryStream, what string) error {
+	if !isHDRTransfer(stream.ColorTransfer) {
+		return nil
+	}
+	return fmt.Errorf("%s declares %s, an HDR one: sptenc's VMAF models are SDR models and their scores on HDR pictures are not meaningful; HDR sources are not supported yet",
+		what, describeHDRTransfer(stream.ColorTransfer))
+}
+
+// describeHDRTransfer names an HDR transfer as a sentence does, with the name it goes by: "the
+// smpte2084 transfer (PQ)", "the arib-std-b67 transfer (HLG)".
+func describeHDRTransfer(transfer string) string {
+	switch transfer {
+	case "smpte2084":
+		return describeColor("transfer", transfer) + " (PQ)"
+	case "arib-std-b67":
+		return describeColor("transfer", transfer) + " (HLG)"
+	default:
+		return describeColor("transfer", transfer)
+	}
+}
+
 // sourceYUVMatrix returns the matrix an RGB source is converted to YUV with, and says so (see
 // rgbInputMatrix), the empty matrix for a source that is not RGB, which no step converts.
 func sourceYUVMatrix(cmd *cli.Command, out io.Writer, stream *ffmpeg.FFProbeBinaryStream) (matrix ffmpeg.YUVMatrix, err error) {

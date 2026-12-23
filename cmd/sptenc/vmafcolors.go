@@ -47,9 +47,23 @@ type vmafColors struct {
 //     the pictures are compared as they are, as if both declared the same. Declaring it in the file
 //     is up to the user.
 //   - Values ffmpeg's colorspace filter does not convert, HDR transfers among them: an HDR picture
-//     against an SDR one takes tone mapping. Compared as they are, the score means little.
+//     against an SDR one takes tone mapping. Compared as they are, the warning saying the score
+//     means little, or, where either file declares an HDR transfer, leaving what the score is worth
+//     to the warning of HDR pictures (see below).
 //   - A range alone: ffmpeg converts the range by itself, as it does for the final VMAF of encode,
 //     the very conversion the master of a full range source went through.
+//
+// # HDR PICTURES
+//
+// When either file declares an HDR transfer (see isHDRTransfer), one warning, the first, says so
+// (see hdrWarning): the run's model, when sptenc knows it, is an SDR model, which Netflix's
+// documentation of the v1 models says scores HDR pictures as if they were SDR, a result that is not
+// meaningful; a model sptenc does not know is not called either, the warning saying what an SDR model
+// does with HDR pictures. Where the run measures banding, it adds that CAMBI reads the pictures with
+// the transfer of SDR ones, its default. Two HDR files of the same transfer get it too. The score is
+// computed, where encode refuses an HDR source (see checkSDRSource): vmaf gates nothing, and
+// comparing two files is what it is asked. The warnings on what differs then leave out what the
+// score is worth, which that first warning has said already: one verdict, not one per line.
 //
 // # EDGE CASES
 //
@@ -59,7 +73,11 @@ type vmafColors struct {
 //     ffmpeg.ColorConversionFilter).
 //   - The bt470bg and smpte170m matrices are the same coefficients, and the bt709, smpte170m and
 //     bt2020 transfers the same curve: they are not told apart.
-func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpeg.FFProbeBinaryStream) (plan vmafColors, err error) {
+//
+// model is the run's VMAF model and banding whether its pass measures banding (see
+// vmafSetup.reportBanding): the warning of HDR pictures speaks of what the run computes.
+func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpeg.FFProbeBinaryStream, model ffmpeg.VMAFModel,
+	banding bool) (plan vmafColors, err error) {
 	ref, dist := declaredColors(reference), declaredColors(distorted)
 	referenceRGB, distortedRGB := ffmpeg.IsRGBPixelFormat(reference.PixFmt), ffmpeg.IsRGBPixelFormat(distorted.PixFmt)
 	forced := ffmpeg.YUVMatrix(cmd.String(rgbMatrixFlagName))
@@ -113,8 +131,17 @@ func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpe
 	}
 	convertPrimaries := primariesDiffer && bridged && throughRGB && fromTransfer != "" && known("transfer", fromTransfer, toTransfer) &&
 		known("primaries", ref.Primaries, dist.Primaries)
-	// What is converted, and why not when it is not
+	// HDR pictures, said first: the score itself means nothing there, whatever is converted
 	hdr := isHDRTransfer(ref.Transfer) || isHDRTransfer(dist.Transfer)
+	if hdr {
+		plan.warnings = append(plan.warnings, hdrWarning(ref.Transfer, dist.Transfer, model, banding))
+	}
+	// What is converted, and why not when it is not: with HDR pictures, the warning above already
+	// says what the score is worth
+	worth := ", a score that means little"
+	if hdr {
+		worth = ""
+	}
 	for _, property := range []struct {
 		name               string
 		differs, converted bool
@@ -146,7 +173,7 @@ func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpe
 		default:
 			why = "ffmpeg's colorspace filter does not convert it"
 		}
-		plan.warnings = append(plan.warnings, fmt.Sprintf("%s: %s, VMAF compares the pictures as they are, a score that means little", declares, why))
+		plan.warnings = append(plan.warnings, fmt.Sprintf("%s: %s, VMAF compares the pictures as they are%s", declares, why, worth))
 	}
 	if convertMatrix || convertTransfer || convertPrimaries {
 		// Every color is given to the filter: the ones not converted, the same on both sides, are
@@ -205,6 +232,37 @@ func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpe
 		}
 	}
 	return
+}
+
+// hdrWarning says which of the two inputs of vmaf declare an HDR transfer, given the transfers
+// each declares, one at least an HDR one (see isHDRTransfer), and what their score is worth with the
+// run's model, and their banding when the run measures it (banding): see planVMAFColors. Every model
+// sptenc knows (a description, see ffmpeg.VMAFModel.Description) is an SDR one, the v1.0.16 and
+// v0.6.1 models; of a model it does not know, a model made for HDR pictures among them, it says
+// nothing it can not tell.
+func hdrWarning(referenceTransfer, distortedTransfer string, model ffmpeg.VMAFModel, banding bool) string {
+	var who string
+	switch referenceHDR, distortedHDR := isHDRTransfer(referenceTransfer), isHDRTransfer(distortedTransfer); {
+	case referenceHDR && distortedHDR && referenceTransfer == distortedTransfer:
+		who = "the reference and the distorted video declare " + describeHDRTransfer(referenceTransfer) + ", an HDR one"
+	case referenceHDR && distortedHDR:
+		who = fmt.Sprintf("the reference declares %s and the distorted video %s, HDR ones",
+			describeHDRTransfer(referenceTransfer), describeHDRTransfer(distortedTransfer))
+	case referenceHDR:
+		who = "the reference declares " + describeHDRTransfer(referenceTransfer) + ", an HDR one"
+	default:
+		who = "the distorted video declares " + describeHDRTransfer(distortedTransfer) + ", an HDR one"
+	}
+	var worth string
+	if model.Description() != "" {
+		worth = fmt.Sprintf("%s is an SDR model, whose scores on HDR pictures are not meaningful", model)
+	} else {
+		worth = fmt.Sprintf("sptenc does not know %s: an SDR model scores HDR pictures as if they were SDR, a result that is not meaningful, which only a model made for them avoids", model)
+	}
+	if banding {
+		worth += ", and the banding CAMBI measures is not meaningful either, CAMBI reading the pictures with the transfer of SDR ones"
+	}
+	return who + ": " + worth + ". They are computed and printed all the same (see MANUAL.md, HDR sources)"
 }
 
 // rgbMatrixOf returns the matrix an RGB input, named what, is converted to YUV with, and says so: the

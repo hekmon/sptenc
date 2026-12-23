@@ -30,6 +30,7 @@ The measurements behind the quality, banding, search time, file size and disk sp
 26. [CRF against constant QP](#crf-against-constant-qp)
 27. [A lossless HEVC master against FFV1](#a-lossless-hevc-master-against-ffv1)
 28. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
+29. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
 
 ## Setup
 
@@ -1563,3 +1564,47 @@ A simulation, on 2026-09-22: sptenc's search of that day (`core.FindAllSegmentsQ
 - **Cache mean matching the file's:** every weight within 0.03 attempt per segment of the others; the heaviest gained 0.07 at most.
 - **Against a cold start**, a seed weighing one segment saved about 0.1 attempt per segment on 160 segments, and up to 1.2 on a clip of 6 segments whose mean QP sits near an end of the range (44 on 0–51).
 - **`-C 6`** changed none of these: its first wave starts from the seed whatever its weight.
+
+## An HDR source through the SDR models
+
+What `encode` did with an HDR source before it refused them (see [HDR sources](MANUAL.md#hdr-sources)), and what CAMBI measures on it with the transfer of SDR pictures, its default (`eotf` `bt1886`), and with PQ's.
+
+- **Machine:** the first one of [Setup](#setup) (AMD Ryzen 9 9950X3D, NVIDIA RTX 5090 with driver 621.47, Linux under WSL2), ffmpeg `n9.0.2-22-g46d8f462ee-20261001` (`ffmpeg -version`, its libvmaf's version not recorded), on 2026-12-24.
+- **sptenc:** built from commit `82f5015` in a worktree of its own (`go build ./cmd/sptenc`), the last commit before `encode` refused HDR sources.
+- **Content:** the first 2 s (48 frames) of a 2160p upscale of an animated episode made by an AI upscaler's HDR model: ProRes 422 HQ, 3840x2160, 10-bit 4:2:2, 24000/1001 fps, declaring BT.2020 primaries, the PQ transfer, BT.2020's non-constant luminance matrix and the limited range, with no mastering display nor content light level. Cut by a stream copy (`ffmpeg -i <source> -t 2 -map 0:v:0 -c copy excerpt.mov`), 142,019,691 bytes.
+- **Run:** `sptenc --debug encode -e hevc_nvenc -s <empty directory> -t <empty directory> excerpt.mov out.mkv`, every other setting at its default (fidelity harmonic mean 93, CAMBI mean 1, one segment at a time). No duration is given: the clock of this machine runs skewed (see [Setup](#setup)), and none was read from real-time timestamps.
+
+It selected `vmaf_v1.0.16_1d5h_2160`, kept the excerpt in one segment and ended with status 0. The VMAF search found QP 16 (fidelity harmonic mean 93.544, QP 17 failing at 92.700), and the CAMBI gate walked the segment from 15 down to 1, where it passed (18 attempts in all): an output of 34,272,857 bytes (32.68 MiB) for the 2 s, declaring the source's primaries, transfer and matrix. The final VMAF gave fidelity 100 on every statistic, CAMBI rating the source 2.19192 and the encode 3.17648 on average over the frames, the banding added +0.984559 on average and +1.466286 on the worst frame.
+
+Then each encode of that run's temporary directory (its FFV1 master, `seg_000000.mkv`, and the encodes at QPs 1 to 17), scored again in software against the master, one pass per transfer, with the pass of the search and the transfer set on the full-reference CAMBI:
+
+```
+ffmpeg -r 24000/1001 -i seg_000000_qpNNN.mkv -r 24000/1001 -i seg_000000.mkv -filter_complex \
+  "[0:v]setpts=PTS-STARTPTS[distorted];[1:v]setpts=PTS-STARTPTS[reference];[distorted][reference]libvmaf=\
+  model=version=vmaf_v1.0.16_1d5h_2160\\:cambi.cambi_max_val=0:feature=name=cambi\\:full_ref=true\\:\
+  cambi_high_res_speedup=1080\\:cambi_vis_lum_threshold=0.06\\:cambi_eotf=<bt1886|pq>:log_fmt=json:log_path=…" -an -f null -
+```
+
+These passes give, to the last digit of the reports, the fidelity harmonic mean the run's own reports hold at every QP from 1 to 17, and the banding added read with the default transfer, its mean as its worst frame, at QPs 1 to 16, where the run measured it (its search decoded the encodes with NVDEC, these passes in software).
+
+| QP | Size (bytes) | Fidelity (harmonic mean) | Added mean, default | Added mean, PQ | Added worst frame, default | Added worst frame, PQ |
+|---|---|---|---|---|---|---|
+| 1 | 34,269,910 | 100.000 | 0.9846 | 0.1886 | 1.4663 | 0.7064 |
+| 2 | 28,369,311 | 99.975 | 1.1015 | 0.2790 | 1.5982 | 0.8176 |
+| 3 | 23,796,846 | 99.820 | 1.1895 | 0.3466 | 1.6459 | 0.8204 |
+| 4 | 19,376,127 | 99.553 | 1.3646 | 0.4937 | 1.8439 | 0.9365 |
+| 5 | 14,907,230 | 99.121 | 1.5120 | 0.6254 | 2.0868 | 1.0250 |
+| 6 | 12,242,235 | 98.784 | 1.6354 | 0.7328 | 2.2839 | 1.2260 |
+| 7 | 9,535,386 | 98.361 | 1.7444 | 0.8323 | 2.4788 | 1.5831 |
+| 8 | 7,314,198 | 97.989 | 1.8424 | 0.9197 | 2.6813 | 1.8594 |
+| 9 | 5,299,562 | 97.357 | 1.9467 | 1.0188 | 2.9130 | 2.1412 |
+| 10 | 4,030,096 | 96.819 | 2.0740 | 1.1466 | 3.1372 | 2.4935 |
+| 11 | 3,069,371 | 96.239 | 2.1896 | 1.2668 | 3.2821 | 2.7187 |
+| 12 | 2,500,597 | 95.807 | 2.2369 | 1.3237 | 3.4055 | 2.7949 |
+| 13 | 1,991,033 | 95.303 | 2.3620 | 1.4529 | 3.5573 | 3.0958 |
+| 14 | 1,602,055 | 94.722 | 2.4401 | 1.5537 | 3.6769 | 3.4128 |
+| 15 | 1,337,040 | 94.216 | 2.4852 | 1.6146 | 3.6976 | 3.4891 |
+| 16 | 1,081,970 | 93.544 | 2.5212 | 1.6443 | 3.7381 | 3.5470 |
+| 17 | 885,574 | 92.700 | 2.5789 | 1.6996 | 3.7679 | 3.5805 |
+
+CAMBI rated the master itself 2.1919 with the default transfer and 0.0682 with PQ's, in every pass. Read with PQ's transfer, the banding added falls under the default mean gate of 1 at QP 8 (0.9197) and stays under it below; the walk, which keeps the first QP passing from the top, would have stopped there, on an encode of 7,314,198 bytes against the 34,269,910 of QP 1 (read from the table, not run as a gate). The fidelity column is an SDR model scoring PQ pictures, a score Netflix calls not meaningful ([VMAF v1 models](https://github.com/Netflix/vmaf/blob/master/resource/doc/models_v1.md)). One excerpt, one encoder.

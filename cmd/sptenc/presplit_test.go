@@ -58,6 +58,73 @@ func TestEncodePreSplitPixelFormat(t *testing.T) {
 	}
 }
 
+// TestEncodePreSplitRefusesHDR runs encode for real (libx265, scratch cache and temporary
+// directories) on a pre-split directory of three segments declaring the PQ transfer, with an
+// original file declaring BT.709's: the run is refused naming the first segment, which stands for
+// every other one, and its transfer, before the frames of the segments are counted, any master or
+// encode is written or the stats cache is opened, the temporary directory of the run gone with
+// nothing said of it, and no output. The reverse, segments declaring BT.709's transfer with an
+// original file declaring PQ, completes: the original file is not what is encoded.
+func TestEncodePreSplitRefusesHDR(t *testing.T) {
+	encodeTools(t)
+	ctx := context.Background()
+	run := func(dir, original string) (log, work string, err error) {
+		t.Helper()
+		work = t.TempDir()
+		if err = os.Mkdir(filepath.Join(work, "tmp"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		log, err = runSptenc(t, nil, "--"+debugFlagName, "encode", "--"+encoderFlagName, string(ffmpeg.HEVCEncoderLibx265),
+			"--"+statsCacheDirFlagName, filepath.Join(work, "cache"), "--"+cacheProfileFlagName, "test",
+			"--"+tmpDirFlagName, filepath.Join(work, "tmp"), "--"+originalFileFlagName, original, dir, filepath.Join(work, "output.mkv"))
+		return
+	}
+	segments := func(transfer string) string {
+		dir := t.TempDir()
+		for _, name := range []string{"seg_01.mkv", "seg_02.mkv", "seg_03.mkv"} {
+			testClipTransfer(t, ctx, dir, name, transfer)
+		}
+		return dir
+	}
+	// the segments declaring PQ
+	dir := segments("smpte2084")
+	log, work, err := run(dir, testSegmentSized(t, ctx, t.TempDir(), "original.mkv", 320, 192))
+	if err == nil {
+		t.Fatalf("expected the directory refused, the run completed\n%s", log)
+	}
+	if want := "segment seg_01.mkv, and with it every segment of " + filepath.Base(dir) + ", declares the smpte2084 transfer (PQ), an HDR one: sptenc's VMAF models are SDR models and their scores on HDR pictures are not meaningful; HDR sources are not supported yet"; !strings.Contains(log, want) {
+		t.Errorf("expected %q in:\n%s", want, log)
+	}
+	for _, later := range []string{"Counting the frames", "Finding optimal QP", "Using stats cache"} {
+		if strings.Contains(log, later) {
+			t.Errorf("%q printed, the refusal should have stopped the run before\n%s", later, log)
+		}
+	}
+	if dirs, globErr := filepath.Glob(filepath.Join(work, "tmp", "sptenc-*")); globErr != nil || len(dirs) != 0 {
+		t.Errorf("nothing was written, expected no temporary directory left, got %v (%v)", dirs, globErr)
+	}
+	if left := "Temporary directory left for inspection"; strings.Contains(log, left) {
+		t.Errorf("nothing was written, expected no %q in:\n%s", left, log)
+	}
+	if _, statErr := os.Stat(filepath.Join(work, "output.mkv")); statErr == nil {
+		t.Error("expected no output")
+	}
+	// the original file declaring PQ, the segments BT.709's transfer: not refused
+	original := testSegmentDeclaring(t, ctx, t.TempDir(), "original.mkv",
+		"testsrc2=size=320x192:rate=24:duration=1.5,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv",
+		"-pix_fmt", "yuv420p10le", "-c:v", "ffv1")
+	log, work, err = run(segments("bt709"), original)
+	if err != nil {
+		t.Fatalf("segments declaring BT.709's transfer with an original file declaring PQ: want the run completed, got %s\n%s", err, log)
+	}
+	if strings.Contains(log, "an HDR one") {
+		t.Errorf("segments declaring BT.709's transfer: want nothing said of HDR, got\n%s", log)
+	}
+	if _, statErr := os.Stat(filepath.Join(work, "output.mkv")); statErr != nil {
+		t.Errorf("segments declaring BT.709's transfer: want the output written (%v)", statErr)
+	}
+}
+
 // TestEncodePreSplitVideoStreamIndex runs encode for real on a pre-split directory whose second
 // segment holds its audio first, its video therefore at another index than the first segment's: the
 // run fails at once with the error naming both segments and both indexes, nothing was encoded and

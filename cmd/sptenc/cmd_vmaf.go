@@ -39,7 +39,9 @@ var vmafCommand = &cli.Command{
 		"input is converted to YUV with the matrix the other one declares, else as encode converts an RGB\n" +
 		"source: with the matrix of its primaries, or the one --" + rgbMatrixFlagName + " sets. What is converted,\n" +
 		"what can not be (HDR against SDR) and what only one file declares are warned about (see MANUAL.md,\n" +
-		"What VMAF sees).\n\n" +
+		"What VMAF sees). A file declaring an HDR transfer (PQ or HLG) is scored all the same, with a\n" +
+		"warning: sptenc's VMAF models are SDR models, whose scores on HDR pictures are not meaningful\n" +
+		"(see MANUAL.md, HDR sources).\n\n" +
 		"HARDWARE ACCELERATION\n" +
 		"Use --" + nvdecFlagName + " (NVIDIA), --" + vaapiDecFlagName + " (Intel/AMD), --" + d3d12DecFlagName + " (Windows),\n" +
 		"or --" + videoToolboxDecFlagName + " (macOS) to offload frame decoding to the GPU. This reserves\n" +
@@ -257,7 +259,7 @@ var vmafCommand = &cli.Command{
 
 		// RGB inputs are converted to YUV as encode converts an RGB source, and what differs in the
 		// colors both declare is said
-		colors, err := planVMAFColors(cmd, bypass, videoStream, distVideoStream)
+		colors, err := planVMAFColors(cmd, bypass, videoStream, distVideoStream, setup.model, setup.reportBanding)
 		if err != nil {
 			return err
 		}

@@ -274,6 +274,180 @@ func TestPicturesCAMBIWindowRefused(t *testing.T) {
 	}
 }
 
+// testClipTransfer makes a clip of 12 frames of 320x192, FFV1 10-bit 4:2:0 in Matroska, declaring
+// BT.2020's primaries and matrix, the limited range and the transfer given, as ffprobe names it, and
+// checks that the file declares that transfer: the setparams filter, not -color_trc, is what makes
+// ffmpeg write it, and a codec can drop it.
+func testClipTransfer(t *testing.T, ctx context.Context, dir, name, transfer string) string {
+	t.Helper()
+	path := testSegmentDeclaring(t, ctx, dir, name,
+		"testsrc2=size=320x192:rate=24:duration=0.5,setparams=color_primaries=bt2020:color_trc="+transfer+":colorspace=bt2020nc:range=tv",
+		"-pix_fmt", "yuv420p10le", "-c:v", "ffv1")
+	stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: path})
+	if err != nil {
+		t.Fatalf("failed to probe %s: %s", name, err)
+	}
+	if video := stats.VideoTrack(); video == nil || video.ColorTransfer != transfer {
+		t.Fatalf("%s does not declare the %s transfer: %+v", name, transfer, video)
+	}
+	return path
+}
+
+// TestCheckSDRSource holds the refusal of an HDR source on literal streams: the two HDR transfers
+// refused, named with the name they go by, and the others, none included, not.
+func TestCheckSDRSource(t *testing.T) {
+	for transfer, refusal := range map[string]string{
+		"smpte2084":    "the source x.mkv declares the smpte2084 transfer (PQ), an HDR one: sptenc's VMAF models are SDR models and their scores on HDR pictures are not meaningful; HDR sources are not supported yet",
+		"arib-std-b67": "the source x.mkv declares the arib-std-b67 transfer (HLG), an HDR one: sptenc's VMAF models are SDR models and their scores on HDR pictures are not meaningful; HDR sources are not supported yet",
+		"bt709":        "", "bt2020-10": "", "smpte170m": "", "linear": "", "unknown": "", "": "",
+	} {
+		err := checkSDRSource(&ffmpeg.FFProbeBinaryStream{ColorTransfer: transfer}, "the source x.mkv")
+		switch {
+		case refusal == "" && err != nil:
+			t.Errorf("%q: want no refusal, got %s", transfer, err)
+		case refusal != "" && (err == nil || err.Error() != refusal):
+			t.Errorf("%q: want the refusal %q, got %v", transfer, refusal, err)
+		}
+	}
+}
+
+// TestEncodeRefusesHDR runs encode for real (libx265, scratch cache and temporary directories) on a
+// clip declaring the PQ transfer and on one declaring HLG's, and on the PQ one with a VMAF model
+// forced, a v1 one other than the one the run selects for its 192 lines and a v0 one: each is
+// refused naming the file and its transfer, before its scenes are detected, its master written or
+// its stats cache opened (the line --debug prints when it is), the temporary directory of the run
+// gone with nothing said of it, and no output. The same clip declaring BT.709's transfer, everything else
+// the same, gets past the refusal and completes: the refusal is the transfer's.
+func TestEncodeRefusesHDR(t *testing.T) {
+	encodeTools(t)
+	ctx := context.Background()
+	clips := t.TempDir()
+	run := func(clip string, args ...string) (log, work string, err error) {
+		t.Helper()
+		work = t.TempDir()
+		args = append([]string{"--" + debugFlagName, "encode", "--" + encoderFlagName, string(ffmpeg.HEVCEncoderLibx265),
+			"--" + statsCacheDirFlagName, filepath.Join(work, "cache"), "--" + cacheProfileFlagName, "test",
+			"--" + tmpDirFlagName, filepath.Join(work, "tmp")}, args...)
+		if err = os.Mkdir(filepath.Join(work, "tmp"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		log, err = runSptenc(t, []string{sptencBrightnessScorerEnv + "=1"}, append(args, clip, filepath.Join(work, "output.mkv"))...)
+		return
+	}
+	const reason = "an HDR one: sptenc's VMAF models are SDR models and their scores on HDR pictures are not meaningful; HDR sources are not supported yet"
+	pq := testClipTransfer(t, ctx, clips, "pq.mkv", "smpte2084")
+	hlg := testClipTransfer(t, ctx, clips, "hlg.mkv", "arib-std-b67")
+	for _, tc := range []struct {
+		name, clip string
+		args       []string
+		refusal    string
+	}{
+		{"PQ", pq, nil, "the source pq.mkv declares the smpte2084 transfer (PQ), " + reason},
+		{"HLG", hlg, nil, "the source hlg.mkv declares the arib-std-b67 transfer (HLG), " + reason},
+		{"PQ, a v1 model forced", pq, []string{"--" + vmafModelFlagName, string(ffmpeg.VMAFModelUHD)},
+			"the source pq.mkv declares the smpte2084 transfer (PQ), " + reason},
+		{"PQ, a v0 model forced", pq, []string{"--" + vmafModelFlagName, string(ffmpeg.VMAFModelV0FHD)},
+			"the source pq.mkv declares the smpte2084 transfer (PQ), " + reason},
+	} {
+		log, work, err := run(tc.clip, tc.args...)
+		if err == nil {
+			t.Errorf("%s: want the source refused, the run completed\n%s", tc.name, log)
+			continue
+		}
+		if !strings.Contains(log, tc.refusal) {
+			t.Errorf("%s: want %q in:\n%s", tc.name, tc.refusal, log)
+		}
+		for _, later := range []string{"Detecting scenes", "Finding optimal QP", "Using stats cache"} {
+			if strings.Contains(log, later) {
+				t.Errorf("%s: %q printed, the refusal should have stopped the run before\n%s", tc.name, later, log)
+			}
+		}
+		if dirs, globErr := filepath.Glob(filepath.Join(work, "tmp", "sptenc-*")); globErr != nil || len(dirs) != 0 {
+			t.Errorf("%s: nothing was written, want no temporary directory left, got %v (%v)", tc.name, dirs, globErr)
+		}
+		if left := "Temporary directory left for inspection"; strings.Contains(log, left) {
+			t.Errorf("%s: nothing was written, want no %q in:\n%s", tc.name, left, log)
+		}
+		if _, statErr := os.Stat(filepath.Join(work, "output.mkv")); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("%s: want no output (%v)", tc.name, statErr)
+		}
+	}
+	// the control
+	log, work, err := run(testClipTransfer(t, ctx, clips, "sdr.mkv", "bt709"))
+	if err != nil {
+		t.Fatalf("the clip declaring BT.709's transfer: want the run completed, got %s\n%s", err, log)
+	}
+	if strings.Contains(log, "an HDR one") || !strings.Contains(log, "Detecting scenes") {
+		t.Errorf("the clip declaring BT.709's transfer: want its scenes detected and nothing said of HDR, got\n%s", log)
+	}
+	if _, statErr := os.Stat(filepath.Join(work, "output.mkv")); statErr != nil {
+		t.Errorf("the clip declaring BT.709's transfer: want its output written (%v)", statErr)
+	}
+}
+
+// TestMasterAndSplitTakeHDR runs master and split --list-scenes for real on a clip declaring the PQ
+// transfer (the network replaced by brightnessScorer in split's child): both end with status 0,
+// master writing its master declaring that transfer, split finding the clip's one scene, and neither
+// says anything of HDR. They compute no VMAF: the refusal of an HDR source is encode's alone, and
+// checkSourceVideo, which they share with encode, does not make it.
+func TestMasterAndSplitTakeHDR(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	clip := testClipTransfer(t, ctx, dir, "pq.mkv", "smpte2084")
+	master := filepath.Join(dir, "master.mkv")
+	log, err := runSptenc(t, nil, "master", clip, master)
+	if err != nil {
+		t.Fatalf("master: want the PQ clip taken, got %s\n%s", err, log)
+	}
+	if strings.Contains(log, "an HDR one") {
+		t.Errorf("master: want nothing said of HDR, got\n%s", log)
+	}
+	stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: master})
+	if err != nil {
+		t.Fatalf("failed to probe the master: %s", err)
+	}
+	if video := stats.VideoTrack(); video == nil || video.ColorTransfer != "smpte2084" {
+		t.Errorf("master: want the master declaring the smpte2084 transfer, got %+v", video)
+	}
+	log, err = runSptenc(t, []string{sptencBrightnessScorerEnv + "=1"}, "split", "--"+listScenesFlagName, clip)
+	if err != nil {
+		t.Fatalf("split: want the PQ clip taken, got %s\n%s", err, log)
+	}
+	if !strings.Contains(log, "\tDetected 1 scene in ") || strings.Contains(log, "an HDR one") {
+		t.Errorf("split: want its one scene detected and nothing said of HDR, got\n%s", log)
+	}
+}
+
+// TestVMAFWarnsOfHDR runs vmaf for real on two files declaring the PQ transfer: the score is
+// computed and printed, the run ends with status 0, and the warning of HDR pictures is printed
+// once, no other warning saying what the score is worth.
+func TestVMAFWarnsOfHDR(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	// what vmaf needs, and nothing more: ffmpeg and ffprobe (testClipTransfer skips without them) and
+	// a libvmaf scoring with the model it selects for the clips
+	reference := testClipTransfer(t, ctx, dir, "reference.mkv", "smpte2084")
+	if _, err := ffmpeg.VMAFProbe(ctx, ffmpeg.VMAFProbeConfig{Model: ffmpeg.VMAFModelFHD,
+		Measures: ffmpeg.VMAFMeasures{Fidelity: true}, ReportDir: t.TempDir()}); err != nil {
+		t.Skipf("libvmaf can not score with %s: %s", ffmpeg.VMAFModelFHD, err)
+	}
+	distorted := testClipTransfer(t, ctx, dir, "distorted.mkv", "smpte2084")
+	log, err := runSptenc(t, nil, "vmaf", "--"+tmpDirFlagName, t.TempDir(), reference, distorted)
+	if err != nil {
+		t.Fatalf("want the files scored, got %s\n%s", err, log)
+	}
+	const warning = "WARNING: the reference and the distorted video declare the smpte2084 transfer (PQ), an HDR one: vmaf_v1.0.16_3d0h is an SDR model, whose scores on HDR pictures are not meaningful, and the banding CAMBI measures is not meaningful either"
+	if n := strings.Count(log, warning); n != 1 {
+		t.Errorf("want the warning of HDR pictures once, got it %d times in:\n%s", n, log)
+	}
+	if n := strings.Count(log, "WARNING:"); n != 1 {
+		t.Errorf("want one warning, got %d in:\n%s", n, log)
+	}
+	if !strings.Contains(log, "Harmonic Mean") || !strings.Contains(log, "VMAF computed in") {
+		t.Errorf("want the score printed, got:\n%s", log)
+	}
+}
+
 // TestVMAFLeavesNoEmptyTemporaryDirectory runs vmaf for real on files it refuses, a reference of 24
 // frames against a distorted file of 6: nothing is written in its temporary directory before the
 // VMAF pass, so the run removes it for being empty and says nothing of it, where it printed that
@@ -375,6 +549,15 @@ func TestPlanVMAFColors(t *testing.T) {
 	}
 	yuv709 := stream("yuv420p10le", "bt709", "tv", "bt709", "bt709")
 	rgb709 := stream("gbrp16le", "gbr", "pc", "bt709", "bt709")
+	pq := stream("yuv420p10le", "bt2020nc", "tv", "bt2020", "smpte2084")
+	// what the warning of HDR pictures says of the score with the model of the cases, which measure
+	// banding unless they say otherwise, the one verdict on it when either file declares an HDR
+	// transfer: no other warning says what the score is worth then. hdrWarningEnd ends every form of
+	// that warning, whatever the model and the banding
+	const (
+		hdrVerdict    = "vmaf_v1.0.16_3d0h is an SDR model, whose scores on HDR pictures are not meaningful, and the banding CAMBI measures is not meaningful either, CAMBI reading the pictures with the transfer of SDR ones. They are computed and printed all the same (see MANUAL.md, HDR sources)"
+		hdrWarningEnd = ". They are computed and printed all the same (see MANUAL.md, HDR sources)"
+	)
 	for _, tc := range []struct {
 		name                                 string
 		reference, distorted                 *ffmpeg.FFProbeBinaryStream
@@ -383,6 +566,8 @@ func TestPlanVMAFColors(t *testing.T) {
 		filter                               string // empty: none, else the exact filter
 		says                                 []string
 		refusal                              string
+		model                                ffmpeg.VMAFModel // empty: vmaf_v1.0.16_3d0h
+		noBanding                            bool             // the run measures no banding
 	}{
 		{name: "same colors", reference: yuv709, distorted: yuv709},
 		{name: "YUV inputs, flag set", reference: yuv709, distorted: yuv709, args: []string{"--rgb-matrix", "bt709"},
@@ -410,12 +595,28 @@ func TestPlanVMAFColors(t *testing.T) {
 			filter: "colorspace=ispace=bt709:irange=tv:iprimaries=bt709:itrc=bt709:space=bt2020nc:range=tv:primaries=bt2020:trc=bt709",
 			says: []string{"converted into the matrix of the distorted video",
 				"the reference declares bt709 primaries, the distorted video bt2020 primaries: the reference is converted into the primaries of the distorted video with ffmpeg's colorspace filter, an indication only"}},
-		{name: "HDR against SDR", reference: stream("yuv420p10le", "bt2020nc", "tv", "bt2020", "smpte2084"), distorted: yuv709,
-			says: []string{"the reference declares the smpte2084 transfer, the distorted video the bt709 transfer: bringing an HDR picture to another takes tone mapping, which sptenc does not do, VMAF compares the pictures as they are, a score that means little",
-				"the reference declares the bt2020nc matrix, the distorted video the bt709 matrix: their transfers can not be brought together, so neither can the rest",
+		{name: "HDR against SDR", reference: pq, distorted: yuv709,
+			says: []string{"the reference declares the smpte2084 transfer (PQ), an HDR one: " + hdrVerdict,
+				"the reference declares the smpte2084 transfer, the distorted video the bt709 transfer: bringing an HDR picture to another takes tone mapping, which sptenc does not do, VMAF compares the pictures as they are\n",
+				"the reference declares the bt2020nc matrix, the distorted video the bt709 matrix: their transfers can not be brought together, so neither can the rest, VMAF compares the pictures as they are\n",
 				"the reference declares bt2020 primaries, the distorted video bt709 primaries: their transfers can not be brought together"}},
-		{name: "HDR primaries", reference: stream("yuv420p10le", "bt2020nc", "tv", "bt2020", "smpte2084"), distorted: stream("yuv420p10le", "bt2020nc", "tv", "smpte432", "smpte2084"),
-			says: []string{"the reference declares bt2020 primaries, the distorted video smpte432 primaries: ffmpeg's colorspace filter does not convert pictures in the smpte2084 transfer"}},
+		{name: "SDR against HDR", reference: yuv709, distorted: stream("yuv420p10le", "bt2020nc", "tv", "bt2020", "arib-std-b67"),
+			says: []string{"the distorted video declares the arib-std-b67 transfer (HLG), an HDR one: " + hdrVerdict}},
+		{name: "HDR files", reference: pq, distorted: pq,
+			says: []string{"the reference and the distorted video declare the smpte2084 transfer (PQ), an HDR one: " + hdrVerdict}},
+		{name: "HDR files of two transfers", reference: pq, distorted: stream("yuv420p10le", "bt2020nc", "tv", "bt2020", "arib-std-b67"),
+			says: []string{"the reference declares the smpte2084 transfer (PQ) and the distorted video the arib-std-b67 transfer (HLG), HDR ones: " + hdrVerdict,
+				"the reference declares the smpte2084 transfer, the distorted video the arib-std-b67 transfer: bringing an HDR picture to another takes tone mapping"}},
+		{name: "HDR against a file declaring no transfer", reference: pq, distorted: stream("yuv420p10le", "bt2020nc", "tv", "bt2020", ""),
+			says: []string{"the reference declares the smpte2084 transfer (PQ), an HDR one: " + hdrVerdict,
+				"the distorted video declares no transfer, where the reference declares smpte2084"}},
+		{name: "HDR files, a v0 model measuring no banding", reference: pq, distorted: pq, model: ffmpeg.VMAFModelV0FHD, noBanding: true,
+			says: []string{"the reference and the distorted video declare the smpte2084 transfer (PQ), an HDR one: vmaf_v0.6.1 is an SDR model, whose scores on HDR pictures are not meaningful. They are computed"}},
+		{name: "HDR files, a model sptenc does not know", reference: pq, distorted: pq, model: "hdr_vmaf_v1.1.8_3d0h",
+			says: []string{"the reference and the distorted video declare the smpte2084 transfer (PQ), an HDR one: sptenc does not know hdr_vmaf_v1.1.8_3d0h: an SDR model scores HDR pictures as if they were SDR, a result that is not meaningful, which only a model made for them avoids, and the banding CAMBI measures is not meaningful either"}},
+		{name: "HDR primaries", reference: pq, distorted: stream("yuv420p10le", "bt2020nc", "tv", "smpte432", "smpte2084"),
+			says: []string{"the reference and the distorted video declare the smpte2084 transfer (PQ), an HDR one: " + hdrVerdict,
+				"the reference declares bt2020 primaries, the distorted video smpte432 primaries: ffmpeg's colorspace filter does not convert pictures in the smpte2084 transfer, VMAF compares the pictures as they are\n"}},
 		{name: "a matrix the filter does not know", reference: stream("yuv420p10le", "ictcp", "tv", "bt2020", "bt709"), distorted: stream("yuv420p10le", "bt2020nc", "tv", "bt2020", "bt709"),
 			says: []string{"the reference declares the ictcp matrix, the distorted video the bt2020nc matrix: ffmpeg's colorspace filter does not convert it"}},
 		{name: "primaries without transfers", reference: stream("yuv420p", "bt709", "tv", "bt709", ""), distorted: stream("yuv420p", "bt709", "tv", "bt470bg", ""),
@@ -436,7 +637,11 @@ func TestPlanVMAFColors(t *testing.T) {
 			Name:  "test",
 			Flags: []cli.Flag{rgbMatrixFlag("")},
 			Action: func(ctx context.Context, cmd *cli.Command) (err error) {
-				plan, err = planVMAFColors(cmd, &out, tc.reference, tc.distorted)
+				model := tc.model
+				if model == "" {
+					model = ffmpeg.VMAFModelFHD
+				}
+				plan, err = planVMAFColors(cmd, &out, tc.reference, tc.distorted, model, !tc.noBanding)
 				return
 			},
 		}
@@ -463,9 +668,27 @@ func TestPlanVMAFColors(t *testing.T) {
 			t.Errorf("%s: unexpected warnings %q", tc.name, plan.warnings)
 		}
 		for _, says := range tc.says {
-			if !strings.Contains(said, says) {
+			if !strings.Contains(said+"\n", says) {
 				t.Errorf("%s: expected %q in:\n%s", tc.name, says, said)
 			}
+		}
+		// HDR pictures: the warning saying so once and first, and no other one saying what the
+		// score is worth; none of it without them
+		hdr := isHDRTransfer(tc.reference.ColorTransfer) || isHDRTransfer(tc.distorted.ColorTransfer)
+		var verdicts int
+		for i, warning := range plan.warnings {
+			if strings.HasSuffix(warning, hdrWarningEnd) {
+				verdicts++
+				if i != 0 {
+					t.Errorf("%s: want the warning of HDR pictures first, got it at %d in %q", tc.name, i, plan.warnings)
+				}
+			}
+			if hdr && strings.Contains(warning, "means little") {
+				t.Errorf("%s: the warning of HDR pictures says what the score is worth, want no other verdict, got %q", tc.name, warning)
+			}
+		}
+		if want := map[bool]int{true: 1, false: 0}[hdr]; verdicts != want {
+			t.Errorf("%s: want %d warning of HDR pictures, got %d in %q", tc.name, want, verdicts, plan.warnings)
 		}
 	}
 }
