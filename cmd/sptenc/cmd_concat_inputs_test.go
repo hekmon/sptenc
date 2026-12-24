@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -129,6 +130,55 @@ func concatVideoPTS(t *testing.T, ctx context.Context, path string) []string {
 	pts := strings.Fields(string(output))
 	slices.Sort(pts)
 	return pts
+}
+
+// concatVideoTimestamps returns the presentation timestamps of the video packets of a file in
+// seconds, sorted, and the tick of the video's time base. Read as rationals from the integers of
+// the file: ffmpeg's Matroska muxer writes 1/1000 up to 9.0.2, and its master build of 2026-12
+// (N-130592) 1/100000 for a file holding audio, 1/1000 still for the video alone, so the times of
+// two files compare only once their time bases are taken into account.
+func concatVideoTimestamps(t *testing.T, ctx context.Context, path string) (pts []*big.Rat, tick *big.Rat) {
+	t.Helper()
+	output, err := exec.CommandContext(ctx, ffmpeg.FFProbeBinary, "-v", "error", "-select_streams", "v:0",
+		"-show_entries", "stream=time_base", "-of", "csv=p=0", path).Output()
+	if err != nil {
+		t.Fatalf("failed to read the time base of %s: %s", path, err)
+	}
+	timeBase := strings.TrimRight(strings.TrimSpace(string(output)), ",")
+	tick, ok := new(big.Rat).SetString(timeBase)
+	if !ok || tick.Sign() <= 0 || strings.Contains(timeBase, "\n") {
+		t.Fatalf("time base %q of the video of %s", timeBase, path)
+	}
+	output, err = exec.CommandContext(ctx, ffmpeg.FFProbeBinary, "-v", "error", "-select_streams", "v:0",
+		"-show_entries", "packet=pts", "-of", "csv=p=0", path).Output()
+	if err != nil {
+		t.Fatalf("failed to read the video packets of %s: %s", path, err)
+	}
+	for _, line := range strings.Fields(string(output)) {
+		value, err := strconv.ParseInt(strings.TrimRight(line, ","), 10, 64)
+		if err != nil {
+			t.Fatalf("timestamp %q of %s: %s", line, path, err)
+		}
+		pts = append(pts, new(big.Rat).Mul(big.NewRat(value, 1), tick))
+	}
+	slices.SortFunc(pts, (*big.Rat).Cmp)
+	return pts, tick
+}
+
+// roundToTick returns a time in seconds rounded to a multiple of tick, halves away from zero, as
+// ffmpeg's rescaling of a timestamp to a coarser time base rounds.
+func roundToTick(seconds, tick *big.Rat) *big.Rat {
+	ticks := new(big.Rat).Quo(seconds, tick)
+	twice := new(big.Int).Mul(ticks.Num(), big.NewInt(2))
+	twiceDen := new(big.Int).Mul(ticks.Denom(), big.NewInt(2))
+	rounded := new(big.Int)
+	if ticks.Sign() >= 0 {
+		rounded.Div(new(big.Int).Add(twice, ticks.Denom()), twiceDen)
+	} else {
+		rounded.Div(new(big.Int).Add(new(big.Int).Neg(twice), ticks.Denom()), twiceDen)
+		rounded.Neg(rounded)
+	}
+	return new(big.Rat).Mul(new(big.Rat).SetInt(rounded), tick)
 }
 
 // TestConcatNoVideoStream runs concat for real on a directory holding a file with no video stream:
@@ -339,8 +389,12 @@ func TestConcatColorDescription(t *testing.T) {
 	bt470bgPath, bt470bg := concatYUV420P(t, ctx, dir, "seg_04.mkv", "-colorspace", "bt470bg")
 	primariesPath, primaries := concatYUV420P(t, ctx, dir, "seg_05.mkv", "-vf", "setparams=color_primaries=smpte170m")
 	transferPath, transfer := concatYUV420P(t, ctx, dir, "seg_06.mkv", "-vf", "setparams=color_trc=smpte170m")
-	// mpeg2video keeps the reserved primaries and transfer the setparams filter gives it, where the
-	// other codecs tried wrote neither: reserved means "not declared" as unknown does
+	// mpeg2video and libsvtav1 keep the reserved primaries and transfer the setparams filter gives
+	// them: reserved means "not declared" as unknown does. ffprobe 9.0.2 prints the reserved value
+	// for both codecs; the ffprobe of ffmpeg's master build of 2026-12 (N-130592) prints it for the
+	// AV1 file and prints neither property for the MPEG-2 one, reading its value as not declared.
+	// The AV1 pair compares the reserved value on every build, the MPEG-2 one wherever ffprobe
+	// prints it (the AV1 pair in a subtest of its own, skipped without libsvtav1).
 	reservedPath, reserved := concatFile(t, ctx, dir, "seg_07.mkv", "-vf", "setparams=color_primaries=3:color_trc=3",
 		"-pix_fmt", "yuv420p", "-c:v", "mpeg2video")
 	undeclaredPath, undeclared := concatFile(t, ctx, dir, "seg_08.mkv", "-pix_fmt", "yuv420p", "-c:v", "mpeg2video")
@@ -356,8 +410,12 @@ func TestConcatColorDescription(t *testing.T) {
 		t.Fatalf("the primaries and the transfer declared are %q and %q, want smpte170m and smpte170m",
 			primaries.ColorPrimaries, transfer.ColorTransfer)
 	}
-	if reserved.ColorPrimaries != "reserved" || reserved.ColorTransfer != "reserved" {
-		t.Fatalf("seg_07.mkv declares %q primaries and the %q transfer, want the reserved value for both",
+	switch [2]string{reserved.ColorPrimaries, reserved.ColorTransfer} {
+	case [2]string{"reserved", "reserved"}:
+	case [2]string{"", ""}:
+		t.Logf("seg_07.mkv declares neither primaries nor a transfer to this ffprobe, which reads their reserved value as not declared: the reserved value is compared on the AV1 files alone, where libsvtav1 is there")
+	default:
+		t.Fatalf("seg_07.mkv declares %q primaries and the %q transfer, want the reserved value for both, or neither",
 			reserved.ColorPrimaries, reserved.ColorTransfer)
 	}
 	if undeclared.ColorPrimaries != "" || undeclared.ColorTransfer != "" {
@@ -378,6 +436,30 @@ func TestConcatColorDescription(t *testing.T) {
 			t.Errorf("%s against %s: %s", filepath.Base(pair[0].path), filepath.Base(pair[1].path), err)
 		}
 	}
+	t.Run("AV1, reserved against not declared", func(t *testing.T) {
+		if encoders, err := ffmpeg.GetEncoders(ctx); err != nil || !encoders.Has("libsvtav1") {
+			t.Skipf("libsvtav1 not available (%v)", err)
+		}
+		reservedAV1Path, reservedAV1 := concatFile(t, ctx, dir, "seg_09.mkv", "-vf", "setparams=color_primaries=3:color_trc=3",
+			"-pix_fmt", "yuv420p", "-c:v", "libsvtav1")
+		undeclaredAV1Path, undeclaredAV1 := concatFile(t, ctx, dir, "seg_10.mkv", "-pix_fmt", "yuv420p", "-c:v", "libsvtav1")
+		if reservedAV1.ColorPrimaries != "reserved" || reservedAV1.ColorTransfer != "reserved" {
+			t.Fatalf("seg_09.mkv declares %q primaries and the %q transfer, want the reserved value for both",
+				reservedAV1.ColorPrimaries, reservedAV1.ColorTransfer)
+		}
+		if undeclaredAV1.ColorPrimaries != "" || undeclaredAV1.ColorTransfer != "" {
+			t.Fatalf("seg_10.mkv declares %q primaries and the %q transfer, want neither",
+				undeclaredAV1.ColorPrimaries, undeclaredAV1.ColorTransfer)
+		}
+		for _, pair := range [][2]file{
+			{{reservedAV1Path, reservedAV1}, {undeclaredAV1Path, undeclaredAV1}},
+			{{undeclaredAV1Path, undeclaredAV1}, {reservedAV1Path, reservedAV1}},
+		} {
+			if err := concatSameDeclarations(pair[0].path, pair[1].path, pair[0].video, pair[1].video); err != nil {
+				t.Errorf("%s against %s: %s", filepath.Base(pair[0].path), filepath.Base(pair[1].path), err)
+			}
+		}
+	})
 	for _, tc := range []struct {
 		path, firstPath string
 		video, first    *ffmpeg.FFProbeBinaryStream
@@ -696,11 +778,15 @@ func TestConcatCompletesAndKeepsItsReport(t *testing.T) {
 
 // TestConcatWritesTheVideoAlone runs concat for real on fragments carrying audio, cut from one
 // source by ffmpeg's segment muxer: the output holds exactly one stream, a video one, and its video
-// timestamps are the source's, frame by frame.
+// timestamps are the source's, frame by frame, rounded to the output's time base where it is the
+// coarser: the master build of ffmpeg of 2026-12 (N-130592) writes the source and the fragments,
+// which hold audio, at 1/100000, and the output, video alone, at 1/1000; 9.0.2 writes all three at
+// 1/1000, where the rounding leaves the source's timestamps as they are.
 func TestConcatWritesTheVideoAlone(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	// FFV1 is all intra, so the muxer cuts at any frame and no frame is lost
+	// the segment muxer cuts a stream copy on its keyframes, one every 12 frames with ffmpeg's FFV1
+	// encoder by default: no frame is lost
 	source := testSegmentDeclaring(t, ctx, dir, "source.mkv", "testsrc2=size=64x64:rate=24000/1001",
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "2", "-c:v", "ffv1", "-c:a", "flac")
 	fragments := filepath.Join(dir, "fragments")
@@ -743,14 +829,85 @@ func TestConcatWritesTheVideoAlone(t *testing.T) {
 		}
 		t.Fatalf("the output holds %d streams (%s), want its video alone", len(stats.Streams), strings.Join(kinds, ", "))
 	}
-	got, want := concatVideoPTS(t, ctx, outputPath), concatVideoPTS(t, ctx, source)
-	if !slices.Equal(got, want) {
+	got, outputTick := concatVideoTimestamps(t, ctx, outputPath)
+	sourcePTS, sourceTick := concatVideoTimestamps(t, ctx, source)
+	want := sourcePTS
+	if outputTick.Cmp(sourceTick) > 0 {
+		want = make([]*big.Rat, len(sourcePTS))
+		for i, pts := range sourcePTS {
+			want[i] = roundToTick(pts, outputTick)
+		}
+	}
+	if !slices.EqualFunc(got, want, func(a, b *big.Rat) bool { return a.Cmp(b) == 0 }) {
 		t.Errorf("the video timestamps of the output are not the source's: %d frames against %d", len(got), len(want))
 		for i := range min(len(got), len(want)) {
-			if got[i] != want[i] {
-				t.Errorf("frame %d at %s s in the output, at %s s in the source", i, got[i], want[i])
+			if got[i].Cmp(want[i]) != 0 {
+				t.Errorf("frame %d at %s s in the output, at %s s in the source (time bases %s and %s)",
+					i, got[i].FloatString(6), sourcePTS[i].FloatString(6), outputTick, sourceTick)
 				break
 			}
+		}
+	}
+}
+
+// TestConcatAACFragmentsOnTheSourceGrid runs concat for real, with --original-file, on fragments
+// whose video is cut from a source and given an AAC audio of its own: the output's video frames,
+// each from the first one, are the source's from its first one, rounded to the output's time base.
+// AAC puts its first packet before the video (21.33 ms with ffmpeg's master build of 2026-12,
+// N-130592, at 1/100000; 21 ms at 1/1000 with 9.0.2), and the concat demuxer starts the output
+// there. Snapped in the fragments' 1/100000 and rounded after to the millisecond of the output,
+// video alone, frame 2 came 84 ms after the first where the source has it 83 ms after (master
+// build): the grid of the output started a third of a millisecond off its own first frame, which
+// the remux, bringing the video to its own start, turns into frames up to 0.83 ms off the source.
+func TestConcatAACFragmentsOnTheSourceGrid(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	// FFV1 with every frame a keyframe (-g 1; its default puts one every 12 frames), so the segment
+	// muxer cuts at the frames asked and no frame is lost
+	source := testSegmentDeclaring(t, ctx, dir, "source.mkv", "testsrc2=size=64x64:rate=24000/1001",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "2", "-c:v", "ffv1", "-g", "1", "-c:a", "flac")
+	run := func(args ...string) {
+		t.Helper()
+		if output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, append([]string{"-loglevel", "error", "-nostdin", "-y"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg %v: %s\n%s", args, err, output)
+		}
+	}
+	videos := filepath.Join(dir, "videos")
+	fragments := filepath.Join(dir, "fragments")
+	for _, path := range []string{videos, fragments} {
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("-i", source, "-map", "0:v:0", "-c", "copy", "-f", "segment", "-segment_frames", "7,19,20,45", "-reset_timestamps", "1",
+		filepath.Join(videos, "seg_%03d.mkv"))
+	paths, err := getSegmentsFromDir(videos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 5 {
+		t.Fatalf("%d fragments, want 5", len(paths))
+	}
+	for _, path := range paths {
+		run("-i", path, "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-map", "0:v", "-map", "1:a",
+			"-c:v", "copy", "-c:a", "aac", "-shortest", filepath.Join(fragments, filepath.Base(path)))
+	}
+	outputPath, log, err := concatRun(t, fragments, "--original-file", source)
+	if err != nil {
+		t.Fatalf("fragments carrying AAC audio: %s\n%s", err, log)
+	}
+	got, outputTick := concatVideoTimestamps(t, ctx, outputPath)
+	sourcePTS, sourceTick := concatVideoTimestamps(t, ctx, source)
+	if len(got) != len(sourcePTS) {
+		t.Fatalf("%d frames in the output, %d in the source", len(got), len(sourcePTS))
+	}
+	for i := range got {
+		fromFirst := new(big.Rat).Sub(got[i], got[0])
+		want := roundToTick(new(big.Rat).Sub(sourcePTS[i], sourcePTS[0]), outputTick)
+		if fromFirst.Cmp(want) != 0 {
+			t.Errorf("frame %d at %s s after the first in the output, %s s in the source (time bases %s and %s)",
+				i, fromFirst.FloatString(6), want.FloatString(6), outputTick, sourceTick)
+			break
 		}
 	}
 }

@@ -114,7 +114,8 @@ type ConcatConfig struct {
 	ConcatUnsafe   bool
 	OutputPath     string
 	// VideoOnly keeps the video of the files alone, for a merge nothing reads the other streams
-	// of. Without it, every stream ffmpeg selects by default is copied.
+	// of. Without it, every stream ffmpeg selects by default is copied. With it and a Matroska
+	// output, the snap computes on the output's millisecond (see frameGridSnap, ON WHICH CLOCK).
 	VideoOnly bool
 	// FrameRate of the video, as ffprobe writes r_frame_rate ("24000/1001", "25"): the video
 	// timestamps are snapped to its frame grid, see Concat (and frameGridSnap for which rate, and
@@ -135,9 +136,11 @@ type ConcatConfig struct {
 //
 // The duration lines of the list (see GenerateConcatList) give the demuxer the exact start
 // of every file, but it rounds that start to the time base of the stream, the millisecond
-// in Matroska, and adds it to timestamps that were already rounded from the file's own
-// start: an encoder does not keep the timestamps of the segment it is given, it numbers the
-// frames from 0 at the frame rate and the muxer rounds each of them to the millisecond.
+// in a Matroska file holding video alone (ffmpeg 9.0.2 wrote every Matroska file tried at 1/1000,
+// its master build of 2026-12 one holding audio at 1/100000), and adds it to timestamps that
+// were already rounded from the file's own start: an encoder does not keep the timestamps of
+// the segment it is given, it numbers the frames from 0 at the frame rate and the muxer rounds
+// each of them to the millisecond.
 // Rounded twice, a frame lands up to 1 ms away from its exact time, where a single rounding
 // (the master's) keeps it within half a millisecond. At 23.976 fps, take a segment from
 // frame 26 to 76: it starts at 1084.417 ms, rounded to 1084, and its last frame comes
@@ -181,30 +184,10 @@ func Concat(ctx context.Context, config ConcatConfig) (err error) {
 	if config.OutputPath == "" {
 		return errors.New("output path cannot be empty")
 	}
-	var snap string
-	if config.FrameRate != "" {
-		if snap, err = frameGridSnap(config.FrameRate); err != nil {
-			return
-		}
+	args, err := concatArgs(config)
+	if err != nil {
+		return
 	}
-	// Prepare args
-	var args []string
-	args = append(args,
-		"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
-		strconv.FormatFloat(float64(StatsPeriod)/float64(time.Second), 'f', -1, 64),
-	)
-	if config.ConcatUnsafe {
-		args = append(args, "-safe", "0")
-	}
-	args = append(args, "-i", string(config.ConcatListPath))
-	if config.VideoOnly {
-		args = append(args, "-map", "0:v:0")
-	}
-	args = append(args, "-c", "copy")
-	if snap != "" {
-		args = append(args, "-bsf:v", snap)
-	}
-	args = append(args, config.OutputPath)
 	// Prepare command
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Concat segments with: %s", getPrintableCMDLine(FFMPEGBinary, args)))
@@ -249,13 +232,80 @@ func Concat(ctx context.Context, config ConcatConfig) (err error) {
 	return
 }
 
+// concatArgs returns the arguments of the ffmpeg command of Concat.
+func concatArgs(config ConcatConfig) (args []string, err error) {
+	var snap string
+	if config.FrameRate != "" {
+		if snap, err = frameGridSnap(config.FrameRate); err != nil {
+			return nil, err
+		}
+	}
+	args = append(args,
+		"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
+		strconv.FormatFloat(float64(StatsPeriod)/float64(time.Second), 'f', -1, 64),
+	)
+	if config.ConcatUnsafe {
+		args = append(args, "-safe", "0")
+	}
+	args = append(args, "-i", string(config.ConcatListPath))
+	if config.VideoOnly {
+		args = append(args, "-map", "0:v:0")
+	}
+	args = append(args, "-c", "copy")
+	if snap != "" {
+		if config.VideoOnly && filepath.Ext(config.OutputPath) == ".mkv" {
+			// the snap computed on the millisecond of the output (see frameGridSnap, ON WHICH CLOCK)
+			args = append(args, "-time_base:v", "1/1000")
+		}
+		args = append(args, "-bsf:v", snap)
+	}
+	return append(args, config.OutputPath), nil
+}
+
 // frameGridSnap returns the setts bitstream filter snapping the pts and dts of a video stream
 // numbered at frameRate (as ffprobe writes r_frame_rate: "24000/1001", "25") to its frame
 // grid, counted from the first video timestamp of the output (STARTPTS): each timestamp
 // becomes the index of the nearest frame from there, then the exact time of that frame rounded
-// to the stream time base (TB), halves away from zero as ffmpeg's rescaling does, the one that
-// wrote the master's timestamps. setts has no frame rate variable: the rate is written into the
-// expression.
+// to the time base the filter reads the video in (TB): the millisecond of the output for the
+// video alone written to Matroska, the time base of the files otherwise (see ON WHICH CLOCK).
+// Halves away from zero as ffmpeg's rescaling does, the one that wrote the master's timestamps,
+// at 1/1000, and within half a tick at 1/100000 (see the edge cases). setts has no frame rate
+// variable: the rate is written into the expression.
+//
+// # ON WHICH CLOCK
+//
+// The filter computes in the time base it is handed, in a stream copy the files', and the muxer
+// rounds its result to the output's. ffmpeg 9.0.2 writes every Matroska file at 1/1000; its master
+// build of 2026-12 (N-130592) a file holding audio at 1/100000 (10 µs) and one holding video alone
+// at 1/1000. Fragments holding AAC audio muxed by that build start their audio 21.33 ms before
+// their video (AAC's priming, -2133 in 1/100000), and the concat demuxer starts the output there.
+// Snapped in their 1/100000 and rounded to the millisecond of an output holding their video alone,
+// the frames came at round(21.33 + k·41.708) ms, a grid a third of a millisecond off the output's
+// own first frame at 21 ms: frame 2 at 105 ms, where 21 ms plus its time from the first rounds to
+// 104 (TestConcatSnap). The remux, bringing that video to its own start, made frames up to 0.83 ms
+// off their source: concat then remux of fragments of 3 s of 320x180 testsrc2 cut from an FFV1
+// and FLAC source, each given an AAC audio of its own, 24 of 72 frames beyond half a millisecond
+// at 23.976 fps, 30 of 90 at 29.97 and 60 of 180 at 59.94, none at 25 (whole milliseconds), none
+// with FLAC (no priming), none with 9.0.2 (the start at 21 ms). Handed the millisecond, the grid
+// starts on a tick of the output, 21 ms, and each frame is its exact time from there rounded
+// once: none of those frames beyond half a millisecond, and with 9.0.2 the outputs of concat and
+// of the remux after it the same packets as before, at the four rates, AAC and FLAC alike.
+//
+// Concat hands the filter the millisecond for the video alone in Matroska: the clock of a
+// Matroska file without audio on both builds, and were a muxer to pick a finer one, whole
+// milliseconds stay exact in it. An output keeping the other streams keeps its video exactly
+// where the files have it against them, on the files' clock, and another container keeps its
+// own. The merge of the encodes needs nothing: video alone at 1/1000 from 0, it computes in the
+// millisecond already: the same packets as before from an encode of a file and of a pre-split
+// directory with libx265, on both builds.
+//
+// The millisecond is handed by the stream copy (-time_base:v 1/1000 on the output stream):
+// ffmpeg rescales each packet to the filter's input time base (av_packet_rescale_ts), which keeps
+// a missing timestamp missing. setts can rescale by itself (time_base=1/1000:prescale=1), and gave
+// the same packets on two AAC fragments with both builds, but it rescales a missing timestamp as
+// a number (av_rescale_q) from a clock finer than its own: a filter taking the presentation
+// timestamps off the packets in front of it, the output of AAC fragments at 1/100000 was written,
+// exit status 0, where the muxer refuses packets without one (TestConcatSnapKeepsMissingTimestamps).
 //
 // # WHY THE GRID IS COUNTED FROM THE FIRST VIDEO TIMESTAMP, NOT FROM 0
 //
@@ -317,7 +367,17 @@ func Concat(ctx context.Context, config ConcatConfig) (err error) {
 //   - A timestamp already exact (25 fps, a file snapped before, or segments whose time base
 //     holds their frames exactly, as MP4's does) comes out unchanged.
 //   - The computation is done in double precision, the order of the operations keeps it
-//     exact however far into the file, halves included (see TestFrameGridSnap_Exact).
+//     exact however far into the file (see TestFrameGridSnap_Exact). At 1/1000, the time base of
+//     a Matroska file holding video alone, the halves come out away from zero. At 1/100000,
+//     which ffmpeg's master build of 2026-12 (N-130592) gives a Matroska file holding audio,
+//     dividing by TB is not exact, and a time exactly half a tick between two ticks can come out
+//     on the tick toward zero: frame 9 at 23.976 fps, 37537.5 ticks, comes out at 37537 where the
+//     muxer of the segment wrote 37538. Replayed, that is the only difference, one tick of 10 µs,
+//     at 24000/1001 and 120000/1001 among the rates tried. Only an output keeping the other
+//     streams of files at 1/100000 meets it, which no caller of sptenc writes: the concat command
+//     and the merge of the segments of a pre-split directory keep the video alone, which the
+//     filter is handed in the millisecond, and the encodes the pipeline merges hold video alone
+//     at 1/1000.
 //   - The frame rate must be the exact one of the frames, the master's, which is not always
 //     the one the segments declare: a 59.94 fps Matroska file reads as 19001/317, not
 //     60000/1001 (see core.SameFrameRate), while a master made from a source that is not

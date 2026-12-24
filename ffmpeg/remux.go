@@ -182,10 +182,6 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	}
 	// Inputs
 	args = append(args, "-i", config.OriginalFile)
-	if videoOffset != 0 {
-		// input option of the new video file: only its streams are moved
-		args = append(args, "-itsoffset", strconv.FormatFloat(videoOffset.Seconds(), 'f', 6, float64Precision))
-	}
 	args = append(args, "-i", config.NewVideoFile)
 	//// stream mapping: video from the encoded merge, everything else from the original
 	// The data streams of the original are left out (-0:d): ffmpeg's Matroska muxer takes audio,
@@ -205,6 +201,8 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	args = append(args, "-c:v", "copy")
 	args = append(args, subtitleCodecs...) // copied, but those converted to SubRip (see RemuxSubtitle)
 	args = append(args, "-c:t", "copy")
+	// the video of the output alone, the new video's: the other streams are not moved
+	args = append(args, remuxVideoDelayArgs(videoOffset)...)
 	if config.EncodeToFLAC {
 		args = append(args, "-c:a", "flac", "-compression_level", strconv.Itoa(FLACCompressionMax), "-exact_rice_parameters", strconv.Itoa(FLACExactRiceParams))
 	} else {
@@ -396,10 +394,37 @@ func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, t
 // later. A source whose video starts 123 ms after its audio (a 288 frames clip at 23.976 fps, H.264
 // and AC-3 in Matroska) came out with every frame early against the audio by the whole gap: 122
 // to 123 ms from the remux command given its master, 123 ms from encode, on the file and on a
-// pre-split directory, and from batchsearch. Delayed by the gap (-itsoffset on the new video file
-// alone), the video of those outputs has the timestamps of the source's, frame by frame, and
+// pre-split directory, and from batchsearch. Delayed by the gap (then -itsoffset on the new video
+// file alone), the video of those outputs has the timestamps of the source's, frame by frame, and
 // their other streams did not move (checked packet by packet, with two audio tracks and
 // subtitles as well).
+//
+// # WHY THE DELAY IS ADDED IN MICROSECONDS
+//
+// -itsoffset, which applied it first, is rounded to the time base of the input it is given
+// (fftools/ffmpeg_demux.c: the input's offset rescaled to each packet's time base), the
+// millisecond of the merged encodes, a Matroska file holding video alone with ffmpeg 9.0.2 and
+// with its master build of 2026-12 (N-130592) alike. That master build writes the output, which
+// holds the original's audio, at 1/100000 (10 µs), a clock that holds 12.35 ms: a source whose
+// video starts 12.35 ms after its audio (3 s of 320x180 testsrc2 in FFV1 at 23.976 fps, written
+// to MOV at 1/100000 and moved by -itsoffset 0.012345, joined with FLAC audio in Matroska) came
+// out of encode with libx265 delayed by 12 ms, 24 of its 72 frames more than half a millisecond
+// from the source's, 0.81 ms at most. The delay is now added to the timestamps in microseconds,
+// the precision of the gap (FFProbeStats.VideoStartInFile), and the muxer of the output rounds
+// the sum once to its clock (see remuxVideoDelayArgs): the same encode came out with its frames
+// within half a millisecond of the source's (-0.46 to +0.50 ms), its audio the same packets.
+// Where the output's clock is the millisecond (9.0.2, or an original holding no audio), a new
+// video in whole milliseconds is moved by the delay rounded to the millisecond, which is what
+// -itsoffset gave, but for a negative delay ending on an exact half millisecond. Both round half
+// away from zero, -itsoffset the delay alone and this the sum, which is positive: a delay of
+// -122.5 ms (an original whose video starts 0.5 ms after its audio, given to the remux command
+// with a new video starting 123 ms after its own audio) put every frame 0.5 ms early against the
+// original's with -itsoffset and puts it 0.5 ms late now, within half a millisecond either way,
+// and with 9.0.2 its 60 video packets of 60 differ. Only the remux command given a new video
+// starting after its own file reaches it: the merged encodes of encode start with their video, so
+// its delay is never negative. Otherwise the packets are the same: with 9.0.2, that encode, an
+// encode of a pre-split directory and the remux command given delays of +123 ms, +0.5 ms,
+// -500 ms and 0, and with the master build the remux command given +123 ms, -500 ms and 0.
 //
 // # WHY THE GAP IS READ THAT WAY
 //
@@ -422,11 +447,17 @@ func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, t
 //     output of such a source was right before the delay existed).
 //   - A file that does not tell where it starts or where its video does (ffprobe's N/A) can not be
 //     compared: no delay, as before.
-//   - The delay is rounded to the millisecond of Matroska apart from the timestamps it is added
-//     to, rounded already: every frame is moved by the same whole number of milliseconds and
-//     lasts what it did. An original whose video starts on a fraction of a millisecond (0.125125 s
-//     in an MP4 file) has its frames within 1 ms of the output's instead of half of one (0.58 ms
-//     at most on 288 frames, 24 of them beyond half a millisecond).
+//   - The output can be no closer to the original than its clock and the new video's allow. On a
+//     clock of 10 µs (the master build's output holding audio) the frames of merged encodes come
+//     within half a millisecond of the original's, their own rounding. On the millisecond (9.0.2,
+//     or an original holding no audio), an original whose frames carry a sub-millisecond phase
+//     has them within 1 ms of the output's instead of half of one: the new video's frames are
+//     whole milliseconds from 0, and the delay is rounded with them. The phase is in the
+//     original's frames either as fractions of a millisecond, on a clock finer than it (an MP4
+//     file whose video starts at 0.125125 s: 0.58 ms at most on 288 frames, 24 of them beyond
+//     half a millisecond), or in whole milliseconds rounded from such fractions (the source above
+//     written by 9.0.2 into Matroska from the MOV file by a stream copy, at 1/1000: 24 of 72
+//     frames 1 ms from the output's, before and after the delay moved to microseconds).
 func RemuxVideoOffset(original, newVideo FFProbeStats) time.Duration {
 	originalGap, known := original.VideoStartInFile()
 	if !known {
@@ -437,6 +468,26 @@ func RemuxVideoOffset(original, newVideo FFProbeStats) time.Duration {
 		return 0
 	}
 	return originalGap - newGap
+}
+
+// remuxVideoDelayArgs returns the output options RemuxSwapVideo gives the video of the output to
+// delay it by offset (see RemuxVideoOffset, WHY THE DELAY IS ADDED IN MICROSECONDS), none for a
+// delay of 0, which leaves the command as it was before the delay existed: the stream copy hands
+// the setts bitstream filter the timestamps in microseconds (-time_base), the precision of the
+// delay (FFProbeStats.VideoStartInFile), setts adds the delay there, and the muxer rounds the sum
+// once to its own clock. A missing timestamp (NOPTS) is kept missing: ffmpeg's rescaling of a
+// packet keeps it (av_packet_rescale_ts), and the expression does not compute with it. The
+// expressions are quoted, their commas separating the filters of a bitstream filter list
+// otherwise.
+func remuxVideoDelayArgs(offset time.Duration) []string {
+	microseconds := offset.Round(time.Microsecond).Microseconds()
+	if microseconds == 0 {
+		return nil
+	}
+	delayed := func(timestamp string) string {
+		return fmt.Sprintf("'if(eq(%[1]s,NOPTS),NOPTS,%[1]s%+[2]d)'", timestamp, microseconds)
+	}
+	return []string{"-time_base:v", "1/1000000", "-bsf:v", "setts=pts=" + delayed("PTS") + ":dts=" + delayed("DTS")}
 }
 
 // RemuxColorRange returns the color range RemuxSwapVideo declares for the video it takes from the

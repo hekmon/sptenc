@@ -1127,8 +1127,9 @@ func TestProbePreSplitSegmentsRefusalOrder(t *testing.T) {
 // the property, its file and both values, where labels the rest of the code reads as one value are
 // accepted (a missing range against tv, smpte170m against bt470bg, and the reserved value against a
 // segment declaring nothing). FFV1 in Matroska always declares a range, so the segment declaring
-// none is the mpeg4 one in MP4, and ffprobe prints the reserved value for mpeg2video alone of the
-// codecs tried: only what the stream declares is compared, not what holds it. A refusal names the
+// none is the mpeg4 one in MP4, and ffprobe prints the reserved value for mpeg2video and AV1
+// (libsvtav1) alone of the codecs tried, for AV1 alone with ffmpeg's master build of 2026-12: only
+// what the stream declares is compared, not what holds it. A refusal names the
 // range each segment declares, not the range it is read in: a segment declaring none is said to
 // declare none, and that such a segment is read as limited is told only where one of the two
 // segments declares no range.
@@ -1154,10 +1155,15 @@ func TestProbePreSplitSegmentsColors(t *testing.T) {
 		// mpeg4 in Matroska declares the full range (pc) where the MP4 one declares none, both read
 		// as a declaration of its own and as limited
 		fullRangeMPEG4 = testSegmentDeclaring(t, ctx, dir, "seg_11.mkv", "testsrc2=size=64x64:rate=24:duration=0.5", "-color_range", "pc", "-pix_fmt", "yuv420p", "-c:v", "mpeg4")
-		// mpeg2video keeps the reserved primaries and transfer the setparams filter gives it, where
-		// ffv1, mpeg4, libx264 and libvpx-vp9 wrote neither and libx265 refused the value: reserved
-		// means "not declared" as unknown does, which ffprobe prints only under
-		// -show_optional_fields, an option the probe does not pass
+		// mpeg2video and libsvtav1 keep the reserved primaries and transfer the setparams filter
+		// gives them, where ffv1, mpeg4, libx264 and libvpx-vp9 wrote neither and libx265 refused
+		// the value: reserved means "not declared" as unknown does, which ffprobe prints only under
+		// -show_optional_fields, an option the probe does not pass. ffprobe 9.0.2 prints the
+		// reserved value for both codecs; the ffprobe of ffmpeg's master build of 2026-12
+		// (N-130592) prints it for the AV1 segment and prints neither property for the MPEG-2 one,
+		// reading its value as not declared: the AV1 pair compares the reserved value on every
+		// build, the MPEG-2 one wherever ffprobe prints it (the AV1 pair in a subtest of its own,
+		// skipped without libsvtav1)
 		reserved   = testSegmentDeclaring(t, ctx, dir, "seg_12.mkv", "testsrc2=size=64x64:rate=24:duration=0.5", "-vf", "setparams=color_primaries=3:color_trc=3", "-pix_fmt", "yuv420p", "-c:v", "mpeg2video")
 		undeclared = testSegmentDeclaring(t, ctx, dir, "seg_13.mkv", "testsrc2=size=64x64:rate=24:duration=0.5", "-pix_fmt", "yuv420p", "-c:v", "mpeg2video")
 	)
@@ -1167,6 +1173,27 @@ func TestProbePreSplitSegmentsColors(t *testing.T) {
 			t.Errorf("%v: %s", segments, err)
 		}
 	}
+	t.Run("AV1, reserved against not declared", func(t *testing.T) {
+		if encoders, err := ffmpeg.GetEncoders(ctx); err != nil || !encoders.Has("libsvtav1") {
+			t.Skipf("libsvtav1 not available (%v)", err)
+		}
+		reservedAV1 := testSegmentDeclaring(t, ctx, dir, "seg_14.mkv", "testsrc2=size=64x64:rate=24:duration=0.5", "-vf", "setparams=color_primaries=3:color_trc=3", "-pix_fmt", "yuv420p", "-c:v", "libsvtav1")
+		undeclaredAV1 := testSegmentDeclaring(t, ctx, dir, "seg_15.mkv", "testsrc2=size=64x64:rate=24:duration=0.5", "-pix_fmt", "yuv420p", "-c:v", "libsvtav1")
+		for path, want := range map[string]string{reservedAV1: "reserved", undeclaredAV1: ""} {
+			stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: path})
+			if err != nil {
+				t.Fatalf("failed to probe %s: %s", filepath.Base(path), err)
+			}
+			if video := stats.VideoTrack(); video == nil || video.ColorPrimaries != want || video.ColorTransfer != want {
+				t.Fatalf("%s was expected to declare %q primaries and the %q transfer, got %+v", filepath.Base(path), want, want, video)
+			}
+		}
+		for _, segments := range [][]string{{undeclaredAV1, reservedAV1}, {reservedAV1, undeclaredAV1}} {
+			if _, _, err := probePreSplitSegments(ctx, segments, false); err != nil {
+				t.Errorf("%v: %s", segments, err)
+			}
+		}
+	})
 	for _, tc := range []struct {
 		segments []string
 		refusal  string

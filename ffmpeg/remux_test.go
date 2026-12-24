@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -340,10 +341,64 @@ func TestRemuxVideoOffset(t *testing.T) {
 	}
 }
 
+// TestRemuxVideoDelayArgs holds the options delaying the video of a remux: none for no delay, and
+// otherwise the timestamps handed to setts in microseconds, the delay added there in microseconds,
+// either way, a missing timestamp kept missing.
+func TestRemuxVideoDelayArgs(t *testing.T) {
+	for _, tt := range []struct {
+		offset time.Duration
+		want   []string
+	}{
+		{0, nil},
+		{400 * time.Nanosecond, nil}, // under the microsecond VideoStartInFile reads
+		{12350 * time.Microsecond, []string{"-time_base:v", "1/1000000", "-bsf:v",
+			"setts=pts='if(eq(PTS,NOPTS),NOPTS,PTS+12350)':dts='if(eq(DTS,NOPTS),NOPTS,DTS+12350)'"}},
+		{-123 * time.Millisecond, []string{"-time_base:v", "1/1000000", "-bsf:v",
+			"setts=pts='if(eq(PTS,NOPTS),NOPTS,PTS-123000)':dts='if(eq(DTS,NOPTS),NOPTS,DTS-123000)'"}},
+	} {
+		if got := remuxVideoDelayArgs(tt.offset); !slices.Equal(got, tt.want) {
+			t.Errorf("remuxVideoDelayArgs(%s) = %q, want %q", tt.offset, got, tt.want)
+		}
+	}
+}
+
+// TestRemuxVideoDelayKeepsMissingTimestamps runs the options delaying the video of a remux, a
+// filter in front of them taking the presentation timestamp off every packet: the delay must leave
+// a missing timestamp missing, and the muxer refuse it, as it refuses a file whose packets have
+// none. Without the comparison with NOPTS, the delay added to it gives a number.
+func TestRemuxVideoDelayKeepsMissingTimestamps(t *testing.T) {
+	if _, err := exec.LookPath(FFMPEGBinary); err != nil {
+		t.Skipf("%s not found: %s", FFMPEGBinary, err)
+	}
+	ctx := context.Background()
+	newVideo := filepath.Join(t.TempDir(), "newvideo.mkv")
+	if output, err := exec.CommandContext(ctx, FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24000/1001", "-t", "1", "-c:v", "mpeg4", "-bf", "2", "-q:v", "5", newVideo).CombinedOutput(); err != nil {
+		t.Fatalf("new video: %s\n%s", err, output)
+	}
+	for _, missing := range []bool{false, true} {
+		delay := remuxVideoDelayArgs(12350 * time.Microsecond)
+		if missing {
+			delay[3] = "setts=pts=NOPTS," + delay[3]
+		}
+		args := append([]string{"-loglevel", "error", "-nostdin", "-y", "-i", newVideo, "-map", "0:v", "-c", "copy"}, delay...)
+		output, err := exec.CommandContext(ctx, FFMPEGBinary, append(args, filepath.Join(t.TempDir(), "output.mkv"))...).CombinedOutput()
+		switch {
+		case !missing && err != nil:
+			t.Fatalf("the delay failed: %s\n%s", err, output)
+		case missing && err == nil:
+			t.Errorf("packets without a presentation timestamp written")
+		case missing && !strings.Contains(string(output), "unknown timestamp"):
+			t.Errorf("packets without a presentation timestamp refused with: %s\n%s", err, output)
+		}
+	}
+}
+
 // TestRemuxSwapVideoOffset remuxes for real onto originals whose video and audio do not start
 // together: every stream of the output must have the timestamps it has in the original, once the
-// original is brought to 0 as ffmpeg brings any input file, the video included. It came out at 0
-// whatever the original before, 123 ms early against the audio in the first two cases.
+// original is brought to 0 as ffmpeg brings any input file, the video included, within half the
+// tick of the coarsest time base the stream went through. It came out at 0 whatever the original
+// before, 123 ms early against the audio in the first two cases.
 func TestRemuxSwapVideoOffset(t *testing.T) {
 	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
 		if _, err := exec.LookPath(bin); err != nil {
@@ -358,10 +413,24 @@ func TestRemuxSwapVideoOffset(t *testing.T) {
 			t.Fatalf("ffmpeg %v: %s\n%s", args, err, output)
 		}
 	}
-	// the timestamps of the packets of a stream, in Matroska's milliseconds, sorted
-	timestamps := func(path, stream string) (pts []int64) {
+	// The timestamps of the packets of a stream, in seconds, sorted, and the tick of the stream's
+	// time base. Read in seconds, not as the integers of the file: ffmpeg's Matroska muxer chose a
+	// time base of 1/1000 for every file of this test up to 9.0.2, and from its master build of
+	// 2026-12 (N-130592) 1/100000 for the files holding the AC-3 audio and 1/1000 still for the
+	// video alone, so the integers of two files no longer count the same unit.
+	timestamps := func(path, stream string) (pts []*big.Rat, tick *big.Rat) {
 		t.Helper()
 		output, err := exec.CommandContext(ctx, FFProbeBinary, "-v", "error", "-select_streams", stream,
+			"-show_entries", "stream=time_base", "-of", "csv=p=0", path).Output()
+		if err != nil {
+			t.Fatalf("ffprobe %s: %s", path, err)
+		}
+		timeBase := strings.TrimRight(strings.TrimSpace(string(output)), ",")
+		tick, ok := new(big.Rat).SetString(timeBase)
+		if !ok || tick.Sign() <= 0 || strings.Contains(timeBase, "\n") {
+			t.Fatalf("time base %q of %s in %s", timeBase, stream, path)
+		}
+		output, err = exec.CommandContext(ctx, FFProbeBinary, "-v", "error", "-select_streams", stream,
 			"-show_entries", "packet=pts", "-of", "csv=p=0", path).Output()
 		if err != nil {
 			t.Fatalf("ffprobe %s: %s", path, err)
@@ -371,17 +440,52 @@ func TestRemuxSwapVideoOffset(t *testing.T) {
 			if err != nil {
 				t.Fatalf("timestamp %q of %s: %s", line, path, err)
 			}
-			pts = append(pts, value)
+			pts = append(pts, new(big.Rat).Mul(big.NewRat(value, 1), tick))
 		}
-		slices.Sort(pts)
-		return
+		slices.SortFunc(pts, (*big.Rat).Cmp)
+		return pts, tick
 	}
-	moved := func(pts []int64, by int64) []int64 {
-		out := make([]int64, len(pts))
+	moved := func(pts []*big.Rat, by *big.Rat) []*big.Rat {
+		out := make([]*big.Rat, len(pts))
 		for i := range pts {
-			out[i] = pts[i] + by
+			out[i] = new(big.Rat).Add(pts[i], by)
 		}
 		return out
+	}
+	// Half the tick of the coarsest of the time bases a stream was read from or written through:
+	// the precision its timestamps can be compared at. Each of this test's time bases is 1/1000,
+	// 1/100000 or, for the audio of the original in MOV, 1/48000, and a timestamp is rounded to the
+	// coarsest once on its way, by half of its tick at most: a frame of the original at 0.5005 s,
+	// 50050 in 1/100000, is 501 ms in the new video taken from it in 1/1000, and the output, which
+	// carries the new video, holds it 0.5 ms late; the delay, added in microseconds, is rounded
+	// with it once by the muxer of the output. Where every time base is 1/1000 (ffmpeg 9.0.2),
+	// timestamps are whole milliseconds and half of one leaves equality alone.
+	precision := func(ticks ...*big.Rat) *big.Rat {
+		coarsest := ticks[0]
+		for _, tick := range ticks[1:] {
+			if tick.Cmp(coarsest) > 0 {
+				coarsest = tick
+			}
+		}
+		return new(big.Rat).Quo(coarsest, big.NewRat(2, 1))
+	}
+	// how many timestamps of got are further than tolerance from want's, and the largest distance
+	differing := func(got, want []*big.Rat, tolerance *big.Rat) (count int, largest *big.Rat) {
+		largest = new(big.Rat)
+		for i := range min(len(got), len(want)) {
+			distance := new(big.Rat).Sub(got[i], want[i])
+			distance.Abs(distance)
+			if distance.Cmp(tolerance) > 0 {
+				count++
+			}
+			if distance.Cmp(largest) > 0 {
+				largest = distance
+			}
+		}
+		return count, largest
+	}
+	milliseconds := func(seconds *big.Rat) string {
+		return new(big.Rat).Mul(seconds, big.NewRat(1000, 1)).FloatString(3)
 	}
 	// 60 frames at 23.976 fps with B-frames, and AC-3 audio
 	base := filepath.Join(dir, "base.mkv")
@@ -394,6 +498,13 @@ func TestRemuxSwapVideoOffset(t *testing.T) {
 	run("-itsoffset", "0.123", "-i", base, "-i", base, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", videoLate)
 	movedWhole := filepath.Join(dir, "movedwhole.mkv")
 	run("-itsoffset", "0.5", "-i", videoLate, "-map", "0", "-c", "copy", movedWhole)
+	// The video 12.35 ms after its audio, on a fraction of a millisecond: written in MOV with a
+	// video time base of 1/100000, -itsoffset being rounded to the time base of the input it is
+	// given (on base.mkv's 1/1000, 12.345 ms became 12 ms).
+	video100000 := filepath.Join(dir, "video100000.mov")
+	run("-i", base, "-map", "0:v:0", "-c", "copy", "-video_track_timescale", "100000", video100000)
+	videoLateFraction := filepath.Join(dir, "videolatefraction.mov")
+	run("-itsoffset", "0.012345", "-i", video100000, "-i", base, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", videoLateFraction)
 	audioLate := filepath.Join(dir, "audiolate.mkv")
 	run("-i", base, "-itsoffset", "0.123", "-i", base, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", audioLate)
 	// a master starts with its file, not at 0: it holds the gap rounded to a frame
@@ -412,14 +523,23 @@ func TestRemuxSwapVideoOffset(t *testing.T) {
 	for _, tc := range []struct {
 		name, original, newVideo string
 		videoStart, fileStart    string // of the original
-		fileStartMS              int64
+		// the files the video of the new video was copied through before it, whose time bases
+		// rounded its timestamps too
+		through []string
 	}{
-		{"video with its audio", base, newVideo, "0.000000", "0.000000", 0},
-		{"video after its audio", videoLate, newVideo, "0.123000", "0.000000", 0},
-		{"video after its audio, file moved whole", movedWhole, newVideo, "0.623000", "0.500000", 500},
-		{"audio after its video", audioLate, newVideo, "0.000000", "0.000000", 0},
-		{"video after its audio, the master as new video", videoLate, master, "0.123000", "0.000000", 0},
-		{"video after its audio, a previous output as new video", videoLate, previous, "0.123000", "0.000000", 0},
+		{"video with its audio", base, newVideo, "0.000000", "0.000000", nil},
+		{"video after its audio", videoLate, newVideo, "0.123000", "0.000000", nil},
+		{"video after its audio, file moved whole", movedWhole, newVideo, "0.623000", "0.500000", nil},
+		// The output's clock decides: delayed by 12 ms, the whole milliseconds of the new video's
+		// time base, the frames of the output came 0.81 ms from the original's at most, 19 of
+		// them beyond half a millisecond, with ffmpeg's master build of 2026-12 (N-130592),
+		// whose output holding audio is at 1/100000 and can hold 12.35 ms. Where the output is
+		// at 1/1000 (ffmpeg 9.0.2), its frames are whole milliseconds and within half of one of
+		// the original's either way, which this case can not tell apart.
+		{"video a fraction of a millisecond after its audio", videoLateFraction, newVideo, "0.012350", "0.000000", nil},
+		{"audio after its video", audioLate, newVideo, "0.000000", "0.000000", nil},
+		{"video after its audio, the master as new video", videoLate, master, "0.123000", "0.000000", nil},
+		{"video after its audio, a previous output as new video", videoLate, previous, "0.123000", "0.000000", []string{newVideo}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: tc.original})
@@ -429,31 +549,57 @@ func TestRemuxSwapVideoOffset(t *testing.T) {
 			if got := [2]string{stats.VideoTrack().StartTime, stats.Format.StartTime}; got != [2]string{tc.videoStart, tc.fileStart} {
 				t.Fatalf("the original was expected with its video at %s s and its file at %s s, got %v", tc.videoStart, tc.fileStart, got)
 			}
+			fileStart, ok := new(big.Rat).SetString(tc.fileStart)
+			if !ok {
+				t.Fatalf("file start %q", tc.fileStart)
+			}
+			back := new(big.Rat).Neg(fileStart)
+			newStats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: tc.newVideo})
+			if err != nil {
+				t.Fatalf("probe: %s", err)
+			}
+			delay := RemuxVideoOffset(stats, newStats)
 			output := filepath.Join(t.TempDir(), "output.mkv")
-			if err := RemuxSwapVideo(ctx, RemuxSwapVideoConfig{OriginalFile: tc.original, NewVideoFile: tc.newVideo, OutputFilePath: output}); err != nil {
+			var command string
+			if err := RemuxSwapVideo(ctx, RemuxSwapVideoConfig{OriginalFile: tc.original, NewVideoFile: tc.newVideo, OutputFilePath: output,
+				Debug: func(msg string) {
+					if strings.HasPrefix(msg, "Remux with: ") {
+						command = msg
+					}
+				}}); err != nil {
 				t.Fatalf("remux: %s", err)
 			}
-			wantAudio := moved(timestamps(tc.original, "a:0"), -tc.fileStartMS)
-			if got := timestamps(output, "a:0"); !slices.Equal(got, wantAudio) {
-				t.Errorf("audio: %d packets from %d ms, want %d from %d ms", len(got), got[0], len(wantAudio), wantAudio[0])
+			// the delay given to the video of the output alone, and nothing for none
+			if strings.Contains(command, "-itsoffset") || strings.Contains(command, "-bsf:v") != (delay != 0) {
+				t.Errorf("a delay of %s remuxed with: %s", delay, command)
 			}
-			wantVideo := moved(timestamps(tc.original, "v:0"), -tc.fileStartMS)
-			got := timestamps(output, "v:0")
+			originalAudio, originalAudioTick := timestamps(tc.original, "a:0")
+			wantAudio := moved(originalAudio, back)
+			gotAudio, outputAudioTick := timestamps(output, "a:0")
+			tolerance := precision(originalAudioTick, outputAudioTick)
+			if count, largest := differing(gotAudio, wantAudio, tolerance); len(gotAudio) != len(wantAudio) || count > 0 {
+				t.Errorf("audio: %d packets from %s ms, want %d from %s ms, %d timestamps further than %s ms from it, by %s ms at most",
+					len(gotAudio), milliseconds(gotAudio[0]), len(wantAudio), milliseconds(wantAudio[0]), count, milliseconds(tolerance), milliseconds(largest))
+			}
+			originalVideo, originalVideoTick := timestamps(tc.original, "v:0")
+			wantVideo := moved(originalVideo, back)
+			_, newVideoTick := timestamps(tc.newVideo, "v:0")
+			got, outputVideoTick := timestamps(output, "v:0")
+			ticks := []*big.Rat{originalVideoTick, newVideoTick, outputVideoTick}
+			for _, path := range tc.through {
+				_, tick := timestamps(path, "v:0")
+				ticks = append(ticks, tick)
+			}
+			tolerance = precision(ticks...)
 			if tc.newVideo == master {
 				// the frames of the master are numbered from its own start: 1 ms after the original's
 				// on some of them (see RemuxVideoOffset), each lasting what it does in the master
-				masterPTS := timestamps(master, "v:0")
-				wantVideo = moved(masterPTS, wantVideo[0]-masterPTS[0])
+				masterPTS, _ := timestamps(master, "v:0")
+				wantVideo = moved(masterPTS, new(big.Rat).Sub(wantVideo[0], masterPTS[0]))
 			}
-			if !slices.Equal(got, wantVideo) {
-				differing := 0
-				for i := range min(len(got), len(wantVideo)) {
-					if got[i] != wantVideo[i] {
-						differing++
-					}
-				}
-				t.Errorf("video: %d packets from %d ms, want %d from %d ms, %d timestamps differ",
-					len(got), got[0], len(wantVideo), wantVideo[0], differing)
+			if count, largest := differing(got, wantVideo, tolerance); len(got) != len(wantVideo) || count > 0 {
+				t.Errorf("video: %d packets from %s ms, want %d from %s ms, %d timestamps further than %s ms from it, by %s ms at most",
+					len(got), milliseconds(got[0]), len(wantVideo), milliseconds(wantVideo[0]), count, milliseconds(tolerance), milliseconds(largest))
 			}
 		})
 	}

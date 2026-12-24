@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -122,42 +123,164 @@ func TestFrameGridSnap_InvalidFrameRate(t *testing.T) {
 	}
 }
 
+// TestConcatArgs holds where the snap computes: on the millisecond of the output (-time_base:v
+// before the filter) for the video alone written to Matroska, in the time base of the files
+// otherwise, and nothing of it without a frame rate.
+func TestConcatArgs(t *testing.T) {
+	snap, err := frameGridSnap("24000/1001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		videoOnly  bool
+		outputPath string
+		frameRate  string
+		want       []string // the arguments after "-c copy"
+	}{
+		{"video alone, Matroska", true, "out.mkv", "24000/1001", []string{"-time_base:v", "1/1000", "-bsf:v", snap, "out.mkv"}},
+		{"every stream, Matroska", false, "out.mkv", "24000/1001", []string{"-bsf:v", snap, "out.mkv"}},
+		{"video alone, MP4", true, "out.mp4", "24000/1001", []string{"-bsf:v", snap, "out.mp4"}},
+		{"video alone, Matroska, no frame rate", true, "out.mkv", "", []string{"out.mkv"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args, err := concatArgs(ConcatConfig{ConcatListPath: "list.txt", OutputPath: tc.outputPath, VideoOnly: tc.videoOnly, FrameRate: tc.frameRate})
+			if err != nil {
+				t.Fatal(err)
+			}
+			copyAt := slices.Index(args, "copy")
+			if copyAt < 1 || args[copyAt-1] != "-c" {
+				t.Fatalf("no -c copy in %q", args)
+			}
+			if got := args[copyAt+1:]; !slices.Equal(got, tc.want) {
+				t.Errorf("arguments after -c copy: %q, want %q", got, tc.want)
+			}
+			if mapped := slices.Contains(args, "0:v:0"); mapped != tc.videoOnly {
+				t.Errorf("-map 0:v:0 in %q: %t, want %t", args, mapped, tc.videoOnly)
+			}
+		})
+	}
+}
+
+// TestConcatSnapKeepsMissingTimestamps runs the arguments Concat builds for the video alone in
+// Matroska, a filter in front of the snap taking the presentation timestamp off every packet: the
+// timestamps must reach the snap still missing, which it keeps, and the muxer refuse them, as it
+// refuses a file whose packets have none. Segments holding AAC audio, at 1/100000 with ffmpeg's
+// master build of 2026-12 (N-130592): rescaled to the millisecond by setts itself (its prescale
+// option), a missing timestamp came out as a number and the output was written, exit status 0.
+func TestConcatSnapKeepsMissingTimestamps(t *testing.T) {
+	if _, err := exec.LookPath(FFMPEGBinary); err != nil {
+		t.Skipf("%s not found: %s", FFMPEGBinary, err)
+	}
+	ctx := context.Background()
+	dir := t.TempDir()
+	var files []string
+	var durations []time.Duration
+	for i := range 2 {
+		path := filepath.Join(dir, fmt.Sprintf("seg_%d.mkv", i))
+		if output, err := exec.CommandContext(ctx, FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y",
+			"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24000/1001", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+			"-t", "1.08", "-c:v", "mpeg4", "-bf", "2", "-q:v", "5", "-c:a", "aac", path).CombinedOutput(); err != nil {
+			t.Fatalf("segment: %s\n%s", err, output)
+		}
+		files = append(files, path)
+		durations = append(durations, 1084083*time.Microsecond) // 26 frames
+	}
+	list, err := GenerateConcatList(dir, files, durations)
+	if err != nil {
+		t.Fatalf("list: %s", err)
+	}
+	for _, missing := range []bool{false, true} {
+		args, err := concatArgs(ConcatConfig{ConcatListPath: list, ConcatUnsafe: true, OutputPath: filepath.Join(dir, fmt.Sprintf("output_%t.mkv", missing)),
+			VideoOnly: true, FrameRate: "24000/1001"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if missing {
+			bsf := slices.Index(args, "-bsf:v") + 1
+			if bsf == 0 {
+				t.Fatalf("no -bsf:v in %q", args)
+			}
+			args[bsf] = "setts=pts=NOPTS," + args[bsf]
+		}
+		output, err := exec.CommandContext(ctx, FFMPEGBinary, args...).CombinedOutput()
+		switch {
+		case !missing && err != nil:
+			t.Fatalf("the merge failed: %s\n%s", err, output)
+		case missing && err == nil:
+			t.Errorf("packets without a presentation timestamp written")
+		case missing && !strings.Contains(string(output), "unknown timestamp"):
+			t.Errorf("packets without a presentation timestamp refused with: %s\n%s", err, output)
+		}
+	}
+}
+
 // TestFrameGridSnap_Exact replays the expression written by frameGridSnap (pinned by
 // TestFrameGridSnap) with the double precision operations of ffmpeg's evaluator, in the order
-// it parses them (* and / from left to right), in the Matroska time base. Every timestamp up
-// to 1.5 ms away from the exact time of its frame (two roundings move it by 1 ms at most) must
-// land on that time rounded once, halves away from zero: at the start of a file, negative
-// decode timestamps included, and after 1, 10, 24 and 100 hours. The frames are counted from
-// the first video timestamp, wherever it is: 0, as in the segments of sptenc, 21 and 22 ms
-// (half a frame at 23.976 fps, where a grid counted from 0 breaks), and further.
+// it parses them (* and / from left to right), in the two time bases ffmpeg's Matroska muxer
+// writes: 1/1000, and 1/100000, which its master build of 2026-12 (N-130592) chooses for a file
+// holding audio. Every timestamp up to 1.5 ms away from the exact time of its frame (two
+// roundings move it by 1 ms at most) must land on that time rounded once, halves away from zero:
+// at the start of a file, negative decode timestamps included, and after 1, 10, 24 and 100 hours.
+// The frames are counted from the first video timestamp, wherever it is: 0, as in the segments
+// of sptenc, 21 and 22 ms (half a frame at 23.976 fps, where a grid counted from 0 breaks), and
+// further.
+//
+// At 1/1000 the halves come out away from zero. At 1/100000 the expression divides by TB, which
+// is not exact in double precision, and a time falling exactly half a tick between two ticks can
+// come out on the tick toward zero: 37537.5 ticks, frame 9 at 23.976 fps, gives 37537. That is the
+// one difference allowed there, a tick of 10 µs, and only on such a half. Concat has the filter
+// compute at 1/100000 only for an output keeping the other streams of files at that clock: the
+// video alone written to Matroska is handed to it at 1/1000 (see concatArgs), its start rounded to
+// the millisecond (21 ms for AAC's 21.33), its frames less than a millisecond from their exact
+// time from there, inside the 1.5 ms replayed.
 func TestFrameGridSnap_Exact(t *testing.T) {
-	const tb = 1.0 / 1000 // TB, av_q2d(1/1000)
-	for _, rate := range []struct{ num, den int64 }{
-		{24000, 1001}, {30000, 1001}, {60000, 1001}, {120000, 1001},
-		{19001, 317}, // 59.94 fps as read from Matroska
-		{24, 1}, {25, 1}, {30, 1}, {50, 1}, {60, 1}, {120, 1},
-	} {
-		num, den := float64(rate.num), float64(rate.den)
-		for _, start := range []int64{0, 21, 22, 125, 500, 3600000} { // STARTPTS
-			for _, hours := range []int64{0, 1, 10, 24, 100} {
-				first := hours*3600*rate.num/rate.den - 3
-				for frame := first; frame < first+3000; frame++ {
-					// the exact time of the frame, from the first one, is exact/rate.num ms
-					exact := frame * rate.den * 1000
-					expected := start + divRoundHalfAway(exact, rate.num)
-					for timestamp := expected - 2; timestamp <= expected+2; timestamp++ {
-						if 2*abs64((timestamp-start)*rate.num-exact) > 3*rate.num {
-							continue // more than 1.5 ms away
+	for _, units := range []int64{1000, 100000} { // ticks per second
+		tb := 1 / float64(units) // TB, av_q2d(1/units)
+		halves := 0              // halves come out toward zero
+		for _, rate := range []struct{ num, den int64 }{
+			{24000, 1001}, {30000, 1001}, {60000, 1001}, {120000, 1001},
+			{19001, 317}, // 59.94 fps as read from Matroska
+			{24, 1}, {25, 1}, {30, 1}, {50, 1}, {60, 1}, {120, 1},
+		} {
+			num, den := float64(rate.num), float64(rate.den)
+			for _, startMS := range []int64{0, 21, 22, 125, 500, 3600000} { // STARTPTS, in ms
+				start := startMS * units / 1000
+				for _, hours := range []int64{0, 1, 10, 24, 100} {
+					first := hours*3600*rate.num/rate.den - 3
+					for frame := first; frame < first+3000; frame++ {
+						// the exact time of the frame, from the first one, is exact/rate.num ticks
+						exact := frame * rate.den * units
+						expected := start + divRoundHalfAway(exact, rate.num)
+						half := (2*exact)%(2*rate.num) == rate.num || (2*exact)%(2*rate.num) == -rate.num
+						towardZero := expected - 1
+						if exact < 0 {
+							towardZero = expected + 1
 						}
-						index := math.Round((float64(timestamp) - float64(start)) * tb * num / den)
-						if got := int64(float64(start) + math.Round(index*den/tb/num)); got != expected {
-							t.Fatalf("%d/%d fps from %d ms, frame %d: %d ms snapped to %d ms, expected %d ms",
-								rate.num, rate.den, start, frame, timestamp, got, expected)
+						// the ticks around the exact time, and those 1.5 ms away
+						edge := 3 * units / 2000
+						for _, away := range []int64{-edge, -edge + 1, -2, -1, 0, 1, 2, edge - 1, edge} {
+							timestamp := expected + away
+							if 2*abs64((timestamp-start)*rate.num-exact)*1000 > 3*rate.num*units {
+								continue // more than 1.5 ms away
+							}
+							index := math.Round((float64(timestamp) - float64(start)) * tb * num / den)
+							got := int64(float64(start) + math.Round(index*den/tb/num))
+							if got == expected {
+								continue
+							}
+							if units != 1000 && half && got == towardZero {
+								halves++
+								continue
+							}
+							t.Fatalf("1/%d, %d/%d fps from %d ms, frame %d: tick %d snapped to %d, expected %d",
+								units, rate.num, rate.den, startMS, frame, timestamp, got, expected)
 						}
 					}
 				}
 			}
 		}
+		t.Logf("1/%d: %d timestamps snapped to the tick toward zero of a half", units, halves)
 	}
 }
 
@@ -198,11 +321,24 @@ func TestConcatSnap(t *testing.T) {
 			t.Fatalf("ffmpeg %v: %s\n%s", args, err, output)
 		}
 	}
-	// the pts and dts of the packets of a stream, in file order, in seconds
-	packets := func(path, stream string) (pts, dts []float64) {
+	// The pts and dts of the packets of a stream, in file order, in seconds, and the tick of the
+	// stream's time base. Read as rationals from the integers of the file: the master build of
+	// ffmpeg of 2026-12 (N-130592) writes a Matroska file holding audio at 1/100000, where 9.0.2
+	// and that build write 1/1000 for the video alone, and a float read of 0.5005 s gives 500 ms.
+	packets := func(path, stream string) (pts, dts []*big.Rat, tick *big.Rat) {
 		t.Helper()
 		output, err := exec.CommandContext(ctx, FFProbeBinary, "-v", "error", "-select_streams", stream,
-			"-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0", path).Output()
+			"-show_entries", "stream=time_base", "-of", "csv=p=0", path).Output()
+		if err != nil {
+			t.Fatalf("ffprobe %s: %s", path, err)
+		}
+		timeBase := strings.TrimRight(strings.TrimSpace(string(output)), ",")
+		tick, ok := new(big.Rat).SetString(timeBase)
+		if !ok || tick.Sign() <= 0 || strings.Contains(timeBase, "\n") {
+			t.Fatalf("time base %q of %s in %s", timeBase, stream, path)
+		}
+		output, err = exec.CommandContext(ctx, FFProbeBinary, "-v", "error", "-select_streams", stream,
+			"-show_entries", "packet=pts,dts", "-of", "csv=p=0", path).Output()
 		if err != nil {
 			t.Fatalf("ffprobe %s: %s", path, err)
 		}
@@ -211,23 +347,55 @@ func TestConcatSnap(t *testing.T) {
 			if len(fields) < 2 {
 				t.Fatalf("packet %q of %s: no pts and dts", line, path)
 			}
-			values := make([]float64, 2)
+			values := make([]*big.Rat, 2)
 			for i := range values {
-				if values[i], err = strconv.ParseFloat(fields[i], 64); err != nil {
+				value, err := strconv.ParseInt(fields[i], 10, 64)
+				if err != nil {
 					t.Fatalf("packet %q of %s: %s", line, path, err)
 				}
+				values[i] = new(big.Rat).Mul(big.NewRat(value, 1), tick)
 			}
 			pts, dts = append(pts, values[0]), append(dts, values[1])
 		}
-		return
+		return pts, dts, tick
 	}
-	milliseconds := func(seconds float64) int64 { return int64(math.Round(seconds * 1000)) }
+	// a time in seconds rounded to the given tick, halves away from zero, as ffmpeg's rescaling
+	// rounds; with towardZero, a time exactly half a tick between two ticks goes to the one toward
+	// zero instead
+	roundTo := func(seconds, tick *big.Rat, towardZero bool) *big.Rat {
+		ticks := new(big.Rat).Quo(seconds, tick)
+		twice := new(big.Int).Mul(ticks.Num(), big.NewInt(2))
+		twiceDen := new(big.Int).Mul(ticks.Denom(), big.NewInt(2))
+		isHalf := new(big.Int).Mod(twice, twiceDen).Cmp(ticks.Denom()) == 0
+		rounded := new(big.Int)
+		if ticks.Sign() >= 0 {
+			// floor((2n + d) / 2d)
+			rounded.Div(new(big.Int).Add(twice, ticks.Denom()), twiceDen)
+			if isHalf && towardZero {
+				rounded.Sub(rounded, big.NewInt(1))
+			}
+		} else {
+			// -floor((-2n + d) / 2d)
+			rounded.Div(new(big.Int).Add(new(big.Int).Neg(twice), ticks.Denom()), twiceDen)
+			rounded.Neg(rounded)
+			if isHalf && towardZero {
+				rounded.Add(rounded, big.NewInt(1))
+			}
+		}
+		return new(big.Rat).Mul(new(big.Rat).SetInt(rounded), tick)
+	}
+	milliseconds := func(seconds *big.Rat) int64 {
+		return new(big.Rat).Mul(roundTo(seconds, big.NewRat(1, 1000), false), big.NewRat(1000, 1)).Num().Int64()
+	}
+	asMilliseconds := func(seconds *big.Rat) string {
+		return new(big.Rat).Mul(seconds, big.NewRat(1000, 1)).FloatString(3)
+	}
 	// how long after the first audio packet the first video frame comes, in seconds
-	videoAfterAudio := func(path string) float64 {
+	videoAfterAudio := func(path string) *big.Rat {
 		t.Helper()
-		videoPTS, _ := packets(path, "v:0")
-		audioPTS, _ := packets(path, "a:0")
-		return slices.Min(videoPTS) - slices.Min(audioPTS)
+		videoPTS, _, _ := packets(path, "v:0")
+		audioPTS, _, _ := packets(path, "a:0")
+		return new(big.Rat).Sub(slices.MinFunc(videoPTS, (*big.Rat).Cmp), slices.MinFunc(audioPTS, (*big.Rat).Cmp))
 	}
 	segmentsFrames := []int{26, 51, 30}
 	segmentsLengths := []string{"1.08", "2.12", "1.25"} // what -t cuts those frames with
@@ -311,30 +479,65 @@ func TestConcatSnap(t *testing.T) {
 			if tc.videoOnly && (len(stats.Streams) != 1 || stats.VideoTrack() == nil) {
 				t.Errorf("%d streams in the output, want its video alone", len(stats.Streams))
 			}
-			pts, dts := packets(output, "v:0")
+			pts, dts, outputTick := packets(output, "v:0")
 			if len(pts) != totalFrames {
 				t.Fatalf("%d video packets, want %d", len(pts), totalFrames)
 			}
 			for i := 1; i < len(dts); i++ {
-				if dts[i] <= dts[i-1] {
-					t.Errorf("decode timestamp of packet %d (%f s) not after the previous one (%f s)", i, dts[i], dts[i-1])
+				if dts[i].Cmp(dts[i-1]) <= 0 {
+					t.Errorf("decode timestamp of packet %d (%s ms) not after the previous one (%s ms)", i, asMilliseconds(dts[i]), asMilliseconds(dts[i-1]))
 					break
 				}
 			}
-			slices.Sort(pts)
+			slices.SortFunc(pts, (*big.Rat).Cmp)
 			if got := milliseconds(pts[0]); got != tc.firstPTS {
 				t.Errorf("first frame at %d ms, want %d ms", got, tc.firstPTS)
 			}
 			for i := 1; i < len(pts); i++ {
-				if frame := milliseconds(pts[i]) - milliseconds(pts[i-1]); frame < 41 || frame > 42 {
-					t.Errorf("frame %d lasts %d ms (from %d ms), want 41 or 42 ms", i-1, frame, milliseconds(pts[i-1]))
+				frame := new(big.Rat).Sub(pts[i], pts[i-1])
+				if frame.Cmp(big.NewRat(41, 1000)) < 0 || frame.Cmp(big.NewRat(42, 1000)) > 0 {
+					t.Errorf("frame %d lasts %s ms (from %s ms), want 41 to 42 ms", i-1, asMilliseconds(frame), asMilliseconds(pts[i-1]))
 					break
 				}
 			}
-			if tc.wholeGrid {
+			if tc.wholeGrid && tc.videoOnly {
+				// The video alone in Matroska: the snap computes on the output's millisecond, from
+				// the first frame of the output, so each frame is that first frame plus its own time
+				// from there rounded once, halves away from zero, wherever the demuxer put the first
+				// video timestamp (21.33 ms in 1/100000, the first audio packet of segments muxed with
+				// AAC by ffmpeg's master build of 2026-12, N-130592, 21 ms in 1/1000 with 9.0.2).
 				for i := range pts {
-					if want := milliseconds(pts[0]) + divRoundHalfAway(int64(i)*1001*1000, 24000); milliseconds(pts[i]) != want {
-						t.Errorf("frame %d at %d ms, want %d ms", i, milliseconds(pts[i]), want)
+					want := new(big.Rat).Add(pts[0], roundTo(big.NewRat(int64(i)*1001, 24000), outputTick, false))
+					if pts[i].Cmp(want) != 0 {
+						t.Errorf("frame %d at %s ms, want %s ms", i, asMilliseconds(pts[i]), asMilliseconds(want))
+						break
+					}
+				}
+			} else if tc.wholeGrid {
+				// The grid starts where the demuxer puts the first video timestamp: the gap between
+				// the first file's video and its start, exact in that file's time base. The snap
+				// computes in that time base, and the muxer rounds its result to the output's: each
+				// frame is the exact time of its frame rounded to the first, then to the second,
+				// halves away from zero. Halves as frameGridSnap computes them: away from zero at
+				// 1/1000, either way at any other time base (see TestFrameGridSnap_Exact).
+				firstVideo, _, inputTick := packets(tc.files[0], "v:0")
+				fileStart := slices.MinFunc(firstVideo, (*big.Rat).Cmp)
+				firstStats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: tc.files[0]})
+				if err != nil {
+					t.Fatalf("probe %s: %s", tc.files[0], err)
+				}
+				if firstStats.AudioTrack() != nil {
+					audio, _, _ := packets(tc.files[0], "a:0")
+					fileStart = slices.MinFunc(append([]*big.Rat{fileStart}, audio...), (*big.Rat).Cmp)
+				}
+				origin := new(big.Rat).Sub(slices.MinFunc(firstVideo, (*big.Rat).Cmp), fileStart)
+				halvesEitherWay := inputTick.Cmp(big.NewRat(1, 1000)) != 0
+				for i := range pts {
+					exact := new(big.Rat).Add(origin, big.NewRat(int64(i)*1001, 24000))
+					want := roundTo(roundTo(exact, inputTick, false), outputTick, false)
+					other := roundTo(roundTo(exact, inputTick, halvesEitherWay), outputTick, false)
+					if pts[i].Cmp(want) != 0 && pts[i].Cmp(other) != 0 {
+						t.Errorf("frame %d at %s ms, want %s ms", i, asMilliseconds(pts[i]), asMilliseconds(want))
 						break
 					}
 				}
@@ -343,8 +546,9 @@ func TestConcatSnap(t *testing.T) {
 				return
 			}
 			// within Matroska's millisecond of the segments' own
-			if got, want := videoAfterAudio(output), videoAfterAudio(tc.files[0]); math.Abs(got-want) >= 0.001 {
-				t.Errorf("the video comes %.3f s after the audio, %.3f s in the segments", got, want)
+			got, want := videoAfterAudio(output), videoAfterAudio(tc.files[0])
+			if difference := new(big.Rat).Sub(got, want); new(big.Rat).Abs(difference).Cmp(big.NewRat(1, 1000)) >= 0 {
+				t.Errorf("the video comes %s ms after the audio, %s ms in the segments", asMilliseconds(got), asMilliseconds(want))
 			}
 		})
 	}
