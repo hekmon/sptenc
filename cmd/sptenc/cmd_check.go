@@ -45,13 +45,13 @@ var checkCommand = &cli.Command{
 		if ffprobeErr == nil {
 			ffprobeOK = true
 		}
-		ffprobeRows := buildTableRows(ffprobeVersion.Version, ffprobeErr, nil)
+		ffprobeRows := buildTableRows(ffprobeVersion.Version, withCurrentDirectoryHint(ffprobeErr, "ffprobe", ffprobePathFlagName), nil)
 		// Check mkvpropedit
 		mkvpropeditVersion, mkvpropeditErr := mkvtoolnix.GetMKVPropEditVersion(ctx)
 		if mkvpropeditErr == nil {
 			mkvpropeditOK = true
 		}
-		mkvpropeditRows := buildTableRows(mkvpropeditVersion, mkvpropeditErr, nil)
+		mkvpropeditRows := buildTableRows(mkvpropeditVersion, withCurrentDirectoryHint(mkvpropeditErr, "mkvpropedit", mkvpropeditPathFlagName), nil)
 		// Check ffmpeg
 		ffmpegVersion, ffmpegErr := ffmpeg.GetFFMPEGVersion(ctx)
 		var ffmpegDetails [][2]string
@@ -112,7 +112,7 @@ var checkCommand = &cli.Command{
 		if ffmpegErr == nil {
 			ffmpegOK = true
 		}
-		ffmpegRows := buildTableRows(ffmpegVersion.Version, ffmpegErr, ffmpegDetails)
+		ffmpegRows := buildTableRows(ffmpegVersion.Version, withCurrentDirectoryHint(ffmpegErr, "ffmpeg", ffmpegPathFlagName), ffmpegDetails)
 		// Compute common label width across all tables
 		maxLabelWidth := maxLabelLen(ffprobeRows, mkvpropeditRows, ffmpegRows)
 		renderCheckTable("🔍  ffprobe", ffprobeRows, maxLabelWidth)

@@ -52,7 +52,7 @@ func pathWithFFmpegOnly(t *testing.T) string {
 		if err != nil {
 			t.Skipf("%s not found: %s", tool, err)
 		}
-		if err = os.Symlink(path, filepath.Join(dir, filepath.Base(tool))); err != nil {
+		if err = os.Symlink(path, filepath.Join(dir, filepath.Base(path))); err != nil {
 			t.Skipf("can not link %s: %s", tool, err)
 		}
 	}
@@ -68,9 +68,6 @@ func pathWithFFmpegOnly(t *testing.T) string {
 // scenes, run for real in a process of its own (sptencBeforeEnv), mkvpropedit added to the PATH as
 // it needs it.
 func TestDetectionNeedsNoExecutable(t *testing.T) {
-	if ffmpeg.FFMPEGBinary != "ffmpeg" || ffmpeg.FFProbeBinary != "ffprobe" || mkvtoolnix.MKVPropEdit != "mkvpropedit" {
-		t.Skip("ffmpeg, ffprobe and mkvpropedit are not looked up in the PATH on this platform")
-	}
 	clip := filepath.Join(t.TempDir(), "clip.mkv")
 	if output, err := exec.CommandContext(t.Context(), ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y",
 		"-f", "lavfi", "-i", "testsrc=size=96x54:rate=24:duration=2", "-pix_fmt", "yuv420p", "-c:v", "ffv1", clip).CombinedOutput(); err != nil {
@@ -186,9 +183,6 @@ func TestCheckListsNoDetector(t *testing.T) {
 // the line counting the scenes detected and writes its output. The command can not stop after its
 // detection: the whole encode is what runs. Skipped without mkvpropedit, libx265 or libvmaf.
 func TestEncodeNeedsNoOtherExecutable(t *testing.T) {
-	if ffmpeg.FFMPEGBinary != "ffmpeg" || ffmpeg.FFProbeBinary != "ffprobe" || mkvtoolnix.MKVPropEdit != "mkvpropedit" {
-		t.Skip("ffmpeg, ffprobe and mkvpropedit are not looked up in the PATH on this platform")
-	}
 	clip := cutsClip(t, 48, map[int]byte{20: 255})
 	encodeTools(t) // while the PATH is whole
 	mkvpropedit, err := exec.LookPath(mkvtoolnix.MKVPropEdit)

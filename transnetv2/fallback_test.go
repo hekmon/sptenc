@@ -58,16 +58,13 @@ func pipelinePrerequisites(goos string) map[string][]string {
 	}
 }
 
-// ffmpegMissing tells whether the tests of the pipeline, run on the platform goos in dir, the
-// directory of their package (go test runs a package's tests there), find no ffmpeg. On windows
-// they run .\ffmpeg.exe (ffmpeg.FFMPEGBinary, ffmpeg/platform_win.go), a file of dir whatever the
-// PATH holds, which exec.LookPath takes only as a file and not a directory; elsewhere ffmpeg,
-// looked up in the PATH.
-func ffmpegMissing(goos, dir string) bool {
-	if goos == "windows" {
-		info, err := os.Stat(filepath.Join(dir, "ffmpeg.exe"))
-		return err != nil || info.IsDir()
-	}
+// ffmpegMissing tells whether the tests of the pipeline find no ffmpeg: they look it up in the
+// PATH (ffmpeg.FFMPEGBinary, a bare name on every platform), as this does. On Windows os/exec also
+// looks in the current directory first, the pipeline's for those tests and this package's here, and
+// refuses an ffmpeg.exe it finds there that is not the PATH's (exec.ErrDot): one in the pipeline's
+// directory alone makes those tests skip where this says ffmpeg is there, and TestFallback then
+// fails on the skip rather than accept it.
+func ffmpegMissing() bool {
 	_, err := exec.LookPath("ffmpeg")
 	return err != nil
 }
@@ -116,7 +113,7 @@ func TestFallback(t *testing.T) {
 	_, pgrepErr := exec.LookPath("pgrep")
 	_, psErr := exec.LookPath("ps")
 	missing := map[string]bool{
-		"pgrep": pgrepErr != nil, "ps": psErr != nil, "ffmpeg": ffmpegMissing(runtime.GOOS, pipelinePackage),
+		"pgrep": pgrepErr != nil, "ps": psErr != nil, "ffmpeg": ffmpegMissing(),
 	}
 	var names, packages []string
 	for pkg, tests := range fallbackTests {
@@ -189,43 +186,32 @@ func TestFallbackAcceptsSkips(t *testing.T) {
 	}
 }
 
-// TestFallbackFFmpegLookup: on windows, ffmpeg is missing for the tests of the pipeline when the
-// directory given holds no file named ffmpeg.exe (a directory of that name being none), whatever
-// the PATH holds; on another platform, when the PATH holds no ffmpeg, whatever that directory
-// holds. Runs on any platform: the platform is a literal, the PATH this test's.
+// TestFallbackFFmpegLookup: ffmpeg is missing for the tests of the pipeline when the PATH holds
+// none, on every platform, an ffmpeg in the current directory alone included (on Windows os/exec
+// refuses it, exec.ErrDot; elsewhere it does not look there).
 func TestFallbackFFmpegLookup(t *testing.T) {
-	executable := func(dir, name string) {
-		t.Helper()
+	name := "ffmpeg"
+	if runtime.GOOS == "windows" {
+		name = "ffmpeg.exe"
+	}
+	withFFmpeg, empty, current := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, dir := range []string{withFFmpeg, current} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// ffmpeg for a PATH lookup on unix, ffmpeg.exe for one on windows, where this test may run too
-	withFFmpegOnPath, emptyPath := t.TempDir(), t.TempDir()
-	executable(withFFmpegOnPath, "ffmpeg")
-	executable(withFFmpegOnPath, "ffmpeg.exe")
-	withFFmpeg, without, withDirectory := t.TempDir(), t.TempDir(), t.TempDir()
-	executable(withFFmpeg, "ffmpeg.exe")
-	if err := os.Mkdir(filepath.Join(withDirectory, "ffmpeg.exe"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	for _, c := range []struct {
-		goos, dir, path string
-		want            bool
+		dir, path string
+		want      bool
 	}{
-		{"windows", withFFmpeg, emptyPath, false},
-		{"windows", withFFmpeg, withFFmpegOnPath, false},
-		{"windows", without, withFFmpegOnPath, true},
-		{"windows", without, emptyPath, true},
-		{"windows", withDirectory, withFFmpegOnPath, true},
-		{"linux", without, withFFmpegOnPath, false},
-		{"linux", withFFmpeg, emptyPath, true},
-		{"darwin", without, withFFmpegOnPath, false},
-		{"darwin", withFFmpeg, emptyPath, true},
+		{empty, withFFmpeg, false},
+		{empty, empty, true},
+		{current, empty, true},
 	} {
+		chdir(t, c.dir)
 		t.Setenv("PATH", c.path)
-		if got := ffmpegMissing(c.goos, c.dir); got != c.want {
-			t.Errorf("ffmpegMissing(%q, %q) with the PATH %q = %v, want %v", c.goos, c.dir, c.path, got, c.want)
+		if got := ffmpegMissing(); got != c.want {
+			t.Errorf("ffmpegMissing() in %q with the PATH %q = %v, want %v", c.dir, c.path, got, c.want)
 		}
 	}
 }
@@ -332,4 +318,24 @@ func TestStandardLibraryOnly(t *testing.T) {
 			}
 		}
 	}
+}
+
+// chdir makes dir the working directory of the test, and the one it was again by its path at the
+// end. t.Chdir goes back through a handle on the directory, which on Windows failed for a test
+// binary started in a \\wsl.localhost share (chdir .: the path is not found), panicking and
+// leaving the process in a temporary directory the test could then not remove.
+func chdir(t *testing.T, dir string) {
+	t.Helper()
+	previous, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(previous); err != nil {
+			panic("going back to " + previous + ": " + err.Error())
+		}
+	})
 }

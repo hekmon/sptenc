@@ -165,10 +165,11 @@ func rootCommand() *cli.Command {
 				OnlyOnce: true,
 			},
 			&cli.StringFlag{
-				Name:     mkvpropeditPathFlagName,
-				Usage:    "mkvpropedit binary path",
-				Value:    mkvtoolnix.MKVPropEdit,
-				OnlyOnce: true,
+				Name:        mkvpropeditPathFlagName,
+				Usage:       "mkvpropedit binary path",
+				Value:       mkvtoolnix.MKVPropEdit,
+				DefaultText: mkvpropeditDefaultText(),
+				OnlyOnce:    true,
 			},
 			&cli.BoolFlag{
 				Name:     licenseFlagName,
@@ -203,6 +204,8 @@ func rootCommand() *cli.Command {
 				if cmd.Bool(debugFlagName) {
 					fmt.Printf("DEBUG: using %s as custom mkvpropedit path\n", shellescape.Quote(mkvtoolnix.MKVPropEdit))
 				}
+			} else if mkvtoolnix.MKVPropEdit == mkvtoolnix.InstallerMKVPropEdit && cmd.Bool(debugFlagName) {
+				fmt.Printf("DEBUG: using %s, the PATH holding no mkvpropedit\n", shellescape.Quote(mkvtoolnix.MKVPropEdit))
 			}
 			return ctx, nil
 		},
@@ -229,6 +232,17 @@ func rootCommand() *cli.Command {
 			probabilitiesCommand,
 		},
 	}
+}
+
+// mkvpropeditDefaultText is the default --mkvpropedit-path shows in the help: on Windows the two
+// places looked at, the PATH then where the installer of MKVToolNix puts it, not the one found on
+// the machine the help is printed on; elsewhere nothing, the help showing the value, mkvpropedit,
+// looked up in the PATH as ffmpeg and ffprobe are.
+func mkvpropeditDefaultText() string {
+	if mkvtoolnix.InstallerMKVPropEdit == "" {
+		return ""
+	}
+	return "mkvpropedit in the PATH, else " + mkvtoolnix.InstallerMKVPropEdit
 }
 
 func linkedName() string {

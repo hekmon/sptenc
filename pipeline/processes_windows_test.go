@@ -271,10 +271,14 @@ func needsProcessTools(t *testing.T) {}
 
 // ffmpegReading returns the ffmpeg the test started: on windows, whose processes carry no command
 // line the standard library reads, the child of the test whose executable is named as
-// ffmpeg.FFMPEGBinary's, path aside. The tests calling it start one ffmpeg at a time, the ffmpeg making
-// their clip waited for before: more than one is an error, and so is none.
+// ffmpeg.FFMPEGBinary's, path aside, with the .exe a bare name runs (ffmpeg, looked up in the PATH, runs
+// ffmpeg.exe). The tests calling it start one ffmpeg at a time, the ffmpeg making their clip waited
+// for before: more than one is an error, and so is none.
 func ffmpegReading(path string) ([]testProcess, error) {
 	name := filepath.Base(ffmpeg.FFMPEGBinary)
+	if filepath.Ext(name) == "" {
+		name += ".exe"
+	}
 	found, err := processChildren(name)
 	switch {
 	case err != nil:
