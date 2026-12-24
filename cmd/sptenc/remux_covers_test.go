@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/hekmon/sptenc/ffmpeg"
 
+	"github.com/hekmon/liveterm/v2"
 	"github.com/urfave/cli/v3"
 )
 
@@ -453,6 +457,11 @@ func TestRemuxCoverNotExtracted(t *testing.T) {
 	keptDir(t, tmp, log, "attachments.json", "cover_4")
 }
 
+// shellQuote quotes s for a POSIX shell.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // TestRemuxCoverDeclaredOtherwise runs the remux command for real with a Matroska original holding a
 // PNG cover declared image/png and the same PNG declared image/jpeg, under a name and a description
 // holding spaces at their ends, its temporary directory given in a directory whose name holds
@@ -519,34 +528,59 @@ func TestRemuxTmpDirTakesAnyPath(t *testing.T) {
 	t.Fatalf("remux has no --%s", tmpDirFlagName)
 }
 
-// TestRemuxTmpDirMissing runs the remux command for real with a Matroska original holding covers
-// and a --tmp-dir that does not exist, then one that is a file: each run is refused before anything
-// is written, naming the flag and the path, no output written. The same --tmp-dir given with an
-// original holding no cover is not used, and the run completes. The directory was only found
-// missing once the output was written: the covers were left out with a warning, status 0.
+// TestRemuxTmpDirMissing runs the remux command for real with a Matroska original holding two
+// covers, then one holding one, and a --tmp-dir that does not exist, then one that is a file: each
+// run is refused before anything is written, naming the covers as the refusal of a missing
+// mkvpropedit does (one cover, or the number of them), the flag, the path once and the cause, no
+// output written. The same --tmp-dir given with an original holding no cover is not used, and the
+// run completes. The directory was only found missing once the output was written: the covers were
+// left out with a warning, status 0.
 func TestRemuxTmpDirMissing(t *testing.T) {
 	encodeTools(t)
 	ctx := t.Context()
-	files := makeCoverFiles(t, ctx, t.TempDir(), testsrcInput, mpeg4Codec)
+	dir := t.TempDir()
+	files := makeCoverFiles(t, ctx, dir, testsrcInput, mpeg4Codec)
+	oneCover := filepath.Join(dir, "onecover.mkv")
+	if output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y",
+		"-i", files.withoutCover, "-map", "0", "-c", "copy",
+		"-attach", files.png, "-metadata:s:t:1", "mimetype=image/png", "-metadata:s:t:1", "filename=front.png",
+		oneCover).CombinedOutput(); err != nil {
+		t.Fatalf("failed to make %s: %s\n%s", oneCover, err, output)
+	}
 	missing := filepath.Join(t.TempDir(), "does-not-exist")
 	file := filepath.Join(t.TempDir(), "a-file")
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, tmp := range []string{missing, file} {
-		output := filepath.Join(t.TempDir(), "output.mkv")
-		log, err := runSptenc(t, nil, "remux", "--"+tmpDirFlagName, tmp, files.withCovers, files.newVideo, output)
-		if err == nil {
-			t.Errorf("expected the run refused with --%s %s, it completed:\n%s", tmpDirFlagName, tmp, log)
-		}
-		if want := "temporary directory of --" + tmpDirFlagName + " before they are added to the output, and " + tmp + " can not be used"; !strings.Contains(log, want) {
-			t.Errorf("expected %q in:\n%s", want, log)
-		}
-		if strings.Contains(log, "Remuxing") {
-			t.Errorf("expected nothing started:\n%s", log)
-		}
-		if _, err := os.Stat(output); err == nil {
-			t.Errorf("expected no output with --%s %s", tmpDirFlagName, tmp)
+	for _, original := range []struct {
+		path, covers string
+	}{
+		{files.withCovers, "attached pictures (2 covers), which are copied into a temporary directory of --" + tmpDirFlagName + " before they are"},
+		{oneCover, "an attached picture (a cover), which is copied into a temporary directory of --" + tmpDirFlagName + " before it is"},
+	} {
+		for _, tmp := range []struct {
+			path, cause string
+		}{
+			{missing, "no such file or directory"},
+			{file, "not a directory"},
+		} {
+			output := filepath.Join(t.TempDir(), "output.mkv")
+			log, err := runSptenc(t, nil, "remux", "--"+tmpDirFlagName, tmp.path, original.path, files.newVideo, output)
+			if err == nil {
+				t.Errorf("expected the run refused with --%s %s, it completed:\n%s", tmpDirFlagName, tmp.path, log)
+			}
+			if want := "the original file holds " + original.covers + " added to the output, and " + tmp.path + " can not be used: " + tmp.cause + "\n"; !strings.Contains(log, want) {
+				t.Errorf("expected %q in:\n%s", want, log)
+			}
+			if n := strings.Count(log, tmp.path); n != 1 {
+				t.Errorf("expected %s said once, got %d times:\n%s", tmp.path, n, log)
+			}
+			if strings.Contains(log, "Remuxing") {
+				t.Errorf("expected nothing started:\n%s", log)
+			}
+			if _, err := os.Stat(output); err == nil {
+				t.Errorf("expected no output with --%s %s", tmpDirFlagName, tmp.path)
+			}
 		}
 	}
 	output := filepath.Join(t.TempDir(), "output.mkv")
@@ -555,15 +589,56 @@ func TestRemuxTmpDirMissing(t *testing.T) {
 	}
 }
 
+// TestRemuxOriginalCoversUnknownMIMEType calls remuxOriginalCovers on the probe of an original
+// holding one cover whose MIME type is declared nowhere, a codec FileCovers knows no type of, with a
+// --tmp-dir that does not exist, then one that does: the one line printed is the warning naming the
+// cover and its MIME type, nothing is made in the directory, and no error is returned. Such a cover
+// is attached to nothing, so the Before of remux checks --tmp-dir only for the others; a directory
+// made for it anyway turned the missing --tmp-dir into the warning, in place of the MIME type. The
+// probe is literal: ffmpeg gives a cover a MIME type from the tags or the codecs FileCovers reads
+// (see coverCodecs), and no file written for the tests holds such a cover; nothing of the original
+// or the output is read for it.
+func TestRemuxOriginalCoversUnknownMIMEType(t *testing.T) {
+	original := &ffmpeg.FFProbeStats{Streams: []*ffmpeg.FFProbeBinaryStream{
+		{Index: 0, CodecType: "video", CodecName: "hevc"},
+		{Index: 1, CodecType: "video", CodecName: "qoi", Disposition: ffmpeg.FFProbeBinaryStreamDisposition{AttachedPic: 1}},
+	}}
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	existing := t.TempDir()
+	for _, tmp := range []string{missing, existing} {
+		var out bytes.Buffer
+		previous := liveterm.Output
+		liveterm.Output = &out
+		err := remuxOriginalCovers(t.Context(), original, filepath.Join(missing, "original.mkv"),
+			filepath.Join(missing, "output.mkv"), tmp, false)
+		liveterm.Output = previous
+		if err != nil {
+			t.Errorf("--%s %s: %s", tmpDirFlagName, tmp, err)
+		}
+		if got, want := out.String(), "WARNING: the original file's cover cover (stream 1) was not added to the output: its MIME type is declared nowhere\n"; got != want {
+			t.Errorf("--%s %s: printed %q, want %q", tmpDirFlagName, tmp, got, want)
+		}
+	}
+	emptyDir(t, existing)
+	if _, err := os.Stat(missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("expected %s not made, got %v", missing, err)
+	}
+}
+
 // TestRemuxCoversCancelled runs the remux command for real with a Matroska original holding two
 // covers, and interrupts sptenc while the first cover is extracted, then, in a second run, while
-// they are attached: a stand-in for ffmpeg that waits when asked to extract that cover and runs the
-// real ffmpeg otherwise, or for mkvpropedit that answers its version and otherwise waits. Each run
-// ends with a status other than 0, says it was interrupted, and warns of no cover, a cover not
-// added because the run was interrupted being no warning; its temporary directory is removed and
-// nothing says it was left, the run having been stopped by a signal (it held the option file of
-// mkvpropedit and the covers extracted when interrupted during the attachment). The stand-ins are
-// shell scripts and the signal is SIGINT, so the test runs on Unix alone.
+// they are attached, and in a third while the remux writes the output: a stand-in for ffmpeg that,
+// asked to extract that cover, writes a byte where the cover goes and waits, and runs the real
+// ffmpeg otherwise, or for mkvpropedit that answers its version and otherwise waits, or for ffmpeg
+// that, asked to write the output, writes a byte there and waits, and runs the real ffmpeg
+// otherwise. Each run ends with a status other than 0, says it was interrupted, warns of no cover,
+// a cover not added because the run was interrupted being no warning, and leaves no output file:
+// the remux had written it, without the covers, or ffmpeg was killed while writing it. Its
+// temporary directory is removed and nothing says it was left, the run having been stopped by a
+// signal: it held the partial cover when interrupted during the extraction (a killed ffmpeg leaves
+// the file it opened), and the option file of mkvpropedit and the covers extracted when interrupted
+// during the attachment, so that the removal of an empty directory does not stand for the rule. The
+// stand-ins are shell scripts and the signal is SIGINT, so the test runs on Unix alone.
 func TestRemuxCoversCancelled(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the stand-ins are shell scripts, and the test sends SIGINT")
@@ -578,54 +653,155 @@ func TestRemuxCoversCancelled(t *testing.T) {
 	for _, tc := range []struct {
 		name, flag, script string
 	}{
-		{"extraction", ffmpegPathFlagName, "case \"$*\" in *'-map 0:3 -c copy -f image2pipe'*) : > STARTED; exec sleep 30;; esac\n" +
+		{"extraction", ffmpegPathFlagName, "case \"$*\" in *'-map 0:3 -c copy -f image2pipe'*)\n" +
+			"eval \"last=\\${$#}\"; printf x > \"$last\"; : > STARTED; exec sleep 30;; esac\n" +
 			"exec " + shellQuote(real) + " \"$@\"\n"},
 		{"attachment", mkvpropeditPathFlagName, "if [ \"$1\" = --version ]; then echo \"mkvpropedit v82.0 ('stand-in') 64-bit\"; exit 0; fi\n" +
 			": > STARTED\nexec sleep 30\n"},
+		{"remux", ffmpegPathFlagName, "case \"$*\" in *OUTPUT*) printf x > OUTPUT; : > STARTED; exec sleep 30;; esac\n" +
+			"exec " + shellQuote(real) + " \"$@\"\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			started := filepath.Join(t.TempDir(), "started")
+			output := filepath.Join(t.TempDir(), "output.mkv")
 			standIn := filepath.Join(t.TempDir(), "stand-in")
-			if err := os.WriteFile(standIn, []byte("#!/bin/sh\n"+strings.ReplaceAll(tc.script, "STARTED", shellQuote(started))), 0o755); err != nil {
+			script := strings.ReplaceAll(strings.ReplaceAll(tc.script, "STARTED", shellQuote(started)), "OUTPUT", shellQuote(output))
+			if err := os.WriteFile(standIn, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			output := filepath.Join(t.TempDir(), "output.mkv")
 			tmp := t.TempDir()
 			cmd := sptencCommand(ctx, nil, "--"+tc.flag, standIn,
 				"remux", "--"+tmpDirFlagName, tmp, files.withCovers, files.newVideo, output)
-			var log strings.Builder
-			cmd.Stdout = &log
-			cmd.Stderr = &log
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			deadline := time.Now().Add(30 * time.Second)
-			for {
-				if _, err := os.Stat(started); err == nil {
-					break
-				}
-				if time.Now().After(deadline) {
-					_ = cmd.Process.Kill()
-					_ = cmd.Wait()
-					t.Fatalf("the stand-in never started:\n%s", log.String())
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			if err := cmd.Process.Signal(os.Interrupt); err != nil {
-				t.Fatal(err)
-			}
-			if err := cmd.Wait(); err == nil {
-				t.Errorf("expected the interrupted run to fail:\n%s", log.String())
-			}
-			if want := "Interrupted: "; !strings.Contains(log.String(), want) {
-				t.Errorf("expected %q in:\n%s", want, log.String())
-			}
+			log := interruptOnceStarted(t, cmd, started, 30*time.Second)
 			for _, unwanted := range []string{"WARNING: the original file's cover", "Added the original file's"} {
-				if strings.Contains(log.String(), unwanted) {
-					t.Errorf("expected no %q in:\n%s", unwanted, log.String())
+				if strings.Contains(log, unwanted) {
+					t.Errorf("expected no %q in:\n%s", unwanted, log)
 				}
 			}
-			removedDir(t, tmp, log.String())
+			noOutput(t, output, log)
+			removedDir(t, tmp, log)
+		})
+	}
+}
+
+// interruptOnceStarted starts cmd, a run of sptenc, sends it SIGINT once the file started exists
+// (a stand-in made it), waits for it and returns what it printed. It fails the test unless the run
+// fails and says it was interrupted, and when started does not appear within wait.
+func interruptOnceStarted(t *testing.T, cmd *exec.Cmd, started string, wait time.Duration) string {
+	t.Helper()
+	var log strings.Builder
+	cmd.Stdout = &log
+	cmd.Stderr = &log
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatalf("the stand-in never started:\n%s", log.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err == nil {
+		t.Errorf("expected the interrupted run to fail:\n%s", log.String())
+	}
+	if want := "Interrupted: "; !strings.Contains(log.String(), want) {
+		t.Errorf("expected %q in:\n%s", want, log.String())
+	}
+	return log.String()
+}
+
+// noOutput fails the test unless output does not exist.
+func noOutput(t *testing.T, output, log string) {
+	t.Helper()
+	if _, err := os.Stat(output); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("expected no output left by the interrupted run, got %v:\n%s", err, log)
+	}
+}
+
+// TestEncodeInterruptedAfterTheRemux runs encode for real with libx265, the network replaced by
+// brightnessScorer, and interrupts sptenc once its remux has started writing the output: during the
+// remux, on a source without covers, an ffmpeg that writes a byte into the output and then waits
+// standing for the real one there (a killed ffmpeg leaves the file it opened), and, with an
+// mkvpropedit that answers its version and otherwise waits, once the remux has written the output:
+// while the covers of a source holding two are attached, then, on the same source without them,
+// while the statistics tags are written. Each run ends with a status other than 0, says it was
+// interrupted, and leaves no output file, cut short or lacking the covers or the statistics tags;
+// its temporary directory is removed and nothing says it was left. A fourth run, given an
+// mkvpropedit that answers its version and fails every other call, is not interrupted: it fails at
+// the statistics tags, with status 1, and keeps its output, the removal being for an interrupted run
+// alone. The stand-ins are shell scripts and the signal is SIGINT, so the test runs on Unix alone.
+func TestEncodeInterruptedAfterTheRemux(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-ins are shell scripts, and the test sends SIGINT")
+	}
+	encodeTools(t)
+	ctx := t.Context()
+	clip := cutsClip(t, 24, map[int]byte{12: 255})
+	files := makeCoverFiles(t, ctx, t.TempDir(), []string{"-i", clip}, []string{"-c:v", "copy"})
+	real, err := exec.LookPath(ffmpeg.FFMPEGBinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := "if [ \"$1\" = --version ]; then echo \"mkvpropedit v82.0 ('stand-in') 64-bit\"; exit 0; fi\n"
+	for _, tc := range []struct {
+		name, flag, source, script string
+		interrupted                bool
+	}{
+		{"remux", ffmpegPathFlagName, files.withoutCover, "case \"$*\" in *OUTPUT*) printf x > OUTPUT; : > STARTED; exec sleep 30;; esac\n" +
+			"exec " + shellQuote(real) + " \"$@\"\n", true},
+		{"covers", mkvpropeditPathFlagName, files.withCovers, version + ": > STARTED\nexec sleep 30\n", true},
+		{"statistics", mkvpropeditPathFlagName, files.withoutCover, version + ": > STARTED\nexec sleep 30\n", true},
+		{"failure", mkvpropeditPathFlagName, files.withoutCover, version + "echo 'Error: refused by the stand-in'\nexit 2\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started := filepath.Join(t.TempDir(), "started")
+			work := t.TempDir()
+			tmp := t.TempDir()
+			output := filepath.Join(work, "output.mkv")
+			standIn := filepath.Join(t.TempDir(), "stand-in")
+			script := strings.ReplaceAll(strings.ReplaceAll(tc.script, "STARTED", shellQuote(started)), "OUTPUT", shellQuote(output))
+			if err := os.WriteFile(standIn, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := sptencCommand(ctx, []string{sptencBrightnessScorerEnv + "=1"}, "--"+tc.flag, standIn,
+				"encode", "--"+encoderFlagName, string(ffmpeg.HEVCEncoderLibx265),
+				"--"+statsCacheDirFlagName, filepath.Join(work, "cache"), "--"+cacheProfileFlagName, "test",
+				"--"+tmpDirFlagName, tmp, tc.source, output)
+			if !tc.interrupted {
+				log, err := cmd.CombinedOutput()
+				if err == nil {
+					t.Fatalf("expected the run to fail at the statistics tags:\n%s", log)
+				}
+				for _, want := range []string{"FATAL ERROR: failed to regenerate MKV statistics tags", "Remuxed to final file"} {
+					if !strings.Contains(string(log), want) {
+						t.Errorf("expected %q in:\n%s", want, log)
+					}
+				}
+				if _, err := os.Stat(output); err != nil {
+					t.Errorf("expected the output of a run failing on its own kept: %s\n%s", err, log)
+				}
+				return
+			}
+			log := interruptOnceStarted(t, cmd, started, 5*time.Minute)
+			// the step interrupted: the remux comes before the covers, and the covers before the
+			// statistics tags
+			if remuxed := strings.Contains(log, "Remuxed to final file"); remuxed != (tc.name != "remux") {
+				t.Errorf("expected the run interrupted at its %s, got:\n%s", tc.name, log)
+			}
+			if statistics := strings.Contains(log, "Regenerating MKV statistics tags"); statistics != (tc.name == "statistics") {
+				t.Errorf("expected the run interrupted at its %s, got:\n%s", tc.name, log)
+			}
+			noOutput(t, output, log)
+			removedDir(t, tmp, log)
 		})
 	}
 }

@@ -683,8 +683,8 @@ var encodeCommand = &cli.Command{
 		if inputInfos.IsDir() {
 			newVideoName = "the encoded video"
 		}
-		// the output is removed when the run is interrupted from here on: its statistics tags or the
-		// checks of its frames and colors left undone (see removeInterruptedOutput)
+		// the output is removed when the run is interrupted from here on: its covers, its statistics
+		// tags or the checks of its frames and colors left undone (see removeInterruptedOutput)
 		defer func() { removeInterruptedOutput(ctx, err, outputPath) }()
 		if err = liveRemuxSwapVideo(ctx, originalFile, encodedSegmentsMerged, outputPath, encodeToFlac, tags,
 			totalDuration, newVideoName, cmd.Bool(debugFlagName)); err != nil {

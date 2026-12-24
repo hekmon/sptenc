@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -37,11 +38,11 @@ var remuxCommand = &cli.Command{
 		"cover.png or cover.bmp after its format). Those of the new video file are not copied.\n" +
 		"The covers are copied into a directory of --tmp-dir, removed once they are added and\n" +
 		"kept with --debug or when a cover was not added (not when the run is interrupted).\n" +
+		"An interrupted run leaves no output file.\n" +
 		"The output declares the color range, matrix, transfer and primaries of the new video,\n" +
 		"which holds its pictures, and the original's video's only for what the new video\n" +
 		"does not declare (the matrix only between two RGB or two YUV videos); each value\n" +
 		"taken from the original is said on a line of its own.\n\n" +
-		"An interrupted run leaves no output file.\n\n" +
 		"This is the post-processing step used by the encode pipeline to graft an encoded video\n" +
 		"back onto its source container.",
 	Flags: []cli.Flag{
@@ -149,24 +150,29 @@ var remuxCommand = &cli.Command{
 		// only the covers that will be attached: one declaring no MIME type is left out with a
 		// warning (see addOriginalCovers), so it needs no mkvpropedit
 		if covers := len(coversToAttach(&origStats)); covers > 0 {
+			what, them := "an attached picture (a cover), which is", "it is"
+			if covers > 1 {
+				what, them = fmt.Sprintf("attached pictures (%d covers), which are", covers), "they are"
+			}
 			if err := checkMKVPropEdit(ctx); err != nil {
-				what := "an attached picture (a cover), which is"
-				if covers > 1 {
-					what = fmt.Sprintf("attached pictures (%d covers), which are", covers)
-				}
 				return ctx, fmt.Errorf("the original file holds %s added to the output with mkvpropedit: %w", what, err)
 			}
 			// the directory the covers are copied into, checked before the remux writes the output:
 			// found missing after it, the covers were left out with a warning and status 0. Its
-			// existence alone: the flag takes any path (see its declaration)
+			// existence alone: the flag takes any path (see its declaration). The path is said once:
+			// the error of os.Stat names it again, so only its cause is kept
 			tmpDir := cmd.String(tmpDirFlagName)
 			info, err := os.Stat(tmpDir)
 			if err == nil && !info.IsDir() {
 				err = errors.New("not a directory")
 			}
 			if err != nil {
-				return ctx, fmt.Errorf("the original file holds covers, copied into a temporary directory of --%s before they are added to the output, and %s can not be used: %w",
-					tmpDirFlagName, shellescape.Quote(tmpDir), err)
+				var pathErr *fs.PathError
+				if errors.As(err, &pathErr) {
+					err = pathErr.Err
+				}
+				return ctx, fmt.Errorf("the original file holds %s copied into a temporary directory of --%s before %s added to the output, and %s can not be used: %w",
+					what, tmpDirFlagName, them, shellescape.Quote(tmpDir), err)
 			}
 		}
 		return ctx, nil
@@ -210,8 +216,7 @@ var remuxCommand = &cli.Command{
 			shellescape.Quote(outputPath),
 		)
 
-		// Remux, the output removed when the run is interrupted from here on: ffmpeg is killed while
-		// writing it (see removeInterruptedOutput)
+		// Remux, the output removed when the run is interrupted from here on
 		defer func() { removeInterruptedOutput(ctx, err, outputPath) }()
 		start := time.Now()
 		if err = liveRemuxSwapVideo(ctx, originalPath, newVideoPath, outputPath,
@@ -261,8 +266,17 @@ func coversToAttach(stats *ffmpeg.FFProbeStats) (covers []ffmpeg.Cover) {
 // given to mkvpropedit are what tell why. err is returned only when ctx is cancelled (see
 // addOriginalCovers), and a cancelled run removes its directory without --debug, as every command
 // stopped by a signal does: what it left out is the signal's doing, not something to inspect.
+//
+// No directory is made when no cover is to be attached, every cover declaring no MIME type:
+// addOriginalCovers then only warns of each, writing nothing, and the Before of the command checks
+// --tmp-dir only for covers to attach (coversToAttach), so that a directory which can not be made
+// would have been the warning in place of the cause, the MIME type.
 func remuxOriginalCovers(ctx context.Context, original *ffmpeg.FFProbeStats, originalFile, outputFile,
 	tmpDir string, debug bool) (err error) {
+	if len(coversToAttach(original)) == 0 {
+		_, err = addOriginalCovers(ctx, original, originalFile, outputFile, "", debug)
+		return
+	}
 	bypass := liveprogress.Bypass()
 	workingDir, err := createTempDir(tmpDir)
 	if err != nil {

@@ -819,11 +819,11 @@ func validateOutputPath(outputPath string) error {
 // removeInterruptedOutput removes outputFile when a run that started writing it returns err with its
 // context cancelled: the run is reported as interrupted (reportRunEnd), and an interrupted run leaves
 // no output file, as one interrupted before it writes the output does. What the file holds by then is
-// not the output asked for: the remux of an encode without its statistics tags, or a file ffmpeg or
-// mkvpropedit was killed while writing. validateOutputPath refused an existing outputFile, so the
-// file removed is the run's own. A run failing on its own keeps it, for inspection, and so does a
-// run returning nil, even when the signal came after its last step: it ends with status 0. A failure
-// to remove it is printed, the run's status unchanged.
+// not the output asked for: the remux of an encode, or of the remux command, without the covers of
+// the original or the statistics tags, or a file ffmpeg or mkvpropedit was killed while writing.
+// validateOutputPath refused an existing outputFile, so the file removed is the run's own. A run
+// returning nil keeps its output, even when the signal came after its last step: it ends with status
+// 0. A failure to remove it is printed, the run's status unchanged.
 func removeInterruptedOutput(ctx context.Context, err error, outputFile string) {
 	if err == nil || ctx.Err() == nil {
 		return
