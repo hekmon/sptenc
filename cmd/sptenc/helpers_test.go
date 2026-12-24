@@ -142,7 +142,7 @@ func TestSetupVMAF(t *testing.T) {
 			Name:  "test",
 			Flags: flags,
 			Action: func(ctx context.Context, cmd *cli.Command) (err error) {
-				setup, err = setupVMAF(ctx, cmd, &out, tc.model, stream, tc.gate)
+				setup, err = setupVMAF(ctx, cmd, &out, tc.model, stream, tc.gate, vmafPQ{})
 				return
 			},
 		}

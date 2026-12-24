@@ -240,8 +240,8 @@ func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpe
 // sptenc knows (a description, see ffmpeg.VMAFModel.Description) that is not an HDR one (see
 // ffmpeg.VMAFModel.IsHDR) is an SDR one, the v1.0.16 and v0.6.1 models, and is called so; of any
 // other model it says nothing it can not tell. An HDR model sptenc knows gets the sentence of a
-// model it does not know: vmaf never reaches this warning with one, checkLibVMAF's probe of a
-// forced model, on pictures declaring no colours, failing on an HDR model, which refuses them.
+// model it does not know: vmaf never reaches this warning with one, setupVMAF refusing an HDR model,
+// known or found so by checkLibVMAF, to a run scoring SDR pictures, which every vmaf run is.
 func hdrWarning(referenceTransfer, distortedTransfer string, model ffmpeg.VMAFModel, banding bool) string {
 	var who string
 	switch referenceHDR, distortedHDR := isHDRTransfer(referenceTransfer), isHDRTransfer(distortedTransfer); {

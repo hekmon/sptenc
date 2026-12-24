@@ -325,13 +325,23 @@ const bandingFeature = "name=cambi" +
 	libvmafParamSeparator + "cambi_high_res_speedup=1080" +
 	libvmafParamSeparator + "cambi_vis_lum_threshold=0.06"
 
+// bandingPQParam reads the pictures of bandingFeature with the PQ transfer, in the passes of a PQ
+// run (see vmafPass.pq): CAMBI reads them with BT.1886's otherwise, its default
+// (libvmaf/src/feature/cambi.c), the transfer of SDR pictures, and sees banding PQ pictures do not
+// show (BENCHMARKS.md, An HDR source through the SDR models). libvmaf 3.2.1 and its master take the
+// option alike, in a pass loading no model.
+const bandingPQParam = "cambi_eotf=pq"
+
 // Report keys of bandingFeature. The key of the distorted picture's CAMBI is built by libvmaf
 // from the options of the feature (hrs for cambi_high_res_speedup, vlt for
-// cambi_vis_lum_threshold): it goes with bandingFeature.
+// cambi_vis_lum_threshold, ceot for cambi_eotf): it goes with bandingFeature, and with
+// bandingPQParam in a PQ pass (see vmafPass.bandingEncodeKey). The source's CAMBI and the banding
+// added keep their names with it (ffmpeg 9.0.2 and its master build of 2026-12, N-130592).
 const (
-	bandingEncodeKey = "cambi_hrs_1080_vlt_0.06"
-	bandingSourceKey = "cambi_source"
-	bandingAddedKey  = "cambi_full_reference"
+	bandingEncodeKey   = "cambi_hrs_1080_vlt_0.06"
+	bandingEncodeKeyPQ = "cambi_ceot_pq_hrs_1080_vlt_0.06"
+	bandingSourceKey   = "cambi_source"
+	bandingAddedKey    = "cambi_full_reference"
 )
 
 // Report keys of the scores: "vmaf" when a pass loads a single model. Two models in a pass must
@@ -347,6 +357,9 @@ type vmafPass struct {
 	model      VMAFModel
 	modelCAMBI bool // the model feeds on CAMBI (see VMAFCAMBIProbe)
 	measures   VMAFMeasures
+	// pq makes the pass one of a run scoring PQ pictures: its banding feature reads them with the PQ
+	// transfer (see bandingPQParam), and it never loads a model beside it (see validate).
+	pq bool
 }
 
 // computesCAMBI reports whether libvmaf computes CAMBI in the pass: the model feeds on it (its
@@ -356,15 +369,58 @@ func (p vmafPass) computesCAMBI() bool {
 	return p.modelCAMBI || p.measures.Banding
 }
 
-// validate refuses a pass measuring nothing, and a model name that can not be handed to libvmaf.
+// validate refuses a pass measuring nothing, a model name that can not be handed to libvmaf, and a
+// PQ pass loading a model beside the banding feature.
+//
+// # WHY A PQ PASS MEASURES THE BANDING ALONE
+//
+// An HDR model has libvmaf convert both pictures before any feature of the pass reads them (to
+// ICtCp-PQ at the model's display size: libvmaf's picture.c and libvmaf.c, read in its master), the
+// banding feature included: beside the model, the banding is that of the pictures the model
+// converted, which change with the model, not that of the encode. In a pass loading no model,
+// nothing converts them. A PQ run measures its banding in a pass of its own (see VMAFCompute), and
+// a PQ pass holding both is never built.
 func (p vmafPass) validate() error {
 	if !p.measures.Fidelity && !p.measures.Original && !p.measures.Banding {
 		return errors.New("the VMAF pass measures nothing: a score or the banding must be asked for")
 	}
-	if clipped, asIs := p.models(); (clipped || asIs) && !p.model.Valid() {
+	clipped, asIs := p.models()
+	if (clipped || asIs) && !p.model.Valid() {
 		return fmt.Errorf("invalid VMAF model name %q", p.model)
 	}
+	if p.pq && (clipped || asIs) && p.measures.Banding {
+		return fmt.Errorf("a PQ pass measures the banding in a pass of its own, not beside the VMAF model %s", p.model)
+	}
 	return nil
+}
+
+// bandingEncodeKey returns the report key of the distorted picture's CAMBI in the banding feature of
+// the pass (see bandingEncodeKeyPQ).
+func (p vmafPass) bandingEncodeKey() string {
+	if p.pq {
+		return bandingEncodeKeyPQ
+	}
+	return bandingEncodeKey
+}
+
+// splitPQ returns the passes a PQ computation runs for the pass (see VMAFCompute): the pass itself,
+// or, when it loads a model and measures the banding, the scores then the banding, each in a pass of
+// its own (see validate).
+func (p vmafPass) splitPQ() []vmafPass {
+	if clipped, asIs := p.models(); !(clipped || asIs) || !p.measures.Banding {
+		return []vmafPass{p}
+	}
+	scores, banding := p, p
+	scores.measures.Banding = false
+	banding.measures = VMAFMeasures{Banding: true}
+	return []vmafPass{scores, banding}
+}
+
+// loadsHDRModel reports whether the pass loads an HDR model sptenc knows feeding on CAMBI, whose
+// CAMBI computes on the pictures libvmaf scaled to its display (see cambiWindowErrors).
+func (p vmafPass) loadsHDRModel() bool {
+	clipped, asIs := p.models()
+	return (clipped || asIs) && p.modelCAMBI && p.model.IsHDR()
 }
 
 // models returns the models the pass loads: clipped for fidelity, as is for the original score. A
@@ -413,6 +469,9 @@ func (p vmafPass) filter(reportPath string, threads int) string {
 	var feature string
 	if p.measures.Banding {
 		feature = ":feature=" + bandingFeature
+		if p.pq {
+			feature += libvmafParamSeparator + bandingPQParam
+		}
 	}
 	return fmt.Sprintf("libvmaf=model=%s%s:log_fmt=json:log_path=%s:n_threads=%d",
 		models, feature, adaptVMAFPath(reportPath), threads)
@@ -493,6 +552,50 @@ func cambiWindowError(width, height int) error {
 		ErrVMAFCAMBIWindow, width, height, window>>1, window, lastWidth, lastHeight)
 }
 
+// vmafDisplaySize returns the size libvmaf scales pictures of width×height to for a model made for
+// a display of the given height: their short side brought to it, their long side in proportion,
+// rounded to the nearest sample.
+//
+// libvmaf's master scales both pictures of an HDR model so that their short side equals the
+// display of the model ("Both pictures are scaled so their short side equals it", its picture.c,
+// read). How it rounds the long side was not read: the boundaries cambiWindowErrors draws with it
+// (a 160-line picture refused from 1741 samples wide for a 1080-line display, from 1721 for a
+// 2160-line one) hold rounded either way, the long sides of 1740 and 1720 scaling to whole numbers
+// (11745 and 23220) and those of 1741 and 1721 failing at their floor (11751, 23233) as at their
+// ceiling.
+func vmafDisplaySize(width, height, display int) (int, int) {
+	if width <= height {
+		return display, (height*display + width/2) / width
+	}
+	return (width*display + height/2) / height, display
+}
+
+// cambiWindowErrors returns the error of a pass computing CAMBI on pictures of width×height its
+// window does not fit (see cambiWindowError), nil when it fits them: the pictures as they are, and
+// for a pass loading an HDR model sptenc knows that feeds on CAMBI, the pictures libvmaf scales to
+// the model's display, where that model's CAMBI computes (see vmafDisplaySize). The window fits a
+// 1741×160 picture, and not the 11752×1080 one the 1080-line display of hdr_vmaf_v1.1.8_3d0h makes
+// of it (computed from cambiWindow's arithmetic, not run through libvmaf). A model sptenc does not
+// know has no display it can tell: its pictures are checked as they are.
+func (p vmafPass) cambiWindowErrors(width, height int) error {
+	if !p.computesCAMBI() {
+		return nil
+	}
+	if err := cambiWindowError(width, height); err != nil {
+		return err
+	}
+	if !p.loadsHDRModel() {
+		return nil
+	}
+	display := p.model.displayHeight()
+	displayWidth, displayHeight := vmafDisplaySize(width, height, display)
+	if err := cambiWindowError(displayWidth, displayHeight); err != nil {
+		return fmt.Errorf("the HDR model %s scales %dx%d pictures to %dx%d for its %d-line display, where its CAMBI computes: %w",
+			p.model, width, height, displayWidth, displayHeight, display, err)
+	}
+	return nil
+}
+
 // vmafTooSmallMarker starts the line libvmaf prints when a picture is too small for SpEED, the
 // chroma feature of the v1 models (libvmaf/src/feature/speed.c): libvmaf 3.2.1 then ignores its own
 // error and reads outside the picture, ffmpeg crashing or not depending on the build. The line is
@@ -511,12 +614,257 @@ func vmafTooSmallLine(output string) string {
 }
 
 /*
+ * Colours of PQ passes
+ */
+
+// VMAFColors are the colours the pictures of a PQ pass are declared in for libvmaf, as ffprobe and
+// ffmpeg's setparams filter name them, an empty field declaring nothing: the tags of the pictures of
+// a probe (see VMAFProbeConfig.Colors), the relabel of both inputs of a computation (see
+// VMAFComputeConfig.Relabel).
+//
+// # WHY THE COLOURS MATTER TO A PQ PASS
+//
+// An HDR model has libvmaf convert both pictures from the range, primaries, transfer and matrix each
+// one declares, and refuses pictures declaring none of them ("the model requires source
+// colorimetry", ffmpeg's master build of 2026-12, N-130592, exit status 234). What a picture
+// declares is then part of its score: 6 frames of testsrc2 in 320x192 declaring PQ's colours, and
+// the same pictures blurred (gblur sigma 0.3) declaring BT.709's primaries, scored a mean fidelity
+// of 44.463318 with hdr_vmaf_v1.1.8_3d0h, where the blurred pictures declaring the source's
+// primaries scored 70.134606, and both 70.134606 relabelled with the source's colours (ffmpeg's
+// master build of 2026-12, N-130592: TestVMAFComputePQRelabel).
+type VMAFColors struct {
+	Range     string // tv or pc
+	Primaries string // bt2020, for instance
+	Transfer  string // smpte2084, for instance
+	Matrix    string // bt2020nc, for instance
+}
+
+// VMAFHDRProbeColors are the colours of a PQ picture as HDR10 declares them: BT.2020's primaries,
+// the PQ transfer, BT.2020's non-constant luminance matrix, limited range: what the pictures of a
+// probe declare when no source tells which colours, a model probed again on PQ pictures once
+// libvmaf refused it pictures declaring none (an HDR model, see vmafColorimetryMarker).
+var VMAFHDRProbeColors = VMAFColors{Range: "tv", Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}
+
+// vmafColorNameRe is what a colour name may be made of: it is written into an ffmpeg filter graph,
+// where ':', '=', ',' or ';' would be read as options or filters.
+var vmafColorNameRe = regexp.MustCompile(`^[a-z0-9-]+$`)
+
+// validate refuses a colour name that can not be handed to setparams.
+func (c VMAFColors) validate() error {
+	for _, color := range []struct{ name, value string }{
+		{"range", c.Range}, {"primaries", c.Primaries}, {"transfer", c.Transfer}, {"matrix", c.Matrix},
+	} {
+		if color.value != "" && !vmafColorNameRe.MatchString(color.value) {
+			return fmt.Errorf("invalid %s %q to declare on the pictures of a VMAF pass", color.name, color.value)
+		}
+	}
+	return nil
+}
+
+// complete refuses colours declaring no primaries, transfer or matrix, which an HDR model refuses
+// (see VMAFColors), named what in the error.
+func (c VMAFColors) complete(what string) error {
+	if c.Primaries == "" || c.Transfer == "" || c.Matrix == "" {
+		return fmt.Errorf("the %s of a PQ pass must declare primaries, a transfer and a matrix (got %+v)", what, c)
+	}
+	return c.validate()
+}
+
+// setparams returns the setparams filter declaring the colours, empty when they declare nothing.
+func (c VMAFColors) setparams() string {
+	var params []string
+	for _, param := range []struct{ option, value string }{
+		{"range", c.Range}, {"color_primaries", c.Primaries}, {"color_trc", c.Transfer}, {"colorspace", c.Matrix},
+	} {
+		if param.value != "" {
+			params = append(params, param.option+"="+param.value)
+		}
+	}
+	if len(params) == 0 {
+		return ""
+	}
+	return "setparams=" + strings.Join(params, ":")
+}
+
+// probeTags returns the colours the pictures of a PQ probe are declared in: the colours given, in
+// limited range when they declare none (the range a picture declaring none is read in, see
+// declaredRange).
+func (c VMAFColors) probeTags() VMAFColors {
+	if c.Range == "" {
+		c.Range = "tv"
+	}
+	return c
+}
+
+/*
  * Probe
  */
 
 // ErrVMAFModelUnavailable is returned by VMAFProbe and VMAFCAMBIProbe when the libvmaf of ffmpeg
 // does not know the model (the v1 models are built into libvmaf 3.2.0 and newer).
 var ErrVMAFModelUnavailable = errors.New("libvmaf does not know this model")
+
+// ErrVMAFColorimetry is returned by VMAFProbe and VMAFCAMBIProbe, wrapped in a
+// *VMAFColorimetryError, when libvmaf refuses the colours the pictures declare: an HDR model given
+// pictures declaring none of them, or values it does not take (see vmafColorimetryMarker).
+var ErrVMAFColorimetry = errors.New("libvmaf refuses the colours the pictures declare")
+
+// ErrVMAFWithoutZimg is returned by VMAFProbe and VMAFCAMBIProbe when libvmaf says it was built
+// without zimg, the library converting the pictures of its HDR models (see vmafWithoutZimgMarker).
+var ErrVMAFWithoutZimg = errors.New("libvmaf was built without zimg")
+
+// vmafColorimetryMarker is in the line libvmaf prints when a model refuses the colours a picture
+// declares, its master build of 2026-12 (N-130592) printing, for pictures declaring none:
+//
+//	libvmaf ERROR the model requires source colorimetry, but the reference picture has unspecified: range primaries trc matrix. Set --color_range_ref, …
+//
+// and for pictures declaring the smpte431 primaries, which libvmaf does not take, "… has
+// unspecified: primaries. …". Only the HDR models refuse a picture so: an SDR model scores pictures
+// declaring no colours.
+const vmafColorimetryMarker = "requires source colorimetry"
+
+// vmafColorimetryRe reads the picture and the properties libvmaf names in its line (see
+// vmafColorimetryMarker).
+var vmafColorimetryRe = regexp.MustCompile(`requires source colorimetry, but the (\w+) picture has unspecified: ([a-z ]+)`)
+
+// vmafWithoutZimgMarker is in the line libvmaf prints when it was built without zimg and is asked to
+// convert pictures, read in its master's picture.c and not run: "libvmaf was built without zimg
+// support (configure with -Denable_zimg=true)".
+const vmafWithoutZimgMarker = "built without zimg"
+
+// VMAFColorimetryError is libvmaf's refusal of the colours a picture declares (see
+// vmafColorimetryMarker): the picture libvmaf names (reference or distorted), the properties it
+// calls unspecified, as it names them (range, primaries, trc, matrix), and its line.
+type VMAFColorimetryError struct {
+	Picture     string
+	Unspecified []string
+	Line        string
+}
+
+// Error returns libvmaf's line.
+func (e *VMAFColorimetryError) Error() string {
+	return fmt.Sprintf("%s: libvmaf says %q", ErrVMAFColorimetry, e.Line)
+}
+
+// Is makes a *VMAFColorimetryError an ErrVMAFColorimetry.
+func (e *VMAFColorimetryError) Is(target error) bool {
+	return target == ErrVMAFColorimetry
+}
+
+// vmafColorimetryRefusal returns libvmaf's refusal of the colours in ffmpeg's error output, nil when
+// it holds none.
+func vmafColorimetryRefusal(output string) *VMAFColorimetryError {
+	line := markerLine(output, vmafColorimetryMarker)
+	if line == "" {
+		return nil
+	}
+	refusal := &VMAFColorimetryError{Line: line}
+	if match := vmafColorimetryRe.FindStringSubmatch(line); match != nil {
+		refusal.Picture, refusal.Unspecified = match[1], strings.Fields(match[2])
+	}
+	return refusal
+}
+
+// markerLine returns the line of ffmpeg's error output holding marker, trimmed, empty when there is
+// none.
+func markerLine(output, marker string) string {
+	for line := range strings.Lines(output) {
+		if strings.Contains(line, marker) {
+			return strings.TrimSpace(line)
+		}
+	}
+	return ""
+}
+
+// vmafProbeFailure is the error of a probe ffmpeg failed, or whose report could not be used, with
+// ffmpeg's error output, which VMAFHDRModelError reads its last line from.
+type vmafProbeFailure struct {
+	err    error
+	output string
+}
+
+func (e *vmafProbeFailure) Error() string { return e.err.Error() }
+func (e *vmafProbeFailure) Unwrap() error { return e.err }
+
+// vmafHDRNeeds is what the HDR models need of ffmpeg, said when its libvmaf can not run them (see
+// VMAFHDRModelError): libvmaf's master holds them since 2026-10-26 (in no tagged release, v3.2.1 the
+// latest read), ffmpeg's master passes the colours of the frames to libvmaf since 2026-10-27 (its
+// release branches read, up to 9.1, do not), and libvmaf converts their pictures with zimg.
+const vmafHDRNeeds = "HDR sources need an ffmpeg built from its master after 2026-10-27, whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR sources work with this ffmpeg"
+
+// vmafHDRError is what VMAFHDRModelError makes of a failed probe of an HDR model: its sentence, and
+// the probe's error, which it wraps.
+type vmafHDRError struct {
+	sentence string
+	err      error
+}
+
+func (e *vmafHDRError) Error() string { return e.sentence }
+func (e *vmafHDRError) Unwrap() error { return e.err }
+
+// vmafColorProperties are the properties libvmaf names in its refusal of a picture's colours (see
+// vmafColorimetryMarker), with the words of sptenc's messages.
+var vmafColorProperties = map[string]string{"range": "range", "primaries": "primaries", "trc": "transfer", "matrix": "matrix"}
+
+// VMAFHDRModelError explains why the probe of an HDR model failed, from the error of VMAFProbe or
+// VMAFCAMBIProbe run with its pictures declaring the colours tags (see VMAFProbeConfig.Colors):
+//   - libvmaf does not know the model (ErrVMAFModelUnavailable): ffmpeg 9.0.2's libvmaf, as every
+//     tagged release of libvmaf, has none of the HDR models;
+//   - libvmaf calls every colour declared unspecified (ErrVMAFColorimetry): the libvmaf filter of
+//     that ffmpeg does not pass them on, as no release branch of ffmpeg read up to 9.1 does;
+//   - libvmaf calls some of them unspecified: libvmaf does not take those values (the smpte431
+//     primaries, where it takes BT.709's, BT.2020's and smpte432, ffmpeg's master build of 2026-12);
+//   - libvmaf was built without zimg (ErrVMAFWithoutZimg);
+//   - anything else: the last line of ffmpeg's error output.
+//
+// The error returned wraps the probe's.
+func VMAFHDRModelError(model VMAFModel, tags VMAFColors, err error) error {
+	var sentence string
+	var colorimetry *VMAFColorimetryError
+	switch {
+	case errors.Is(err, ErrVMAFModelUnavailable):
+		sentence = fmt.Sprintf("this ffmpeg's libvmaf has no HDR model (%s): %s", model, vmafHDRNeeds)
+	case errors.Is(err, ErrVMAFWithoutZimg):
+		sentence = "this ffmpeg's libvmaf was built without zimg, which the HDR models need"
+	case errors.As(err, &colorimetry):
+		// the values declared that libvmaf calls unspecified, in the order of its line
+		declared := map[string]string{"range": tags.Range, "primaries": tags.Primaries, "transfer": tags.Transfer, "matrix": tags.Matrix}
+		var refused []string
+		for _, property := range colorimetry.Unspecified {
+			if name := vmafColorProperties[property]; declared[name] != "" {
+				refused = append(refused, fmt.Sprintf("%s (%s)", name, declared[name]))
+			}
+		}
+		nbDeclared := 0
+		for _, value := range declared {
+			if value != "" {
+				nbDeclared++
+			}
+		}
+		switch {
+		case len(refused) > 0 && len(refused) == nbDeclared:
+			// nothing declared reached libvmaf
+			sentence = "this ffmpeg's libvmaf filter does not pass the frames' colours to libvmaf: " + vmafHDRNeeds
+		case len(refused) > 0:
+			sentence = fmt.Sprintf("libvmaf does not take this source's %s, which the HDR model %s converts its pictures from",
+				strings.Join(refused, " and "), model)
+		default:
+			sentence = fmt.Sprintf("libvmaf can not run the HDR model %s on pictures declaring %+v: %s", model, tags, colorimetry.Line)
+		}
+	default:
+		last := err.Error()
+		var failure *vmafProbeFailure
+		if errors.As(err, &failure) && strings.TrimSpace(failure.output) != "" {
+			last = failure.output
+		}
+		last = strings.TrimSpace(last)
+		if i := strings.LastIndex(last, "\n"); i >= 0 {
+			last = strings.TrimSpace(last[i+1:])
+		}
+		sentence = fmt.Sprintf("libvmaf can not run the HDR model %s: %s", model, last)
+	}
+	return &vmafHDRError{sentence: sentence, err: err}
+}
 
 // Probe pictures: 1080p unless told otherwise, the resolution the models are made for (smaller
 // pictures are not scored by every model, see VMAFProbeConfig), and the fewest frames a report
@@ -570,8 +918,15 @@ type VMAFProbeConfig struct {
 	//     heights ones). Where libvmaf does not print its line, the probe judges by ffmpeg's exit
 	//     status and the report.
 	Width, Height int
-	ReportDir     string           // Directory the JSON report of the probe is written to (and removed from).
-	Debug         func(msg string) // Optional debug logger.
+	// PQ makes the probe run the pass of a run scoring PQ pictures (see vmafPass.pq), on pictures
+	// declaring Colors: the colours of the source, so that a declaration libvmaf refuses is refused
+	// before any long step (an HDR model refuses pictures declaring no primaries, transfer or matrix,
+	// and libvmaf does not take every value, see VMAFHDRModelError). A missing range is declared
+	// limited, the range a picture declaring none is read in.
+	PQ        bool
+	Colors    VMAFColors
+	ReportDir string           // Directory the JSON report of the probe is written to (and removed from).
+	Debug     func(msg string) // Optional debug logger.
 }
 
 // VMAFProbe checks that the libvmaf of ffmpeg can run a pass on pictures of a given size, and
@@ -580,23 +935,30 @@ type VMAFProbeConfig struct {
 // every metric of the pass for every frame: the exit code of ffmpeg is not to be trusted,
 // libvmaf errors have been seen leaving it at zero with no report written, or an incomplete one.
 // A model libvmaf does not know is reported with ErrVMAFModelUnavailable, pictures CAMBI's window
-// does not fit with ErrVMAFCAMBIWindow, and pictures libvmaf says are too small with
-// ErrVMAFPicturesTooSmall (see VMAFProbeConfig.Width).
+// does not fit with ErrVMAFCAMBIWindow, pictures libvmaf says are too small with
+// ErrVMAFPicturesTooSmall (see VMAFProbeConfig.Width), colours libvmaf refuses with
+// ErrVMAFColorimetry and a libvmaf built without zimg with ErrVMAFWithoutZimg (see
+// VMAFHDRModelError).
 func VMAFProbe(ctx context.Context, config VMAFProbeConfig) (libvmafVersion string, err error) {
-	pass := vmafPass{model: config.Model, modelCAMBI: config.ModelCAMBI, measures: config.Measures}
+	pass := vmafPass{model: config.Model, modelCAMBI: config.ModelCAMBI, measures: config.Measures, pq: config.PQ}
 	if err = pass.validate(); err != nil {
 		return
+	}
+	var tags VMAFColors
+	if config.PQ {
+		if err = config.Colors.complete("pictures"); err != nil {
+			return
+		}
+		tags = config.Colors.probeTags()
 	}
 	if config.Width == 0 || config.Height == 0 {
 		config.Width, config.Height = vmafProbeWidth, vmafProbeHeight
 	}
 	// what libvmaf does with such pictures depends on its build: refused without running it
-	if pass.computesCAMBI() {
-		if err = cambiWindowError(config.Width, config.Height); err != nil {
-			return
-		}
+	if err = pass.cambiWindowErrors(config.Width, config.Height); err != nil {
+		return
 	}
-	report, err := runVMAFProbe(ctx, vmafProbePictures(config.Width, config.Height), pass, config.ReportDir, config.Debug)
+	report, err := runVMAFProbe(ctx, vmafProbePictures(config.Width, config.Height), pass, tags, config.ReportDir, config.Debug)
 	if err != nil {
 		return
 	}
@@ -612,7 +974,11 @@ var ErrVMAFCAMBIClip = errors.New("libvmaf does not clip the CAMBI of this model
 
 // VMAFCAMBIProbeConfig holds the parameters of VMAFCAMBIProbe.
 type VMAFCAMBIProbeConfig struct {
-	Model     VMAFModel        // Model to load.
+	Model VMAFModel // Model to load.
+	// PQ makes the probe's pictures declare Colors, as VMAFProbeConfig.PQ: an HDR model refuses
+	// pictures declaring none.
+	PQ        bool
+	Colors    VMAFColors
 	ReportDir string           // Directory the JSON reports of the probe are written to (and removed from).
 	Debug     func(msg string) // Optional debug logger.
 }
@@ -636,12 +1002,24 @@ type VMAFCAMBIProbeConfig struct {
 // vmafProbeBandedPictures (6.65 for the v1.0.16 models, where testsrc2 rates 0.03 to 0.05, too
 // close to 0 to count on for another model). The first pass fails on a model libvmaf does not know
 // (ErrVMAFModelUnavailable), the second on a clip that does not take (ErrVMAFCAMBIClip).
+//
+// An HDR model is probed on the banded gradient declaring the colours of the source (see
+// VMAFCAMBIProbeConfig.PQ): the HDR models of libvmaf's master build of 2026-12 rate it 6.58719
+// (hdr_vmaf_v1.1.8_3d0h) and 5.738089 (hdr_vmaf_v1.1.8_1d5h_2160) as is, 0 clipped, declaring
+// BT.2020's primaries, the PQ transfer, BT.2020's matrix and the limited range.
 func VMAFCAMBIProbe(ctx context.Context, config VMAFCAMBIProbeConfig) (modelCAMBI bool, err error) {
 	asIs, clipped := vmafCAMBIProbePasses(config.Model)
 	if err = asIs.validate(); err != nil {
 		return
 	}
-	report, err := runVMAFProbe(ctx, vmafProbeBandedPictures, asIs, config.ReportDir, config.Debug)
+	var tags VMAFColors
+	if config.PQ {
+		if err = config.Colors.complete("pictures"); err != nil {
+			return
+		}
+		tags = config.Colors.probeTags()
+	}
+	report, err := runVMAFProbe(ctx, vmafProbeBandedPictures, asIs, tags, config.ReportDir, config.Debug)
 	if err != nil {
 		return
 	}
@@ -655,7 +1033,7 @@ func VMAFCAMBIProbe(ctx context.Context, config VMAFCAMBIProbeConfig) (modelCAMB
 			return
 		}
 	}
-	if report, err = runVMAFProbe(ctx, vmafProbeBandedPictures, clipped, config.ReportDir, config.Debug); err != nil {
+	if report, err = runVMAFProbe(ctx, vmafProbeBandedPictures, clipped, tags, config.ReportDir, config.Debug); err != nil {
 		return
 	}
 	if len(report.modelCAMBIKeys) == 0 {
@@ -680,9 +1058,9 @@ func vmafCAMBIProbePasses(model VMAFModel) (asIs, clipped vmafPass) {
 	return
 }
 
-// runVMAFProbe runs a pass on two frames of a lavfi source scored against themselves, and returns
-// its report: see VMAFProbe.
-func runVMAFProbe(ctx context.Context, pictures string, pass vmafPass, reportDir string, debug func(string)) (
+// runVMAFProbe runs a pass on two frames of a lavfi source scored against themselves, declaring the
+// colours tags (none when empty), and returns its report: see VMAFProbe.
+func runVMAFProbe(ctx context.Context, pictures string, pass vmafPass, tags VMAFColors, reportDir string, debug func(string)) (
 	report VMAFReport, err error) {
 	// Report file, unique in case of concurrent probes
 	reportFd, err := os.CreateTemp(reportDir, vmafProbeFileMask)
@@ -697,7 +1075,7 @@ func runVMAFProbe(ctx context.Context, pictures string, pass vmafPass, reportDir
 	args := []string{
 		"-loglevel", "error", "-nostats", "-nostdin", "-y",
 		"-f", "lavfi", "-i", pictures,
-		"-filter_complex", vmafProbeGraph(pass, reportPath),
+		"-filter_complex", vmafProbeGraphTagged(pass, tags, reportPath),
 		"-f", "null", "-",
 	}
 	if debug != nil {
@@ -712,6 +1090,16 @@ func runVMAFProbe(ctx context.Context, pictures string, pass vmafPass, reportDir
 		err = fmt.Errorf("%w: %s", ErrVMAFModelUnavailable, output)
 		return
 	}
+	// libvmaf's words on the colours, before ffmpeg's exit status: the HDR models need them (see
+	// VMAFHDRModelError)
+	if line := markerLine(output, vmafWithoutZimgMarker); line != "" {
+		err = fmt.Errorf("%w: libvmaf says %q", ErrVMAFWithoutZimg, line)
+		return
+	}
+	if refusal := vmafColorimetryRefusal(output); refusal != nil {
+		err = refusal
+		return
+	}
 	// libvmaf's word, before ffmpeg's exit status and the report: past that line, both are those of
 	// reads outside the pictures (see vmafTooSmallMarker)
 	if line := vmafTooSmallLine(output); line != "" {
@@ -722,12 +1110,14 @@ func runVMAFProbe(ctx context.Context, pictures string, pass vmafPass, reportDir
 		return
 	}
 	if runErr != nil {
-		err = fmt.Errorf("error during %s execution: %w\n%s\n%s", FFMPEGBinary, runErr, output, getPrintableCMDLine(FFMPEGBinary, args))
+		err = &vmafProbeFailure{output: output,
+			err: fmt.Errorf("error during %s execution: %w\n%s\n%s", FFMPEGBinary, runErr, output, getPrintableCMDLine(FFMPEGBinary, args))}
 		return
 	}
 	// Parse the report
 	if report, err = readVMAFReport(reportPath, pass); err != nil {
-		err = fmt.Errorf("libvmaf did not produce a usable report with model %s: %w\n%s", pass.model, err, output)
+		err = &vmafProbeFailure{output: output,
+			err: fmt.Errorf("libvmaf did not produce a usable report with model %s: %w\n%s", pass.model, err, output)}
 		return
 	}
 	if len(report.Frames) != vmafProbeFrames {
@@ -737,11 +1127,21 @@ func runVMAFProbe(ctx context.Context, pictures string, pass vmafPass, reportDir
 	return
 }
 
-// vmafProbeGraph returns the filter graph of a probe: the generated stream of its single input split
-// in two, the distorted side being the reference itself, then the libvmaf filter of the pass, on one
-// thread.
+// vmafProbeGraph returns the filter graph of a probe on pictures declaring no colours: the generated
+// stream of its single input split in two, the distorted side being the reference itself, then the
+// libvmaf filter of the pass, on one thread.
 func vmafProbeGraph(pass vmafPass, reportPath string) string {
-	return "[0:V:0]format=yuv420p10le,split[distorted][reference];[distorted][reference]" + pass.filter(reportPath, 1)
+	return vmafProbeGraphTagged(pass, VMAFColors{}, reportPath)
+}
+
+// vmafProbeGraphTagged returns the filter graph of a probe whose pictures declare the colours tags
+// before they are split, as vmafProbeGraph's otherwise.
+func vmafProbeGraphTagged(pass vmafPass, tags VMAFColors, reportPath string) string {
+	pictures := "format=yuv420p10le"
+	if declared := tags.setparams(); declared != "" {
+		pictures += "," + declared
+	}
+	return "[0:V:0]" + pictures + ",split[distorted][reference];[distorted][reference]" + pass.filter(reportPath, 1)
 }
 
 /*
@@ -774,6 +1174,18 @@ type VMAFComputeConfig struct {
 	Model      VMAFModel    // Model to score with (see SelectVMAFModel).
 	ModelCAMBI bool         // Whether the model feeds on CAMBI (see VMAFCAMBIProbe).
 	Measures   VMAFMeasures // What the pass measures.
+	// PQ makes the computation one of a run scoring PQ pictures: the banding is read with the PQ
+	// transfer (see bandingPQParam), and measured in a pass of its own when a score is asked too
+	// (see WHY TWO PASSES FOR PQ PICTURES in VMAFCompute), and both inputs are relabelled with Relabel
+	// before libvmaf instead of having their matrix relabelled unspecified (see vmafSameMatrix).
+	PQ bool
+	// Relabel is the primaries, transfer and matrix both inputs of a PQ computation declare before
+	// libvmaf, all three required, and its range, forced on both when set, declared limited on an
+	// input declaring none otherwise (see vmafPQRelabel). An HDR model converts both pictures from
+	// what they declare, and refuses pictures declaring none (see VMAFColors): the encodes of a PQ
+	// source are scored declaring the source's colours, as their master is, what they declare
+	// themselves being a label on its very pictures.
+	Relabel VMAFColors
 	// Hardware decode
 	HWDecoderConfig
 	// Reporting
@@ -865,6 +1277,18 @@ type VMAFComputeConfig struct {
 // frame it is fed (no n_subsample), so that number is the frame count. Inputs of different lengths
 // pass the check when NbFrames is the count of the longer one: callers compare the counts of both
 // inputs first.
+//
+// # WHY TWO PASSES FOR PQ PICTURES
+//
+// An HDR model has libvmaf convert both pictures to ICtCp-PQ at the model's display size before any
+// feature of the pass reads them, the banding feature included (libvmaf's picture.c and libvmaf.c,
+// read in its master): beside the model, the banding is that of the converted pictures, which
+// change with the model. A PQ computation asked for a score and the banding (see
+// VMAFComputeConfig.PQ) runs the scores in a first pass, with the model, then the banding in a
+// second one, loading no model (see vmafPass.validate), its report written next to the first one
+// (see vmafBandingPQReportPath), and merges the two (see mergeVMAFReports). The second pass decodes
+// both inputs again. Each pass reports its progress from its first frame: ProgressStats holds no
+// total, so the caller's bar runs to its end once per pass, every number on it true.
 func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFReport, err error) {
 	// Validate inputs
 	if config.ReferencePath == "" {
@@ -887,9 +1311,20 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 		err = fmt.Errorf("the number of frames the VMAF report must hold must be set (got %d)", config.NbFrames)
 		return
 	}
-	pass := vmafPass{model: config.Model, modelCAMBI: config.ModelCAMBI, measures: config.Measures}
-	if err = pass.validate(); err != nil {
-		return
+	// the passes of the computation: one, or for PQ pictures the scores then the banding (see WHY
+	// TWO PASSES FOR PQ PICTURES)
+	pass := vmafPass{model: config.Model, modelCAMBI: config.ModelCAMBI, measures: config.Measures, pq: config.PQ}
+	passes := []vmafPass{pass}
+	if config.PQ {
+		if err = config.Relabel.complete("relabel"); err != nil {
+			return
+		}
+		passes = pass.splitPQ()
+	}
+	for _, pass := range passes {
+		if err = pass.validate(); err != nil {
+			return
+		}
 	}
 	if config.ReferenceRGBToYUV != "" && !config.ReferenceRGBToYUV.Valid() {
 		err = fmt.Errorf("invalid matrix %q to convert the RGB reference to YUV with", config.ReferenceRGBToYUV)
@@ -909,17 +1344,12 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 	if config.D3D12Device == 0 {
 		config.D3D12Device = D3D12VADefaultDevice
 	}
-	// Build up ffmpeg args
-	args := []string{
-		"-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
-		strconv.FormatFloat(float64(StatsPeriod)/float64(time.Second), 'f', -1, 64),
-	}
 	// The videos of the inputs, as a software decode gives them
 	distortedVideo, referenceVideo := probeVideoStream(ctx, config.DistortedPath), probeVideoStream(ctx, config.ReferencePath)
 	// Pictures CAMBI's window does not fit are refused before libvmaf runs on them (see cambiWindow),
-	// on either input: ffmpeg refuses inputs of different sizes itself. An input whose size can not
-	// be read is left to ffmpeg.
-	if pass.computesCAMBI() {
+	// on either input, in any pass, before the first one runs: ffmpeg refuses inputs of different
+	// sizes itself. An input whose size can not be read is left to ffmpeg.
+	for _, pass := range passes {
 		for _, input := range []struct {
 			name  string
 			video *FFProbeBinaryStream
@@ -927,7 +1357,7 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 			if input.video == nil || input.video.Width <= 0 || input.video.Height <= 0 {
 				continue
 			}
-			if err = cambiWindowError(input.video.Width, input.video.Height); err != nil {
+			if err = pass.cambiWindowErrors(input.video.Width, input.video.Height); err != nil {
 				err = fmt.Errorf("the %s: %w", input.name, err)
 				return
 			}
@@ -958,6 +1388,94 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 		IsFullChromaYUV(referenceVideo.PixFmt) && isYUV420(distortedVideo.PixFmt) {
 		referenceChroma = fmt.Sprintf("%s:out_range=%s,format=%s", FullChromaToMasterFilter, declaredRange(distortedVideo), distortedVideo.PixFmt)
 	}
+	distorted := vmafInput{repack: distortedFormat, rgbToYUV: config.DistortedRGBToYUV}
+	reference := vmafInput{repack: referenceFormat, rgbToYUV: config.ReferenceRGBToYUV, color: config.ReferenceColorFilter, chroma: referenceChroma}
+	if config.PQ {
+		distorted.relabel = vmafPQRelabel(config.Relabel, distortedVideo, distorted)
+		reference.relabel = vmafPQRelabel(config.Relabel, referenceVideo, reference)
+	}
+	// Run the passes, each reporting its progress from its first frame (see WHY TWO PASSES FOR PQ
+	// PICTURES)
+	reports := make([]VMAFReport, len(passes))
+	for i, pass := range passes {
+		reportPath := config.ReportPath
+		if i > 0 {
+			reportPath = vmafBandingPQReportPath(config.ReportPath)
+		}
+		if reports[i], err = runVMAFCompute(ctx, config, distortedHW, referenceHW, distorted, reference, pass, reportPath); err != nil {
+			return
+		}
+	}
+	if len(reports) == 1 {
+		stats = reports[0]
+		return
+	}
+	stats, err = mergeVMAFReports(reports[0], reports[1])
+	return
+}
+
+// vmafBandingPQReportPath returns the path of the report of the banding pass of a PQ computation (see
+// VMAFCompute) whose report goes to reportPath: "_banding_pq" before its extension, apart from the
+// report of its scores and from the reports of the banding passes of the search (pipeline's
+// "_banding.json").
+func vmafBandingPQReportPath(reportPath string) string {
+	ext := filepath.Ext(reportPath)
+	return strings.TrimSuffix(reportPath, ext) + "_banding_pq" + ext
+}
+
+// mergeVMAFReports returns the report of a PQ computation run in two passes (see VMAFCompute): the
+// report of the scores, given the banding of the report of the banding, frame by frame and pooled.
+// Each holds the frames of the computation, checked by its pass: two reports of different lengths
+// are refused all the same, a frame missing from either leaving another frame's banding on a score.
+func mergeVMAFReports(scores, banding VMAFReport) (merged VMAFReport, err error) {
+	if !banding.HasBanding {
+		err = errors.New("the report of the banding pass holds no banding")
+		return
+	}
+	if len(scores.Frames) != len(banding.Frames) {
+		err = fmt.Errorf("the VMAF report of the scores holds %d frames and the one of the banding %d", len(scores.Frames), len(banding.Frames))
+		return
+	}
+	merged = scores
+	merged.Frames = slices.Clone(scores.Frames)
+	for i := range merged.Frames {
+		merged.Frames[i].Banding = banding.Frames[i].Banding
+	}
+	merged.HasBanding = true
+	merged.Pooled.Banding = banding.Pooled.Banding
+	return
+}
+
+// vmafPQRelabel returns the colours an input of a PQ computation is relabelled with before libvmaf
+// (see VMAFComputeConfig.Relabel): relabel, its range declared limited when relabel sets none and
+// the input declares none (video, nil when it could not be probed: left as it is), unless a filter
+// of the input brings its pictures to a range of its own, which it declares (the conversion of RGB
+// pictures, of the colours, of a full chroma reference: see vmafInput).
+//
+// # WHY THE RANGE
+//
+// An HDR model refuses pictures declaring no range as it refuses pictures declaring no primaries
+// ("unspecified: range", ffmpeg's master build of 2026-12, N-130592). A picture declaring none is
+// read in limited range (see declaredRange): the blurred pictures of VMAFColors, relabelled with no
+// range then with the limited range, scored 70.134606, as declaring the limited range themselves.
+func vmafPQRelabel(relabel VMAFColors, video *FFProbeBinaryStream, input vmafInput) VMAFColors {
+	if relabel.Range == "" && video != nil && video.ColorRange != "tv" && video.ColorRange != "pc" &&
+		input.rgbToYUV == "" && input.color == "" && input.chroma == "" {
+		relabel.Range = "tv"
+	}
+	return relabel
+}
+
+// runVMAFCompute runs one pass of VMAFCompute, its inputs decoded as distortedHW and referenceHW tell
+// and going through the filters of distorted and reference, and returns its report, read for the
+// pass and holding the number of frames of config.
+func runVMAFCompute(ctx context.Context, config VMAFComputeConfig, distortedHW, referenceHW HWDecoderConfig,
+	distorted, reference vmafInput, pass vmafPass, reportPath string) (stats VMAFReport, err error) {
+	// Build up ffmpeg args
+	args := []string{
+		"-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
+		strconv.FormatFloat(float64(StatsPeriod)/float64(time.Second), 'f', -1, 64),
+	}
 	//// distorted file first
 	args = appendHWAccelArgs(args, distortedHW)
 	args = append(args,
@@ -973,13 +1491,7 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 		"-i", config.ReferencePath,
 	)
 	//// vmaf filter
-	args = append(args,
-		"-filter_complex",
-		vmafComputeGraph(
-			vmafInput{repack: distortedFormat, rgbToYUV: config.DistortedRGBToYUV},
-			vmafInput{repack: referenceFormat, rgbToYUV: config.ReferenceRGBToYUV, color: config.ReferenceColorFilter, chroma: referenceChroma},
-			pass, config.ReportPath, NbThreadsToUse),
-	)
+	args = append(args, "-filter_complex", vmafComputeGraph(distorted, reference, pass, reportPath, NbThreadsToUse))
 	//// no ffmpeg output, and no audio in it. The filter graph names the videos it reads, but
 	// ffmpeg adds an audio stream of the inputs by itself to an output that takes one, and the
 	// null output does: it was decoded to be thrown away. The vmaf command failed on a reference
@@ -995,7 +1507,7 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
 	//// ffmpeg's log of the frames whose properties are not the graph's, written to a file of its
 	// own: see WHY A CHANGE OF SIZE, PIXEL FORMAT, RANGE OR MATRIX IS AN ERROR
-	framesLog, err := os.CreateTemp(filepath.Dir(config.ReportPath), vmafFramesLogFileMask)
+	framesLog, err := os.CreateTemp(filepath.Dir(reportPath), vmafFramesLogFileMask)
 	if err != nil {
 		err = fmt.Errorf("failed to create the frames log file: %w", err)
 		return
@@ -1050,7 +1562,7 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 		return
 	}
 	// Parse report
-	if stats, err = readVMAFReport(config.ReportPath, pass); err != nil {
+	if stats, err = readVMAFReport(reportPath, pass); err != nil {
 		return
 	}
 	// see WHY THE NUMBER OF FRAMES IS CHECKED
@@ -1070,13 +1582,18 @@ type vmafInput struct {
 	rgbToYUV YUVMatrix // the matrix an RGB input is converted with (see VMAFComputeConfig.ReferenceRGBToYUV)
 	color    string    // the conversion into the colors of the other input (see VMAFComputeConfig.ReferenceColorFilter)
 	chroma   string    // the subsampling of a full chroma reference (see FullChromaToMasterFilter)
+	// relabel is what the input declares last, before libvmaf, in a PQ computation (see
+	// vmafPQRelabel): empty, its matrix is relabelled unspecified (see vmafSameMatrix).
+	relabel VMAFColors
 }
 
 // vmafInputFilters returns the filters of one input of a VMAFCompute pass, in their order: its
 // timestamps from 0, its matrix relabelled before any conversion (see WHY ONE FILTER GRAPH FOR EVERY
 // FRAME in VMAFCompute), the repack of a hardware decode, the conversion of RGB pictures to YUV, the
 // conversion of the colors, the subsampling of the chroma, then the matrix relabelled again for
-// libvmaf (see vmafSameMatrix).
+// libvmaf (see vmafSameMatrix), or in a PQ computation the colours of its relabel (see
+// vmafPQRelabel): the relabel before any conversion stays the unspecified matrix, which an RGB
+// conversion reads its matrix past.
 func vmafInputFilters(input vmafInput) string {
 	// relabelled before any conversion: see WHY ONE FILTER GRAPH FOR EVERY FRAME in VMAFCompute
 	filters := "setpts=PTS-STARTPTS," + vmafSameMatrix
@@ -1091,6 +1608,9 @@ func vmafInputFilters(input vmafInput) string {
 	}
 	if input.chroma != "" {
 		filters += "," + input.chroma
+	}
+	if relabel := input.relabel.setparams(); relabel != "" {
+		return filters + "," + relabel
 	}
 	return filters + "," + vmafSameMatrix
 }
@@ -1418,6 +1938,7 @@ func decodeVMAFReport(r io.Reader, pass vmafPass) (report VMAFReport, err error)
 	var keys vmafReportKeys
 	keys.fidelity, keys.original = pass.scoreKeys()
 	keys.banding = pass.measures.Banding
+	keys.bandingEncode = pass.bandingEncodeKey()
 	report.HasFidelity = keys.fidelity != ""
 	report.HasOriginal = keys.original != ""
 	report.HasBanding = keys.banding
@@ -1465,10 +1986,12 @@ func decodeVMAFReport(r io.Reader, pass vmafPass) (report VMAFReport, err error)
 }
 
 // vmafReportKeys are the keys a report is read on (see readVMAFReport): the report keys of the
-// scores, empty when not computed, and whether the banding feature is in the pass.
+// scores, empty when not computed, whether the banding feature is in the pass, and the key of the
+// distorted picture's CAMBI in it (see vmafPass.bandingEncodeKey).
 type vmafReportKeys struct {
 	fidelity, original string
 	banding            bool
+	bandingEncode      string
 }
 
 // decodeFrames decodes the frames of a report one by one, keeping the metrics sptenc reads.
@@ -1492,7 +2015,7 @@ func (vr *VMAFReport) decodeFrames(dec *json.Decoder, keys vmafReportKeys) (err 
 			return fmt.Errorf("frame %d: %w", frame.FrameNum, err)
 		}
 		if keys.banding {
-			if metrics.Banding.Encode, err = reportMetric(frame.Metrics, bandingEncodeKey); err != nil {
+			if metrics.Banding.Encode, err = reportMetric(frame.Metrics, keys.bandingEncode); err != nil {
 				return fmt.Errorf("frame %d: %w", frame.FrameNum, err)
 			}
 			if metrics.Banding.Source, err = reportMetric(frame.Metrics, bandingSourceKey); err != nil {
@@ -1516,7 +2039,7 @@ func (vr *VMAFReport) readPooled(pooled map[string]VMAFPooledMetric, keys vmafRe
 		return
 	}
 	if keys.banding {
-		if vr.Pooled.Banding.Encode, err = reportMetric(pooled, bandingEncodeKey); err != nil {
+		if vr.Pooled.Banding.Encode, err = reportMetric(pooled, keys.bandingEncode); err != nil {
 			return
 		}
 		if vr.Pooled.Banding.Source, err = reportMetric(pooled, bandingSourceKey); err != nil {
@@ -1548,11 +2071,12 @@ func reportMetric[V any](metrics map[string]V, key string) (value V, err error) 
 }
 
 // modelCAMBIKeys returns, sorted, the keys of the CAMBI features of a model among the metrics of a
-// report: the keys starting with "cambi" that are not the banding feature's (see readVMAFReport).
+// report: the keys starting with "cambi" that are not the banding feature's, in an SDR pass or in a
+// PQ one (see readVMAFReport).
 func modelCAMBIKeys[V any](metrics map[string]V) (keys []string) {
 	for key := range metrics {
 		switch key {
-		case bandingEncodeKey, bandingSourceKey, bandingAddedKey:
+		case bandingEncodeKey, bandingEncodeKeyPQ, bandingSourceKey, bandingAddedKey:
 		default:
 			if strings.HasPrefix(key, cambiMetricPrefix) {
 				keys = append(keys, key)

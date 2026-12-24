@@ -194,8 +194,9 @@ var encodeCommand = &cli.Command{
 		if _, err = encodeHWDecoder(cmd, ffmpeg.Encoder(requestedEncoder)); err != nil {
 			return ctx, err
 		}
-		// libvmaf must know the model: better now than once the master is done
-		if err = checkLibVMAF(ctx, cmd); err != nil {
+		// libvmaf must know the model: better now than once the master is done (and the action is
+		// told whether a forced model is an HDR one)
+		if ctx, err = checkLibVMAF(ctx, cmd); err != nil {
 			return ctx, err
 		}
 		// Check arguments
@@ -383,7 +384,7 @@ var encodeCommand = &cli.Command{
 			totalDuration = sourceStats.Format.Duration
 			// The VMAF model of the run and how it scores, checked on pictures of this size:
 			// better now than after the master
-			if setup, err = setupVMAF(ctx, cmd, bypass, resolveVMAFModel(cmd, bypass, videoStream), videoStream, true); err != nil {
+			if setup, err = setupVMAF(ctx, cmd, bypass, resolveVMAFModel(cmd, bypass, videoStream), videoStream, true, vmafPQ{}); err != nil {
 				return
 			}
 			// Detect scenes on the original file to take advantage of hw decoding
@@ -506,7 +507,7 @@ var encodeCommand = &cli.Command{
 		// The VMAF model of the run and how it scores, now that the resolution is known (a file
 		// had it set up before its master already)
 		if setup.model == "" {
-			if setup, err = setupVMAF(ctx, cmd, bypass, resolveVMAFModel(cmd, bypass, videoStream), videoStream, true); err != nil {
+			if setup, err = setupVMAF(ctx, cmd, bypass, resolveVMAFModel(cmd, bypass, videoStream), videoStream, true, vmafPQ{}); err != nil {
 				return
 			}
 		}

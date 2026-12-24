@@ -111,10 +111,8 @@ var vmafCommand = &cli.Command{
 			return ctx, err
 		}
 		// libvmaf must know the model before anything is decoded
-		if err := checkLibVMAF(ctx, cmd); err != nil {
-			return ctx, err
-		}
-		return ctx, nil
+		// (and tell the action whether a forced model is an HDR one)
+		return checkLibVMAF(ctx, cmd)
 	},
 	Action: func(ctx context.Context, cmd *cli.Command) (err error) {
 		/*
@@ -202,7 +200,7 @@ var vmafCommand = &cli.Command{
 			return fmt.Errorf("variable frame rate (VFR) content is not supported: reference frames last from %s to %s while it declares a constant frame rate (%s fps)",
 				videoStream.ShortestFrameDuration, videoStream.LongestFrameDuration, videoStream.RFrameRate)
 		}
-		setup, err := setupVMAF(ctx, cmd, bypass, resolveVMAFModel(cmd, bypass, videoStream), videoStream, false)
+		setup, err := setupVMAF(ctx, cmd, bypass, resolveVMAFModel(cmd, bypass, videoStream), videoStream, false, vmafPQ{})
 		if err != nil {
 			return err
 		}

@@ -145,7 +145,8 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 }
 
 // ComputeVMAF measures a distorted segment against its reference using ffmpeg libvmaf, in a
-// single pass: the gated VMAF score, the banding the distorted segment added, or both. A banding
+// single call: the gated VMAF score, the banding the distorted segment added, or both (in one pass,
+// or for PQ pictures the banding in a pass of its own, see ffmpeg.VMAFCompute). A banding
 // pass measures a file the search already scored: its report goes next to the VMAF one, not over
 // it.
 func (e *EncoderAdapter) ComputeVMAF(ctx context.Context, reference, distorted string, stream core.VideoStream,

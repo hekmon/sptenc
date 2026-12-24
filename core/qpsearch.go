@@ -937,8 +937,9 @@ func segmentBanding(ctx context.Context, scb QPSearchCallbacks, config QPSearchC
 	return
 }
 
-// measureSegment measures the encode of a segment at qp against the segment, in a single pass:
-// its VMAF score, the banding it added, or both (see VMAFMeasures).
+// measureSegment measures the encode of a segment at qp against the segment, in a single call:
+// its VMAF score, the banding it added, or both (see VMAFMeasures; a run scoring PQ pictures
+// measures the banding in a pass of its own, see SegmentEncoder.ComputeVMAF).
 func measureSegment(ctx context.Context, scb QPSearchCallbacks, config QPSearchConfig,
 	input string, workerID, segment, qp int, videoTrack VideoStream, measures VMAFMeasures) (
 	vmafStats VMAFStats, banding BandingStats, err error) {

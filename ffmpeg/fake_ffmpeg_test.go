@@ -35,6 +35,23 @@ const (
 	// it stands in for, and exits with status 234: what ffmpeg left when the Matroska muxer refused
 	// a stream of the remux.
 	fakeFFmpegPartial = "partial"
+	// fakeFFmpegFail prints the text of fakeFFmpegStderrEnv on its standard error and exits with
+	// status 234, ffmpeg's status when libvmaf refuses a model or the colours of its pictures.
+	fakeFFmpegFail = "fail"
+	// fakeFFmpegPasses runs a VMAF pass in the directory given: it appends the filter graph of its
+	// arguments (-filter_complex) as a line to fakePassesGraphs there, copies fakePassesBanding there
+	// to the log_path of the libvmaf filter when the graph loads no model, fakePassesScores
+	// otherwise, writes on its standard output the progress of fakePassesFrames frames, numbered
+	// from 1, as -progress does, and exits with status 0.
+	fakeFFmpegPasses = "passes"
+)
+
+// The files of fakeFFmpegPasses in its directory, and the frames it reports.
+const (
+	fakePassesGraphs  = "graphs.log"
+	fakePassesScores  = "scores.json"
+	fakePassesBanding = "banding.json"
+	fakePassesFrames  = 3
 )
 
 func TestMain(m *testing.M) {
@@ -69,10 +86,8 @@ func runFakeFFmpeg(fake, path string, args []string) int {
 	case fakeFFmpegReport:
 		var logPath string
 		for _, arg := range args {
-			if _, after, found := strings.Cut(arg, "log_path="); found {
-				if i := strings.LastIndex(after, ":n_threads="); i >= 0 {
-					logPath = vmafPathUnescaper.Replace(after[:i])
-				}
+			if found := fakeVMAFLogPath(arg); found != "" {
+				logPath = found
 			}
 		}
 		report, err := os.ReadFile(path)
@@ -84,6 +99,47 @@ func runFakeFFmpeg(fake, path string, args []string) int {
 			return 9
 		}
 		fmt.Fprint(os.Stderr, os.Getenv(fakeFFmpegStderrEnv))
+		return 0
+	case fakeFFmpegFail:
+		fmt.Fprint(os.Stderr, os.Getenv(fakeFFmpegStderrEnv))
+		return 234
+	case fakeFFmpegPasses:
+		var graph string
+		for i, arg := range args {
+			if arg == "-filter_complex" && i+1 < len(args) {
+				graph = args[i+1]
+			}
+		}
+		report := fakePassesScores
+		if strings.Contains(graph, "libvmaf=model=:") {
+			report = fakePassesBanding
+		}
+		logPath := fakeVMAFLogPath(graph)
+		graphs, err := os.OpenFile(filepath.Join(path, fakePassesGraphs), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		if err == nil {
+			_, err = fmt.Fprintln(graphs, graph)
+			if closeErr := graphs.Close(); err == nil {
+				err = closeErr
+			}
+		}
+		var content []byte
+		if err == nil {
+			content, err = os.ReadFile(filepath.Join(path, report))
+		}
+		if err == nil {
+			err = os.WriteFile(logPath, content, 0o644)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 9
+		}
+		for frame := 1; frame <= fakePassesFrames; frame++ {
+			state := "continue"
+			if frame == fakePassesFrames {
+				state = "end"
+			}
+			fmt.Printf("frame=%d\nprogress=%s\n", frame, state)
+		}
 		return 0
 	case fakeFFmpegLock:
 		// a directory is made by one call, which fails while another fake holds it
@@ -109,6 +165,17 @@ func runFakeFFmpeg(fake, path string, args []string) int {
 	}
 	fmt.Fprintf(os.Stderr, "no fake ffmpeg named %q\n", fake)
 	return 2
+}
+
+// fakeVMAFLogPath returns the log_path of the libvmaf filter of an argument, unescaped, empty when
+// the argument holds none.
+func fakeVMAFLogPath(arg string) string {
+	if _, after, found := strings.Cut(arg, "log_path="); found {
+		if i := strings.LastIndex(after, ":n_threads="); i >= 0 {
+			return vmafPathUnescaper.Replace(after[:i])
+		}
+	}
+	return ""
 }
 
 // useFakeFFmpeg makes FFMPEGBinary the fake named, working on path, for the rest of the test.

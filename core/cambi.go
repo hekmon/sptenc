@@ -141,7 +141,8 @@ type cambiOutcome struct {
 //
 // From vmafQP-1 down to qpMin. A QP the VMAF search encoded costs a banding pass on its file (the
 // search keeps them until the segment ends), and is skipped if it failed the VMAF thresholds. A new
-// one costs an encode and a single pass measuring both. The first QP passing both is kept.
+// one costs an encode and a single call measuring both (in one pass, or for a run scoring PQ
+// pictures in two, the banding in a pass of its own). The first QP passing both is kept.
 //
 // # BEST EFFORT
 //

@@ -14,9 +14,10 @@ type SegmentEncoder interface {
 	// Encode produces an encoded segment at the given QP.
 	Encode(ctx context.Context, input, output string, qp int, stream VideoStream,
 		progress func(ProgressStats), debug func(string), runtimeError func(error)) error
-	// ComputeVMAF measures a distorted segment against its reference in one pass: the VMAF
-	// score the thresholds gate, the banding the encode added, or both (see VMAFMeasures). What
-	// was not measured is returned zero.
+	// ComputeVMAF measures a distorted segment against its reference in one call: the VMAF
+	// score the thresholds gate, the banding the encode added, or both (see VMAFMeasures), in one
+	// pass, or in a pass each for a run scoring PQ pictures, which measures the banding in a pass of
+	// its own. What was not measured is returned zero.
 	ComputeVMAF(ctx context.Context, reference, distorted string, stream VideoStream, measures VMAFMeasures,
 		progress func(ProgressStats), debug func(string), runtimeError func(error)) (VMAFStats, BandingStats, error)
 	// ProbeStream extracts video stream information from a media file: its metadata only, no
