@@ -22,7 +22,8 @@ var checkCommand = &cli.Command{
 	Usage:   "Check that third-party tools are present and usable",
 	Description: "Check that required external tools are available and functional:\n" +
 		"  * ffmpeg (with at least one encoder and libvmaf 3.2.0 or newer: the VMAF v1 models\n" +
-		"    are loaded for real, on two frames ffmpeg generates by itself)\n" +
+		"    are loaded for real, on two frames ffmpeg generates by itself; the HDR models, which\n" +
+		"    PQ sources need, are listed after them and leave the status to the others)\n" +
 		"  * ffprobe\n" +
 		"  * mkvpropedit",
 	Action: func(ctx context.Context, cmd *cli.Command) (err error) {
@@ -54,7 +55,10 @@ var checkCommand = &cli.Command{
 		mkvpropeditRows := buildTableRows(mkvpropeditVersion, mkvpropeditErr, nil)
 		// Check ffmpeg
 		ffmpegVersion, ffmpegErr := ffmpeg.GetFFMPEGVersion(ctx)
-		var ffmpegDetails [][2]string
+		var (
+			ffmpegDetails [][2]string
+			hdrReasons    []string
+		)
 		if ffmpegErr == nil {
 			// Check filters first (core of the program)
 			filters, filtErr := ffmpeg.GetFilters(ctx)
@@ -84,6 +88,10 @@ var checkCommand = &cli.Command{
 						ffmpegDetails = append(ffmpegDetails, [2]string{model.String(), boolToEmoji(true) + " (libvmaf " + libvmafVersion + ")"})
 					}
 				}
+				// The HDR models, which only PQ sources need: their status is not the command's
+				hdrRows, reasons := checkHDRModels(ctx)
+				ffmpegDetails = append(ffmpegDetails, hdrRows...)
+				hdrReasons = reasons
 			}
 			// Check encoders
 			var encErr error
@@ -117,6 +125,12 @@ var checkCommand = &cli.Command{
 		maxLabelWidth := maxLabelLen(ffprobeRows, mkvpropeditRows, ffmpegRows)
 		renderCheckTable("🔍  ffprobe", ffprobeRows, maxLabelWidth)
 		renderCheckTable("🎬  ffmpeg", ffmpegRows, maxLabelWidth)
+		if len(hdrReasons) > 0 {
+			for _, reason := range hdrReasons {
+				fmt.Println(reason)
+			}
+			fmt.Println()
+		}
 		renderCheckTable("📦  mkvpropedit", mkvpropeditRows, maxLabelWidth)
 		// Print encoder availability tables
 		if ffmpegOK {
@@ -134,6 +148,56 @@ var checkCommand = &cli.Command{
 		}
 		return nil
 	},
+}
+
+// checkHDRModels returns the rows of check for the HDR models sptenc selects (see
+// ffmpeg.VMAFHDRModels), each probed for real on two frames declaring the colours of HDR10 (see
+// ffmpeg.VMAFHDRProbeColors): available, with the version of libvmaf, or not, and then the reasons,
+// printed under the table, one line per reason naming the models it holds for (see
+// ffmpeg.VMAFHDRModelError).
+//
+// # WHY THEY DO NOT DECIDE THE STATUS
+//
+// Only PQ sources need them, and no release of ffmpeg runs them (an ffmpeg built from its master after
+// 2026-10-27 does, its libvmaf carrying them): an ffmpeg without them encodes SDR sources as it did,
+// which is what the status says. encode and vmaf refuse a PQ source on such an ffmpeg before any long
+// step, saying what is needed.
+//
+// # WHY THE REASON IS UNDER THE TABLE, NOT IN ITS ROW
+//
+// A reason says what the HDR models need, a sentence of some 250 characters, and the table pads every
+// row of its column to its widest cell, its cells not wrapping: in the row, every line of the ffmpeg
+// table, the encoders' and the SDR models' included, was padded to that width on an ffmpeg without
+// them (9.0.2), wrapping into several lines each in a terminal narrower than that. Under the table
+// the sentence wraps as text, and is said once for both models when it is the same.
+func checkHDRModels(ctx context.Context) (rows [][2]string, reasons []string) {
+	var (
+		order  []string
+		models = make(map[string][]string)
+	)
+	for _, model := range ffmpeg.VMAFHDRModels {
+		libvmafVersion, err := ffmpeg.VMAFProbe(ctx, ffmpeg.VMAFProbeConfig{
+			Model:     model,
+			Measures:  ffmpeg.VMAFMeasures{Original: true},
+			HDRModel:  true,
+			Colors:    ffmpeg.VMAFHDRProbeColors,
+			ReportDir: os.TempDir(),
+		})
+		if err != nil {
+			rows = append(rows, [2]string{model.String(), boolToEmoji(false) + " (see below)"})
+			reason := ffmpeg.VMAFHDRModelError(ffmpeg.VMAFHDRProbeColors, err).Error()
+			if _, seen := models[reason]; !seen {
+				order = append(order, reason)
+			}
+			models[reason] = append(models[reason], model.String())
+			continue
+		}
+		rows = append(rows, [2]string{model.String(), boolToEmoji(true) + " (libvmaf " + libvmafVersion + ")"})
+	}
+	for _, reason := range order {
+		reasons = append(reasons, fmt.Sprintf("  %s not available: %s", strings.Join(models[reason], " and "), reason))
+	}
+	return
 }
 
 func computeStatus(ffprobeOK, ffmpegOK, mkvpropeditOK, hasLibvmaf, hasAnyEncoder bool) (status, emoji string) {

@@ -448,3 +448,103 @@ func TestSetupVMAFRefusesTheOtherFamily(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckListsTheHDRModels runs check for real three times: on the programs of the PATH, then
+// given the fakes of ffmpeg and ffprobe (fakeFFmpegAliasesEnv) first in its PATH and as its working
+// directory, where it finds them on Windows. With the HDR models' names standing for a model no
+// libvmaf knows, both are listed not available, with what they need said once under the table;
+// with their names standing for vmaf_v1.0.16_3d0h, which scores the probe's pictures, both are
+// listed available with the version of libvmaf. Each time the status, its line and the exit
+// status, are those of the run on the programs of the PATH: the SDR models' and the rest's. The test
+// skips where check lists no VMAF model, ffmpeg having no libvmaf.
+func TestCheckListsTheHDRModels(t *testing.T) {
+	if _, err := exec.LookPath(ffmpeg.FFMPEGBinary); err != nil {
+		t.Skipf("%s not found: %s", ffmpeg.FFMPEGBinary, err)
+	}
+	type run struct {
+		output string
+		status string
+		failed bool
+	}
+	check := func(dir string) (r run) {
+		t.Helper()
+		var env []string
+		if dir != "" {
+			env = append(env, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		}
+		cmd := sptencCommand(t.Context(), env, "check")
+		cmd.Dir = dir
+		output, err := cmd.CombinedOutput()
+		r.output, r.failed = string(output), err != nil
+		var exit *exec.ExitError
+		if err != nil && !errors.As(err, &exit) {
+			t.Fatalf("check did not run: %s\n%s", err, output)
+		}
+		for line := range strings.SplitSeq(r.output, "\n") {
+			if strings.Contains(line, "Status:") {
+				r.status = strings.TrimSpace(line)
+			}
+		}
+		if r.status == "" {
+			t.Fatalf("check printed no status:\n%s", output)
+		}
+		return
+	}
+	// the row of a model, its label then what is said of it
+	row := func(output string, model ffmpeg.VMAFModel) string {
+		for line := range strings.SplitSeq(output, "\n") {
+			if label, value, found := strings.Cut(line, "│"); found && strings.TrimSpace(label) == model.String() {
+				return strings.TrimSpace(value)
+			}
+		}
+		return ""
+	}
+	plain := check("")
+	if row(plain.output, ffmpeg.VMAFModelFHD) == "" {
+		t.Skipf("check lists no VMAF model, %s having no libvmaf:\n%s", ffmpeg.FFMPEGBinary, plain.output)
+	}
+	const missing = "sptenc_test_no_such_model"
+	for _, tc := range []struct {
+		name      string
+		stands    string
+		available bool
+	}{
+		{name: "not available", stands: missing},
+		{name: "available", stands: string(ffmpeg.VMAFModelFHD), available: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var aliases []string
+			for _, model := range ffmpeg.VMAFHDRModels {
+				aliases = append(aliases, string(model)+"="+tc.stands)
+			}
+			_, dir, _ := aliasFFmpeg(t, aliases...)
+			got := check(dir)
+			if got.status != plain.status || got.failed != plain.failed {
+				t.Errorf("want the status of check on the programs of the PATH, %q (failed: %t), got %q (failed: %t):\n%s",
+					plain.status, plain.failed, got.status, got.failed, got.output)
+			}
+			for _, model := range ffmpeg.VMAFHDRModels {
+				value := row(got.output, model)
+				switch {
+				case tc.available && !strings.HasPrefix(value, "✅ (libvmaf "):
+					t.Errorf("want %s listed available with the version of libvmaf, got %q:\n%s", model, value, got.output)
+				case !tc.available && value != "❌ (see below)":
+					t.Errorf("want %s listed not available, its reason under the table, got %q:\n%s", model, value, got.output)
+				}
+			}
+			reason := ffmpeg.VMAFHDRModelError(ffmpeg.VMAFHDRProbeColors, ffmpeg.ErrVMAFModelUnavailable).Error()
+			var said int
+			for line := range strings.SplitSeq(got.output, "\n") {
+				if strings.Contains(line, reason) {
+					said++
+					if want := "  " + string(ffmpeg.VMAFHDRModels[0]) + " and " + string(ffmpeg.VMAFHDRModels[1]) + " not available: " + reason; line != want {
+						t.Errorf("want the line %q, got %q", want, line)
+					}
+				}
+			}
+			if want := map[bool]int{true: 0, false: 1}[tc.available]; said != want {
+				t.Errorf("want what the HDR models need said %d time(s), said %d:\n%s", want, said, got.output)
+			}
+		})
+	}
+}
