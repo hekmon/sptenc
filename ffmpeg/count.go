@@ -180,9 +180,6 @@ func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFram
 const (
 	countFramesMetadataKey = "sptenc"
 	metadataPTSKey         = "pts:"
-	logLevelError          = "[error]"
-	logLevelFatal          = "[fatal]"
-	logLevelPanic          = "[panic]"
 )
 
 // countFramesLogs measures how long frames last out of the ffmpeg logs. Each decoded frame is
@@ -199,7 +196,9 @@ const (
 //
 // The rest of the logs is the usual ffmpeg chatter at the info level, ignored, except for the
 // lines flagged as errors by the level prefix ffmpeg was asked for: these are reported, as the
-// standard error output of the other ffmpeg commands (run at the error level) is.
+// standard error output of the other ffmpeg commands (run at the error level) is. A line without a
+// level continues the message before it and is reported with it when that message is an error (see
+// ffmpegLineLevels): it was dropped as chatter.
 func countFramesLogs(ffmpegOutput io.ReadCloser, runtimeError func(error)) (nbDurations int, shortest, longest time.Duration) {
 	defer ffmpegOutput.Close()
 	scanner := bufio.NewScanner(ffmpegOutput)
@@ -207,8 +206,10 @@ func countFramesLogs(ffmpegOutput io.ReadCloser, runtimeError func(error)) (nbDu
 		previousTime      time.Duration
 		previousTimeKnown bool
 	)
+	levels := ffmpegLineLevels{}
 	for scanner.Scan() {
 		line := scanner.Text()
+		level := levels.of(line)
 		switch {
 		case strings.Contains(line, metadataMarker) && strings.Contains(line, metadataFrameKey):
 			frameTime, known, parseErr := parseMetadataPTS(line)
@@ -233,7 +234,7 @@ func countFramesLogs(ffmpegOutput io.ReadCloser, runtimeError func(error)) (nbDu
 				nbDurations++
 			}
 			previousTime, previousTimeKnown = frameTime, true
-		case strings.Contains(line, logLevelError), strings.Contains(line, logLevelFatal), strings.Contains(line, logLevelPanic):
+		case level == "error", level == "fatal", level == "panic":
 			if runtimeError != nil {
 				runtimeError(errors.New(line))
 			}

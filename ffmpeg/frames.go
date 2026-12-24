@@ -148,7 +148,9 @@ type FeedFramesConfig struct {
 // those of the extraction the detector was validated on. A change prints two warnings, the line
 // pictureChange reads and "Changing video frame properties on the fly is not supported by all
 // filters". The warnings other than the change lines go to Debug, so that a normal run stays
-// silent; errors, and any line without a level, go to RuntimeError as stderrForwarder does.
+// silent; errors go to RuntimeError as stderrForwarder does, and a line without a level goes where
+// the line before it went, being the rest of its message (see ffmpegLineLevels), to RuntimeError
+// when no line came before it.
 //
 // # WHY FFMPEG IS KILLED
 //
@@ -329,18 +331,22 @@ func FeedFrames(ctx context.Context, config FeedFramesConfig) (frames int, err e
 // feedFramesLogs reads the logs of FeedFrames' ffmpeg (-loglevel level+warning) and returns the
 // first change of the frames properties pictureChange refuses, after reading every line. The other
 // warnings go to debug, the errors and the lines without a level to runtimeError: see WHY THE
-// WARNING LEVEL in FeedFrames.
+// WARNING LEVEL in FeedFrames. A line without a level is the continuation of the line before it,
+// and goes where that line went (see ffmpegLineLevels); a first line without one goes to
+// runtimeError.
 func feedFramesLogs(ffmpegOutput io.ReadCloser, debug func(string), runtimeError func(error)) (err error) {
 	defer ffmpegOutput.Close()
 	scanner := bufio.NewScanner(ffmpegOutput)
+	levels := ffmpegLineLevels{}
 	for scanner.Scan() {
 		line := scanner.Text()
+		level := levels.of(line)
 		switch {
 		case strings.Contains(line, graphPropertiesMarker) && strings.Contains(line, framePropertiesMarker):
 			if changeErr := pictureChange(line); changeErr != nil && err == nil {
 				err = changeErr
 			}
-		case ffmpegLogLevel(line) == "warning":
+		case level == "warning":
 			if debug != nil {
 				debug(line)
 			}
@@ -356,8 +362,36 @@ func feedFramesLogs(ffmpegOutput io.ReadCloser, debug func(string), runtimeError
 	return
 }
 
+// ffmpegLineLevels gives the lines ffmpeg logged with -loglevel level+... their level, one line
+// after the other.
+//
+// # WHY A LINE WITHOUT A LEVEL TAKES THE LEVEL OF THE LINE BEFORE IT
+//
+// ffmpeg prints the context and the level at the start of a message, and a message holding a line
+// break prints its next lines without them: libavformat warns of an attachment of a codec it does
+// not know (a font declared font/ttf in a Matroska file) on two lines, ffmpeg 9.0.2 and the master
+// build of 2026-12 (N-130592) alike,
+//
+//	[in#0/matroska,webm @ 0x55a4a4a30dc0] [warning] Could not find codec parameters for stream 1 (Attachment: none): unknown codec
+//	Consider increasing the value for the 'analyzeduration' (0) and 'probesize' (5000000) options
+//
+// and the second line, read as a line without a level, was printed as an error by every detection
+// of such a source (encode, split). A line without a level is the rest of the message before it.
+// A first line without one has no message before it: its level stays empty.
+type ffmpegLineLevels struct {
+	previous string
+}
+
+// of returns the level of line: its own, or the level of the line before it when it has none.
+func (levels *ffmpegLineLevels) of(line string) string {
+	if level := ffmpegLogLevel(line); level != "" {
+		levels.previous = level
+	}
+	return levels.previous
+}
+
 // ffmpegLogLevel returns the level of a line ffmpeg logged with -loglevel level+..., empty when it
-// has none. The level comes after the context, when there is one:
+// has none (see ffmpegLineLevels for the lines continuing a message). The level comes after the context, when there is one:
 //
 //	[swscaler @ 0x75f2ad4000] [warning] deprecated pixel format used, make sure you did set range correctly
 //	[error] Unrecognized option 'hwaccel videotoolbox'.

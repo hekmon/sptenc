@@ -72,6 +72,43 @@ func feedFramesBytes(t *testing.T, path string, videoToolbox bool) (frames int, 
 	return frames, w.frames.Bytes()
 }
 
+// TestFeedFramesFontAttachment feeds for real the frames of a Matroska file holding a font declared
+// font/ttf, an attachment of a codec ffmpeg does not know, which it warns of on two lines, the
+// second one without a level: no runtime error, both lines given to debug. The second line was
+// printed as an error by every detection of such a source.
+func TestFeedFramesFontAttachment(t *testing.T) {
+	if _, err := exec.LookPath(FFMPEGBinary); err != nil {
+		t.Skipf("%s not found: %s", FFMPEGBinary, err)
+	}
+	dir := t.TempDir()
+	font := filepath.Join(dir, "font.ttf")
+	if err := os.WriteFile(font, []byte("a font file of the test"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	clip := filepath.Join(dir, "font.mkv")
+	if output, err := exec.CommandContext(t.Context(), FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24", "-t", "0.5", "-c:v", "ffv1",
+		"-attach", font, "-metadata:s:t:0", "mimetype=font/ttf", "-metadata:s:t:0", "filename=font.ttf", clip).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %s\n%s", err, output)
+	}
+	var debugs []string
+	frames, err := FeedFrames(t.Context(), FeedFramesConfig{
+		Path: clip, Width: feedFramesTestWidth, Height: feedFramesTestHeight, Output: io.Discard,
+		Debug:        func(msg string) { debugs = append(debugs, msg) },
+		RuntimeError: func(err error) { t.Errorf("unexpected runtime error: %s", err) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frames != 12 {
+		t.Errorf("expected 12 frames, got %d", frames)
+	}
+	if joined := strings.Join(debugs, "\n"); !strings.Contains(joined, "Could not find codec parameters") ||
+		!strings.Contains(joined, "\nConsider increasing the value for the 'analyzeduration'") {
+		t.Errorf("expected both lines of the warning given to debug, got:\n%s", joined)
+	}
+}
+
 // TestFeedFramesCount feeds for real the frames of files whose timestamps do not fill the timeline
 // at a constant rate: an MP4 whose video starts 0.5 s after its audio, and a Matroska file missing
 // 12 frames in its middle. The frames written are those CountFrames counts (240 and 228), each of
@@ -551,7 +588,10 @@ func TestFeedFramesVideoToolbox(t *testing.T) {
 }
 
 // Lines of ffmpeg n9.0.1 at -loglevel level+warning: the changes pictureChange refuses fail the
-// feed, the other warnings go to debug, the errors and the lines without a level to runtimeError.
+// feed, the other warnings go to debug, the errors to runtimeError. A line without a level goes
+// where the line before it went: after a warning to debug (the second line of libavformat's warning
+// on an attachment of a codec it does not know, ffmpeg 9.0.2), after an error to runtimeError, and
+// first to runtimeError.
 func TestFeedFramesLogs(t *testing.T) {
 	const (
 		accepted = "[graph -1 input from stream 0:0 @ 0x7a97025bc0] [warning] filter context - w: 320 h: 240 fmt: 0 csp: unknown range: unknown alpha: unspecified, incoming frame - w: 320 h: 240 fmt: 0 csp: bt709 range: tv alpha: unspecified pts_time: 0.583333"
@@ -561,6 +601,8 @@ func TestFeedFramesLogs(t *testing.T) {
 		decoder  = "[mpeg2video @ 0x74d8c51500] [error] Failed setup for format videotoolbox_vld: hwaccel initialisation returned error."
 		noCtx    = "[error] Unrecognized option 'hwaccel videotoolbox'."
 		noLevel  = "some library writing to stderr"
+		unknown  = "[in#0/matroska,webm @ 0x64b1662cbf00] [warning] Could not find codec parameters for stream 1 (Attachment: none): unknown codec"
+		consider = "Consider increasing the value for the 'analyzeduration' (0) and 'probesize' (5000000) options"
 	)
 	for name, tc := range map[string]struct {
 		lines            []string
@@ -571,6 +613,9 @@ func TestFeedFramesLogs(t *testing.T) {
 		"change refused":  {[]string{onTheFly, refused, accepted}, true, 1, 0},
 		"warnings":        {[]string{scaler}, false, 1, 0},
 		"errors":          {[]string{decoder, noCtx, noLevel}, false, 0, 3},
+		"no level first":  {[]string{noLevel, scaler}, false, 1, 1},
+		"a warning on two lines, then an error on two lines": {[]string{unknown, consider, decoder, consider}, false, 2, 2},
+		"a warning on two lines after a change":              {[]string{onTheFly, accepted, unknown, consider}, false, 3, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var debugs, runtimes int

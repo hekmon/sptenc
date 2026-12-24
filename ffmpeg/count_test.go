@@ -11,7 +11,9 @@ import (
 // Real (shortened) ffmpeg 9.0.1 logs of a CountFrames run on a 24 fps Matroska file: the usual
 // chatter at the info level, then two lines per frame printed by the metadata filter. Times are
 // rounded to the millisecond by the container: 41 or 42 ms apart. One frame has no timestamp,
-// one line is an error to report.
+// one line is an error to report. Two messages of two lines, whose second line has no level, as
+// ffmpeg prints a message holding a line break: a warning of ffmpeg 9.0.2 (an attachment of a codec
+// it does not know), and an error written for the test.
 const countFramesSampleLogs = `[info] ffmpeg stats and -progress period set to 0.1.
 [info] Input #0, matroska,webm, from 'clip.mkv':
 [info]   Duration: 00:00:02.02, start: 0.000000, bitrate: 177 kb/s
@@ -26,6 +28,10 @@ const countFramesSampleLogs = `[info] ffmpeg stats and -progress period set to 0
 [Parsed_metadata_2 @ 0x79954061c0] [info] frame:2    pts:83000   pts_time:0.083
 [Parsed_metadata_2 @ 0x79954061c0] [info] sptenc=1
 [h264 @ 0x7995406000] [error] concealing 6 DC, 6 AC, 6 MV errors in P frame
+[in#0/matroska,webm @ 0x7995404100] [warning] Could not find codec parameters for stream 1 (Attachment: none): unknown codec
+Consider increasing the value for the 'analyzeduration' (0) and 'probesize' (5000000) options
+[h264 @ 0x7995406000] [error] a message of two lines,
+whose second line has no level
 [Parsed_metadata_2 @ 0x79954061c0] [info] frame:3    pts:125000  pts_time:0.125
 [Parsed_metadata_2 @ 0x79954061c0] [info] sptenc=1
 [Parsed_metadata_2 @ 0x79954061c0] [info] frame:4    pts:NOPTS   pts_time:NOPTS
@@ -53,9 +59,11 @@ func TestCountFramesLogs(t *testing.T) {
 	if stream.NbReadFrames != 7 || !stream.IsConstantFrameRate() {
 		t.Errorf("a 24 fps Matroska stream must be seen as a constant frame rate one: %+v", stream)
 	}
-	// Only the error line is reported, the info chatter is not
-	if len(reported) != 1 || !strings.Contains(reported[0].Error(), "concealing 6 DC") {
-		t.Errorf("expected the error line to be reported alone, got %v", reported)
+	// Only the error lines are reported, the second line of the error with them; the info
+	// chatter and the warning, its second line included, are not
+	if len(reported) != 3 || !strings.Contains(reported[0].Error(), "concealing 6 DC") ||
+		!strings.Contains(reported[1].Error(), "a message of two lines") || reported[2].Error() != "whose second line has no level" {
+		t.Errorf("expected the error lines to be reported alone, got %v", reported)
 	}
 	// No callback must not be an issue
 	if nb, _, _ := countFramesLogs(io.NopCloser(strings.NewReader(countFramesSampleLogs)), nil); nb != 4 {
