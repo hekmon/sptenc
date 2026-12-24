@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,6 +60,20 @@ const (
 	VMAFModelV0FHDNEG VMAFModel = "vmaf_v0.6.1neg"
 	VMAFModelV0UHD    VMAFModel = "vmaf_4k_v0.6.1"
 	VMAFModelV0UHDNEG VMAFModel = "vmaf_4k_v0.6.1neg"
+	// VMAFModelHDRFHD predicts the viewing condition of VMAFModelFHD for HDR pictures coded
+	// with the PQ transfer: the HDR model sptenc selects below 2160 lines (see VMAFHDRModels).
+	VMAFModelHDRFHD VMAFModel = "hdr_vmaf_v1.1.8_3d0h"
+	// VMAFModelHDRUHD predicts the viewing condition of VMAFModelUHD for HDR pictures coded
+	// with the PQ transfer: the HDR model sptenc selects from 2160 lines.
+	VMAFModelHDRUHD VMAFModel = "hdr_vmaf_v1.1.8_1d5h_2160"
+	// The other HDR models of libvmaf, never selected: named for the messages of a run that
+	// forces one (see VMAFHDRForcedModels).
+	VMAFModelHDRPhone     VMAFModel = "hdr_vmaf_v1.1.8_5d0h"
+	VMAFModelHDRUHDFar    VMAFModel = "hdr_vmaf_v1.1.8_3d0h_2160"
+	VMAFModelHDRFHDHFR    VMAFModel = "hdr_vmaf_v1.1.8_hfr_3d0h"
+	VMAFModelHDRUHDHFR    VMAFModel = "hdr_vmaf_v1.1.8_hfr_1d5h_2160"
+	VMAFModelHDRPhoneHFR  VMAFModel = "hdr_vmaf_v1.1.8_hfr_5d0h"
+	VMAFModelHDRUHDFarHFR VMAFModel = "hdr_vmaf_v1.1.8_hfr_3d0h_2160"
 )
 
 // VMAFModels lists the models sptenc selects, from the height of the source (see
@@ -80,6 +95,24 @@ var VMAFForcedModels = []VMAFModel{VMAFModelPhone, VMAFModelUHDFar,
 // were measured, or like a v0.1.0 encode.
 var VMAFV0Models = []VMAFModel{VMAFModelV0FHD, VMAFModelV0FHDNEG, VMAFModelV0UHD, VMAFModelV0UHDNEG}
 
+// VMAFHDRModels lists the HDR models sptenc selects for a source coded with the PQ transfer, from
+// its height (see SelectVMAFModel): the viewing conditions of VMAFModels. libvmaf converts both
+// pictures of an HDR model from the range, primaries, transfer and matrix each one declares, and
+// its SDR models score PQ pictures as if they were SDR ones, which is not meaningful (Netflix's
+// resource/doc/models_v1.md): a PQ source is scored with a model of this family. The HDR models
+// are in libvmaf's master since 2026-10-26 and in none of its tagged releases (v3.2.1 the latest
+// read), and they refuse pictures whose colours are not declared: an ffmpeg runs them only when its
+// libvmaf filter passes the colours of the frames to libvmaf, which its master does since
+// 2026-10-27 and its release branches read, up to 9.1, do not.
+var VMAFHDRModels = []VMAFModel{VMAFModelHDRFHD, VMAFModelHDRUHD}
+
+// VMAFHDRForcedModels lists the other HDR models libvmaf builds in, which sptenc never selects,
+// for the reasons of VMAFForcedModels: the viewing conditions of its phone and 4K at 3 picture
+// heights models (a 1080p display at 5 picture heights, a 2160p one at 3, which scores up to 110),
+// and the high frame rate variants. Kept apart from VMAFForcedModels, which lists the SDR ones.
+var VMAFHDRForcedModels = []VMAFModel{VMAFModelHDRPhone, VMAFModelHDRUHDFar,
+	VMAFModelHDRFHDHFR, VMAFModelHDRUHDHFR, VMAFModelHDRPhoneHFR, VMAFModelHDRUHDFarHFR}
+
 // IsV0 reports whether the model is one of the v0 models (see VMAFV0Models).
 func (m VMAFModel) IsV0() bool {
 	for _, candidate := range VMAFV0Models {
@@ -88,6 +121,14 @@ func (m VMAFModel) IsV0() bool {
 		}
 	}
 	return false
+}
+
+// IsHDR reports whether the model is one of the HDR models sptenc knows (see VMAFHDRModels and
+// VMAFHDRForcedModels), made for pictures coded with the PQ transfer. A model sptenc does not
+// know answers false whatever its name: only libvmaf can tell which pictures it takes, not a
+// prefix of its name.
+func (m VMAFModel) IsHDR() bool {
+	return slices.Contains(VMAFHDRModels, m) || slices.Contains(VMAFHDRForcedModels, m)
 }
 
 // vmafModelNameRe is what a model name may be made of: it is written into an ffmpeg filter
@@ -105,8 +146,8 @@ func (m VMAFModel) Valid() bool {
 	return vmafModelNameRe.MatchString(string(m))
 }
 
-// Description returns the viewing condition the model predicts, empty for a model sptenc does
-// not know.
+// Description returns the viewing condition the model predicts, led by "HDR (PQ)" for an HDR
+// model (see IsHDR), empty for a model sptenc does not know.
 func (m VMAFModel) Description() string {
 	switch m {
 	case VMAFModelFHD:
@@ -133,20 +174,40 @@ func (m VMAFModel) Description() string {
 		return "2160p display at 1.5 picture heights"
 	case VMAFModelV0UHDNEG:
 		return "2160p display at 1.5 picture heights, no enhancement gain"
+	case VMAFModelHDRFHD:
+		return "HDR (PQ), 1080p display at 3 picture heights"
+	case VMAFModelHDRUHD:
+		return "HDR (PQ), 2160p display at 1.5 picture heights"
+	case VMAFModelHDRPhone:
+		return "HDR (PQ), 1080p display at 5 picture heights"
+	case VMAFModelHDRUHDFar:
+		return "HDR (PQ), 2160p display at 3 picture heights, scored up to 110"
+	case VMAFModelHDRFHDHFR:
+		return "HDR (PQ), 1080p display at 3 picture heights, high frame rate"
+	case VMAFModelHDRUHDHFR:
+		return "HDR (PQ), 2160p display at 1.5 picture heights, high frame rate"
+	case VMAFModelHDRPhoneHFR:
+		return "HDR (PQ), 1080p display at 5 picture heights, high frame rate"
+	case VMAFModelHDRUHDFarHFR:
+		return "HDR (PQ), 2160p display at 3 picture heights, high frame rate, scored up to 110"
 	default:
 		return ""
 	}
 }
 
 // displayHeight returns the height of the display the model predicts: 2160 for the 4K models,
-// 1080 for the others (the phone ones included), 0 for a model sptenc does not know.
+// 1080 for the others (the phone ones included), 0 for a model sptenc does not know. The HDR
+// models' are the ones their files in libvmaf declare (adm_ref_display_height), the same as the SDR
+// model of the same name's.
 func (m VMAFModel) displayHeight() int {
 	switch m {
 	case VMAFModelUHD, VMAFModelUHDFar, VMAFModelUHDHFR, VMAFModelUHDFarHFR,
-		VMAFModelV0UHD, VMAFModelV0UHDNEG:
+		VMAFModelV0UHD, VMAFModelV0UHDNEG,
+		VMAFModelHDRUHD, VMAFModelHDRUHDFar, VMAFModelHDRUHDHFR, VMAFModelHDRUHDFarHFR:
 		return Height4K
 	case VMAFModelFHD, VMAFModelPhone, VMAFModelFHDHFR, VMAFModelPhoneHFR,
-		VMAFModelV0FHD, VMAFModelV0FHDNEG:
+		VMAFModelV0FHD, VMAFModelV0FHDNEG,
+		VMAFModelHDRFHD, VMAFModelHDRPhone, VMAFModelHDRFHDHFR, VMAFModelHDRPhoneHFR:
 		return 1080
 	default:
 		return 0
@@ -154,20 +215,29 @@ func (m VMAFModel) displayHeight() int {
 }
 
 // SelectVMAFModel returns the model matching the resolution of a source: the 4K model from
-// 2160 lines up, the 1080p model below.
-func SelectVMAFModel(height int) VMAFModel {
-	if height >= Height4K {
+// 2160 lines up, the 1080p model below, of the HDR family (see VMAFHDRModels) for a source coded
+// with the PQ transfer (pq), of the SDR one (see VMAFModels) otherwise.
+func SelectVMAFModel(height int, pq bool) VMAFModel {
+	switch {
+	case pq && height >= Height4K:
+		return VMAFModelHDRUHD
+	case pq:
+		return VMAFModelHDRFHD
+	case height >= Height4K:
 		return VMAFModelUHD
+	default:
+		return VMAFModelFHD
 	}
-	return VMAFModelFHD
 }
 
 // ResolutionMismatch explains why the model is not made for the display of a source of the
 // given height (see SelectVMAFModel), an empty string when it is, or when sptenc does not know
-// the model. Only the display is compared: the viewing distance and the frame rate of a forced
-// model are the user's choice.
+// the model. Only the display is compared, and the model named in the explanation is the one of
+// the model's own family, SDR or HDR (see IsHDR): the viewing distance and the frame rate of a
+// forced model are the user's choice, and whether its family is the source's is not a question
+// of resolution.
 func (m VMAFModel) ResolutionMismatch(height int) string {
-	expected := SelectVMAFModel(height)
+	expected := SelectVMAFModel(height, m.IsHDR())
 	if display := m.displayHeight(); display == 0 || display == expected.displayHeight() {
 		return ""
 	}

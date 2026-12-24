@@ -226,7 +226,9 @@ func resolveVMAFModel(cmd *cli.Command, out io.Writer, stream *ffmpeg.FFProbeBin
 		}
 		return model
 	}
-	model := ffmpeg.SelectVMAFModel(stream.Height)
+	// the SDR family whatever the transfer: encode refuses an HDR source before its model is
+	// resolved (see checkSDRSource), vmaf scores it with an SDR model and says so (see hdrWarning)
+	model := ffmpeg.SelectVMAFModel(stream.Height, false)
 	fmt.Fprintf(out, "VMAF model %s selected for the %dp source (%s), use --%s to force another one\n",
 		model, stream.Height, model.Description(), vmafModelFlagName)
 	return model

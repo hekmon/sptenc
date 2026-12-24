@@ -236,10 +236,12 @@ func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpe
 
 // hdrWarning says which of the two inputs of vmaf declare an HDR transfer, given the transfers
 // each declares, one at least an HDR one (see isHDRTransfer), and what their score is worth with the
-// run's model, and their banding when the run measures it (banding): see planVMAFColors. Every model
-// sptenc knows (a description, see ffmpeg.VMAFModel.Description) is an SDR one, the v1.0.16 and
-// v0.6.1 models; of a model it does not know, a model made for HDR pictures among them, it says
-// nothing it can not tell.
+// run's model, and their banding when the run measures it (banding): see planVMAFColors. A model
+// sptenc knows (a description, see ffmpeg.VMAFModel.Description) that is not an HDR one (see
+// ffmpeg.VMAFModel.IsHDR) is an SDR one, the v1.0.16 and v0.6.1 models, and is called so; of any
+// other model it says nothing it can not tell. An HDR model sptenc knows gets the sentence of a
+// model it does not know: vmaf never reaches this warning with one, checkLibVMAF's probe of a
+// forced model, on pictures declaring no colours, failing on an HDR model, which refuses them.
 func hdrWarning(referenceTransfer, distortedTransfer string, model ffmpeg.VMAFModel, banding bool) string {
 	var who string
 	switch referenceHDR, distortedHDR := isHDRTransfer(referenceTransfer), isHDRTransfer(distortedTransfer); {
@@ -254,7 +256,7 @@ func hdrWarning(referenceTransfer, distortedTransfer string, model ffmpeg.VMAFMo
 		who = "the distorted video declares " + describeHDRTransfer(distortedTransfer) + ", an HDR one"
 	}
 	var worth string
-	if model.Description() != "" {
+	if model.Description() != "" && !model.IsHDR() {
 		worth = fmt.Sprintf("%s is an SDR model, whose scores on HDR pictures are not meaningful", model)
 	} else {
 		worth = fmt.Sprintf("sptenc does not know %s: an SDR model scores HDR pictures as if they were SDR, a result that is not meaningful, which only a model made for them avoids", model)

@@ -730,6 +730,7 @@ func TestPlanVMAFColors(t *testing.T) {
 		referenceRGBToYUV, distortedRGBToYUV ffmpeg.YUVMatrix
 		filter                               string // empty: none, else the exact filter
 		says                                 []string
+		never                                []string // said by no warning
 		refusal                              string
 		model                                ffmpeg.VMAFModel // empty: vmaf_v1.0.16_3d0h
 		noBanding                            bool             // the run measures no banding
@@ -777,8 +778,11 @@ func TestPlanVMAFColors(t *testing.T) {
 				"the distorted video declares no transfer, where the reference declares smpte2084"}},
 		{name: "HDR files, a v0 model measuring no banding", reference: pq, distorted: pq, model: ffmpeg.VMAFModelV0FHD, noBanding: true,
 			says: []string{"the reference and the distorted video declare the smpte2084 transfer (PQ), an HDR one: vmaf_v0.6.1 is an SDR model, whose scores on HDR pictures are not meaningful. They are computed"}},
-		{name: "HDR files, a model sptenc does not know", reference: pq, distorted: pq, model: "hdr_vmaf_v1.1.8_3d0h",
-			says: []string{"the reference and the distorted video declare the smpte2084 transfer (PQ), an HDR one: sptenc does not know hdr_vmaf_v1.1.8_3d0h: an SDR model scores HDR pictures as if they were SDR, a result that is not meaningful, which only a model made for them avoids, and the banding CAMBI measures is not meaningful either"}},
+		{name: "HDR files, a model sptenc does not know", reference: pq, distorted: pq, model: "hdr_vmaf_v1.1.9_3d0h",
+			says: []string{"the reference and the distorted video declare the smpte2084 transfer (PQ), an HDR one: sptenc does not know hdr_vmaf_v1.1.9_3d0h: an SDR model scores HDR pictures as if they were SDR, a result that is not meaningful, which only a model made for them avoids, and the banding CAMBI measures is not meaningful either"}},
+		{name: "HDR files, an HDR model sptenc knows", reference: pq, distorted: pq, model: ffmpeg.VMAFModelHDRFHD,
+			says:  []string{"the reference and the distorted video declare the smpte2084 transfer (PQ), an HDR one: "},
+			never: []string{"is an SDR model"}},
 		{name: "HDR primaries", reference: pq, distorted: stream("yuv420p10le", "bt2020nc", "tv", "smpte432", "smpte2084"),
 			says: []string{"the reference and the distorted video declare the smpte2084 transfer (PQ), an HDR one: " + hdrVerdict,
 				"the reference declares bt2020 primaries, the distorted video smpte432 primaries: ffmpeg's colorspace filter does not convert pictures in the smpte2084 transfer, VMAF compares the pictures as they are\n"}},
@@ -835,6 +839,11 @@ func TestPlanVMAFColors(t *testing.T) {
 		for _, says := range tc.says {
 			if !strings.Contains(said+"\n", says) {
 				t.Errorf("%s: expected %q in:\n%s", tc.name, says, said)
+			}
+		}
+		for _, never := range tc.never {
+			if strings.Contains(said, never) {
+				t.Errorf("%s: expected no %q in:\n%s", tc.name, never, said)
 			}
 		}
 		// HDR pictures: the warning saying so once and first, and no other one saying what the

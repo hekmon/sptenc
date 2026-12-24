@@ -54,6 +54,37 @@ func TestVMAFModel(t *testing.T) {
 	if VMAFModelFHD.IsV0() {
 		t.Errorf("%s is not a v0 model", VMAFModelFHD)
 	}
+	// the 8 HDR models of libvmaf's master, apart from the SDR ones: 2 selected, 6 described for
+	// a run forcing one, each told HDR and none of the others
+	if n := len(VMAFHDRModels) + len(VMAFHDRForcedModels); n != 8 {
+		t.Errorf("expected the 8 HDR models of libvmaf, got %d", n)
+	}
+	for _, model := range append(append([]VMAFModel{}, VMAFHDRModels...), VMAFHDRForcedModels...) {
+		if !model.Valid() || !model.IsHDR() || model.IsV0() {
+			t.Errorf("%s should be a valid HDR model, not a v0 one", model)
+		}
+		if description := model.Description(); !strings.HasPrefix(description, "HDR (PQ), ") {
+			t.Errorf("%s should be described as an HDR model, got %q", model, description)
+		}
+	}
+	for _, model := range append(append(append([]VMAFModel{}, VMAFModels...), VMAFForcedModels...), VMAFV0Models...) {
+		if model.IsHDR() {
+			t.Errorf("%s is not an HDR model", model)
+		}
+		if strings.Contains(model.Description(), "HDR") {
+			t.Errorf("%s is not an HDR model, described %q", model, model.Description())
+		}
+	}
+	// the scale of the HDR model at 3 picture heights of a 2160p display is said, as the SDR one's
+	for _, model := range []VMAFModel{VMAFModelHDRUHDFar, VMAFModelHDRUHDFarHFR} {
+		if !strings.Contains(model.Description(), "scored up to 110") {
+			t.Errorf("%s scores up to 110, described %q", model, model.Description())
+		}
+	}
+	// a model sptenc does not know is not HDR by its name: only libvmaf can tell
+	if model := VMAFModel("hdr_vmaf_v1.1.9_3d0h"); model.IsHDR() || model.Description() != "" {
+		t.Errorf("%s is unknown to sptenc: neither HDR nor described", model)
+	}
 	// any name libvmaf may know is valid, a future model included: whether libvmaf knows it
 	// is for the probe to tell
 	future := VMAFModel("vmaf_v1.0.17_3d0h")
@@ -74,19 +105,30 @@ func TestVMAFModel(t *testing.T) {
 func TestSelectVMAFModel(t *testing.T) {
 	tests := []struct {
 		height int
+		pq     bool
 		want   VMAFModel
 	}{
-		{480, VMAFModelFHD},
-		{720, VMAFModelFHD},
-		{1080, VMAFModelFHD},
-		{1440, VMAFModelFHD},
-		{2159, VMAFModelFHD},
-		{2160, VMAFModelUHD},
-		{4320, VMAFModelUHD},
+		{480, false, VMAFModelFHD},
+		{720, false, VMAFModelFHD},
+		{1080, false, VMAFModelFHD},
+		{1440, false, VMAFModelFHD},
+		{2159, false, VMAFModelFHD},
+		{2160, false, VMAFModelUHD},
+		{4320, false, VMAFModelUHD},
+		{480, true, VMAFModelHDRFHD},
+		{720, true, VMAFModelHDRFHD},
+		{1080, true, VMAFModelHDRFHD},
+		{1440, true, VMAFModelHDRFHD},
+		{2159, true, VMAFModelHDRFHD},
+		{2160, true, VMAFModelHDRUHD},
+		{4320, true, VMAFModelHDRUHD},
 	}
 	for _, tt := range tests {
-		if got := SelectVMAFModel(tt.height); got != tt.want {
-			t.Errorf("SelectVMAFModel(%d): want %s, got %s", tt.height, tt.want, got)
+		if got := SelectVMAFModel(tt.height, tt.pq); got != tt.want {
+			t.Errorf("SelectVMAFModel(%d, %t): want %s, got %s", tt.height, tt.pq, tt.want, got)
+		}
+		if tt.want.IsHDR() != tt.pq {
+			t.Errorf("SelectVMAFModel(%d, %t) gave %s, of the other family", tt.height, tt.pq, tt.want)
 		}
 		if mismatch := tt.want.ResolutionMismatch(tt.height); mismatch != "" {
 			t.Errorf("%s on %dp should not mismatch: %s", tt.want, tt.height, mismatch)
@@ -119,9 +161,86 @@ func TestSelectVMAFModel(t *testing.T) {
 		{VMAFModelV0UHDNEG, 2160, false},
 		{VMAFModelV0UHD, 1080, true},
 		{VMAFModel("vmaf_v1.0.17_3d0h"), 2160, false}, // unknown to sptenc: nothing to compare
+		{VMAFModelHDRPhone, 1080, false},
+		{VMAFModelHDRFHDHFR, 1080, false},
+		{VMAFModelHDRPhoneHFR, 720, false},
+		{VMAFModelHDRUHDFar, 2160, false},
+		{VMAFModelHDRUHDHFR, 2160, false},
+		{VMAFModelHDRUHDFarHFR, 2160, false},
+		{VMAFModelHDRPhone, 2160, true},
+		{VMAFModelHDRFHDHFR, 2160, true},
+		{VMAFModelHDRUHDFar, 1080, true},
+		{VMAFModelHDRUHDHFR, 1440, true},
+		{VMAFModel("hdr_vmaf_v1.1.9_3d0h"), 2160, false}, // unknown to sptenc: nothing to compare
 	} {
 		if mismatch := tt.model.ResolutionMismatch(tt.height); (mismatch != "") != tt.mismatch {
 			t.Errorf("%s on %dp: expected a mismatch %t, got %q", tt.model, tt.height, tt.mismatch, mismatch)
+		}
+	}
+	// Across the two families the display is what is compared, and the model a mismatch names is
+	// the one of the forced model's own family: whether the family is the source's is not a
+	// question of resolution
+	for _, tt := range []struct {
+		model    VMAFModel
+		height   int
+		expected VMAFModel // the model the mismatch names, empty for none
+	}{
+		{VMAFModelHDRFHD, 1080, ""},
+		{VMAFModelHDRUHD, 2160, ""},
+		{VMAFModelHDRUHD, 1080, VMAFModelHDRFHD},
+		{VMAFModelHDRFHD, 2160, VMAFModelHDRUHD},
+		{VMAFModelHDRUHDFar, 720, VMAFModelHDRFHD},
+		{VMAFModelHDRPhone, 4320, VMAFModelHDRUHD},
+		{VMAFModelUHD, 1080, VMAFModelFHD},
+		{VMAFModelFHD, 2160, VMAFModelUHD},
+	} {
+		mismatch := tt.model.ResolutionMismatch(tt.height)
+		if tt.expected == "" {
+			if mismatch != "" {
+				t.Errorf("%s on %dp should not mismatch: %s", tt.model, tt.height, mismatch)
+			}
+			continue
+		}
+		want := fmt.Sprintf("%s (%s) is made for another display than this %dp source, %s is the model of this resolution",
+			tt.model, tt.model.Description(), tt.height, tt.expected)
+		if mismatch != want {
+			t.Errorf("%s on %dp: expected %q, got %q", tt.model, tt.height, want, mismatch)
+		}
+	}
+}
+
+// TestVMAFModelDisplayHeight checks the display each model sptenc knows predicts, as its file in
+// libvmaf declares it (adm_ref_display_height), and none for a model it does not know.
+func TestVMAFModelDisplayHeight(t *testing.T) {
+	for _, tt := range []struct {
+		model  VMAFModel
+		height int
+	}{
+		{VMAFModelFHD, 1080},
+		{VMAFModelUHD, 2160},
+		{VMAFModelPhone, 1080},
+		{VMAFModelUHDFar, 2160},
+		{VMAFModelFHDHFR, 1080},
+		{VMAFModelUHDHFR, 2160},
+		{VMAFModelPhoneHFR, 1080},
+		{VMAFModelUHDFarHFR, 2160},
+		{VMAFModelV0FHD, 1080},
+		{VMAFModelV0FHDNEG, 1080},
+		{VMAFModelV0UHD, 2160},
+		{VMAFModelV0UHDNEG, 2160},
+		{VMAFModelHDRFHD, 1080},
+		{VMAFModelHDRUHD, 2160},
+		{VMAFModelHDRPhone, 1080},
+		{VMAFModelHDRUHDFar, 2160},
+		{VMAFModelHDRFHDHFR, 1080},
+		{VMAFModelHDRUHDHFR, 2160},
+		{VMAFModelHDRPhoneHFR, 1080},
+		{VMAFModelHDRUHDFarHFR, 2160},
+		{VMAFModel("vmaf_v1.0.17_3d0h"), 0},
+		{VMAFModel("hdr_vmaf_v1.1.9_3d0h"), 0},
+	} {
+		if got := tt.model.displayHeight(); got != tt.height {
+			t.Errorf("%s: expected a display of %d lines, got %d", tt.model, tt.height, got)
 		}
 	}
 }
