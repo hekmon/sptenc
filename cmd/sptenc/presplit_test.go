@@ -142,8 +142,11 @@ func TestEncodePreSplitRefusesHDR(t *testing.T) {
 		}
 		// the end check of the HDR metadata read the output's bitstream, against the first
 		// segment's, and found nothing to say
-		if !strings.Contains(log, "Copy the first packet to a raw stream") {
-			t.Errorf("PQ: expected the output's bitstream read by the end check, got\n%s", log)
+		for _, read := range []string{"Copy the first packet to a raw stream", "List the keyframes",
+			"Read every keyframe's mastering display and light level"} {
+			if !strings.Contains(log, read) {
+				t.Errorf("PQ: expected the output's bitstream read by the end check (%q), got\n%s", read, log)
+			}
 		}
 		for line := range strings.SplitSeq(log, "\n") {
 			if strings.Contains(line, "WARNING: output") || strings.Contains(line, "HDR metadata") {

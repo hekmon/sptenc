@@ -3,6 +3,7 @@ package ffmpeg
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -583,4 +584,401 @@ func BitstreamSideData(ctx context.Context, config BitstreamSideDataConfig) (fra
 		return
 	}
 	return FirstFrameSideData(ctx, FirstFrameSideDataConfig{Path: packet, Debug: config.Debug})
+}
+
+// KeyframeHDR is what the bitstream of one keyframe of a file declares of its static HDR metadata:
+// see KeyframesHDRSideData.
+type KeyframeHDR struct {
+	// Time is the presentation time of the keyframe in seconds, as ffprobe prints it (pts_time),
+	// "N/A" when the packet has none.
+	Time string
+	// Data holds the mastering display and the light level of the keyframe's own SEI messages
+	// (HEVC) or metadata OBUs (AV1), each nil when the keyframe carries none; nothing else of it is
+	// set.
+	Data HDRSideData
+}
+
+// KeyframesHDRSideDataConfig holds the configuration for KeyframesHDRSideData.
+type KeyframesHDRSideDataConfig struct {
+	// Input
+	Path string
+	// Codec is the codec of the video of the file (FFProbeBinaryStream.CodecName): HEVC and AV1
+	// only, the codecs of sptenc's encodes.
+	Codec CodecName
+	// Reporting
+	Debug func(msg string)
+}
+
+// KeyframesHDRSideData returns, for every keyframe of the video of a file (V:0, as
+// FirstFrameSideData; a keyframe being a packet its container flags as one), in decode order, the
+// mastering display and the light level its own bitstream declares: the mastering display colour
+// volume (payload type 137) and content light level (144) SEI messages of an HEVC access unit, the
+// HDR_MDCV (2) and HDR_CLL (1) metadata OBUs of an AV1 temporal unit. A message of zeros reads as an
+// entry holding no value (see MasteringDisplay.None, LightLevel.None), as ffmpeg's decoder reads
+// it. Nothing is decoded: ffmpeg copies the stream, drops the packets that are not keyframes
+// (noise), gives each keyframe left a delimiter of its own (an access unit delimiter, a temporal
+// delimiter) and keeps the delimiters and the SEI messages or metadata OBUs alone (filter_units),
+// and the raw stream it writes is read here; ffprobe lists the times of the packets.
+//
+// # WHY EVERY KEYFRAME
+//
+// Each segment of an encode is encoded on its own, and an encoder can carry the metadata into some
+// segments and not into others: hevc_nvenc wrote a mastering display and a light level of zeros on
+// the first picture of its segments of 28 frames or fewer (see the comment of
+// hdrStaticMetadataRefusal in cmd/sptenc), and a reading of the first keyframe alone sees the first
+// segment.
+//
+// # WHY THE BITSTREAM, AND NOT DECODED FRAMES
+//
+// A decoded frame holds what the bitstream declares where it declares it, the container's values
+// where it does not (see BitstreamSideData), and, decoded from a raw stream, the values of an
+// earlier keyframe: three libx265 segments concatenated, the SEI messages of the second one removed
+// (filter_units=remove_types=39), decoded keyframe by keyframe by ffprobe (-skip_frame nokey) gave
+// the second keyframe the Matroska container's mastering display (17/25), and copied to a raw HEVC
+// stream the first keyframe's (34000/50000), where its packet holds no SEI message (ffmpeg's master
+// build of 2026-12, N-130592).
+//
+// # WHY THE DELIMITERS
+//
+// filter_units drops a packet it leaves empty: a keyframe carrying no SEI message would vanish from
+// the stream, and every keyframe after it be taken for the one before. A delimiter in every
+// keyframe keeps one unit per keyframe, and their count is checked against ffprobe's.
+//
+// # LIMITS
+//
+//   - Only what each keyframe's packet holds is read: the SEI messages an HEVC decoder
+//     configuration record (hvcC) may carry, which libx265's encodes hold in their Matroska codec
+//     private data, are not.
+//   - A random access picture the container does not flag as a keyframe is not read.
+//
+// Its two commands took 0.11 to 0.15 s together on a 2160p 10-bit libx265 encode of 300 frames
+// and 38 keyframes, 24 MB, and 1.3 to 2.4 s on a Matroska file of 200 libx265 segments of 240
+// frames, 1080p, 830 MB, one keyframe each (ffprobe's list of the 48,000 packets 0.4 to 1.1 s of
+// it), both read from the page cache (ffmpeg's master build of 2026-12, a machine loaded by other
+// encodes: three runs each). Decoding the keyframes instead, besides missing what is described
+// above, took 1.05 to 1.40 s on the first file.
+func KeyframesHDRSideData(ctx context.Context, config KeyframesHDRSideDataConfig) (keyframes []KeyframeHDR, err error) {
+	if config.Path == "" {
+		err = errors.New("input path cannot be empty")
+		return
+	}
+	var format, filters string
+	var parse func([]byte) ([]HDRSideData, error)
+	switch config.Codec {
+	case CodecVideoHEVC:
+		format, filters, parse = "hevc", "noise=drop=not(key),hevc_metadata=aud=insert,filter_units=pass_types=35|39", hevcKeyframesHDR
+	case CodecVideoAV1:
+		format, filters, parse = "obu", "noise=drop=not(key),av1_metadata=td=insert,filter_units=pass_types=2|5", av1KeyframesHDR
+	default:
+		err = fmt.Errorf("no reading of the keyframes of the codec %q: HEVC and AV1 only", config.Codec)
+		return
+	}
+	// the times of the keyframes
+	probeArgs := []string{"-loglevel", "error", "-select_streams", "V:0", "-show_entries", "packet=pts_time,flags",
+		"-of", "csv=p=0", config.Path}
+	if config.Debug != nil {
+		config.Debug(fmt.Sprintf("List the keyframes: %s", getPrintableCMDLine(FFProbeBinary, probeArgs)))
+	}
+	packets, err := runCapture(ctx, FFProbeBinary, probeArgs)
+	if err != nil {
+		return
+	}
+	times, err := keyframeTimes(packets)
+	if err != nil {
+		return
+	}
+	// what each keyframe declares
+	args := []string{"-loglevel", "error", "-nostats",
+		"-i", config.Path,
+		"-map", "0:V:0", // the video every command reads: the first video stream that is not a cover
+		"-c", "copy", "-bsf:v", filters,
+		"-f", format, "pipe:1",
+	}
+	if config.Debug != nil {
+		config.Debug(fmt.Sprintf("Read every keyframe's mastering display and light level: %s", getPrintableCMDLine(FFMPEGBinary, args)))
+	}
+	stream, err := runCapture(ctx, FFMPEGBinary, args)
+	if err != nil {
+		return
+	}
+	data, err := parse(stream)
+	if err != nil {
+		err = fmt.Errorf("failed to read the HDR metadata of the keyframes of %s: %w", config.Path, err)
+		return
+	}
+	return pairKeyframes(config.Path, times, data)
+}
+
+// keyframeTimes returns the times of the packets flagged as keyframes in
+// ffprobe's packet list (csv, pts_time then flags), in their order.
+func keyframeTimes(packets []byte) (times []string, err error) {
+	for line := range strings.SplitSeq(string(packets), "\n") {
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		time, flags, found := strings.Cut(line, ",")
+		if !found {
+			return nil, fmt.Errorf("unexpected packet line from %s: %q", FFProbeBinary, line)
+		}
+		if strings.Contains(flags, "K") {
+			times = append(times, time)
+		}
+	}
+	return
+}
+
+// pairKeyframes gives each keyframe read from the bitstream the time ffprobe
+// lists for it. The two lists come from two runs and are paired by their
+// order alone, so they must hold as many keyframes: a keyframe the filters
+// dropped (a packet they left empty, without its delimiter) would shift every
+// later reading onto the time of another keyframe, the place a warning names.
+func pairKeyframes(path string, times []string, data []HDRSideData) (keyframes []KeyframeHDR, err error) {
+	if len(data) != len(times) {
+		return nil, fmt.Errorf("%s lists %d keyframes in %s, %d were read", FFProbeBinary, len(times), path, len(data))
+	}
+	keyframes = make([]KeyframeHDR, len(data))
+	for i := range data {
+		keyframes[i] = KeyframeHDR{Time: times[i], Data: data[i]}
+	}
+	return
+}
+
+// runCapture runs a program to its end and returns its standard output.
+func runCapture(ctx context.Context, program string, args []string) ([]byte, error) {
+	cmd := childprocess.CommandContext(ctx, program, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("error starting %s: %w\n%s", program, err, getPrintableCMDLine(program, args))
+	}
+	if err := cmd.Wait(); err != nil {
+		return nil, fmt.Errorf("error during %s execution: %w\n%s\n%s", program, err, stderr.String(), getPrintableCMDLine(program, args))
+	}
+	return stdout.Bytes(), nil
+}
+
+// hevcKeyframesHDR reads a raw HEVC stream of access unit delimiters and prefix SEI NAL units (see
+// KeyframesHDRSideData): one entry per delimiter, holding the mastering display and the light level
+// of the SEI messages that follow it.
+func hevcKeyframesHDR(stream []byte) (keyframes []HDRSideData, err error) {
+	for _, nal := range annexBNALUnits(stream) {
+		if len(nal) < 2 {
+			return nil, fmt.Errorf("a NAL unit of %d bytes", len(nal))
+		}
+		switch (nal[0] >> 1) & 0x3f {
+		case 35: // access unit delimiter
+			keyframes = append(keyframes, HDRSideData{})
+		case 39: // prefix SEI
+			if len(keyframes) == 0 {
+				return nil, errors.New("an SEI NAL unit before any access unit delimiter")
+			}
+			if err = readHEVCSEI(removeEmulationPrevention(nal[2:]), &keyframes[len(keyframes)-1]); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return
+}
+
+// annexBNALUnits splits a raw stream at its start codes, each NAL unit without the zero bytes that
+// end it (a start code of four bytes, or trailing_zero_8bits).
+func annexBNALUnits(stream []byte) (units [][]byte) {
+	startCode := []byte{0, 0, 1}
+	start := bytes.Index(stream, startCode)
+	for start >= 0 {
+		begin := start + len(startCode)
+		end := bytes.Index(stream[begin:], startCode)
+		next := -1
+		if end < 0 {
+			end = len(stream)
+		} else {
+			end += begin
+			next = end
+		}
+		units = append(units, bytes.TrimRight(stream[begin:end], "\x00"))
+		start = next
+	}
+	return
+}
+
+// removeEmulationPrevention turns the payload of a NAL unit into its raw byte sequence: the
+// emulation_prevention_three_byte after every two zero bytes removed.
+func removeEmulationPrevention(payload []byte) []byte {
+	rbsp := make([]byte, 0, len(payload))
+	zeros := 0
+	for _, b := range payload {
+		if zeros >= 2 && b == 3 {
+			zeros = 0
+			continue
+		}
+		if b == 0 {
+			zeros++
+		} else {
+			zeros = 0
+		}
+		rbsp = append(rbsp, b)
+	}
+	return rbsp
+}
+
+// readHEVCSEI reads the SEI messages of the raw byte sequence of an SEI NAL unit into data: its
+// mastering display colour volume (payload type 137) and content light level (144) messages.
+func readHEVCSEI(rbsp []byte, data *HDRSideData) error {
+	pos := 0
+	value := func() (int, error) { // payloadType or payloadSize: 0xFF bytes, then the last one
+		v := 0
+		for pos < len(rbsp) && rbsp[pos] == 0xFF {
+			v += 255
+			pos++
+		}
+		if pos >= len(rbsp) {
+			return 0, errors.New("an SEI message cut short")
+		}
+		v += int(rbsp[pos])
+		pos++
+		return v, nil
+	}
+	for pos < len(rbsp) && !(pos == len(rbsp)-1 && rbsp[pos] == 0x80) { // up to the rbsp trailing bits
+		payloadType, err := value()
+		if err != nil {
+			return err
+		}
+		size, err := value()
+		if err != nil {
+			return err
+		}
+		if pos+size > len(rbsp) {
+			return fmt.Errorf("an SEI message of type %d and %d bytes, %d left", payloadType, size, len(rbsp)-pos)
+		}
+		payload := rbsp[pos : pos+size]
+		pos += size
+		switch payloadType {
+		case 137:
+			if size < 24 {
+				return fmt.Errorf("a mastering display colour volume SEI message of %d bytes", size)
+			}
+			// display_primaries in the order of HEVC's SEI, green, blue then red (the order ffmpeg's
+			// decoder reads them in), then the white point, the maximum and the minimum luminances
+			u16 := func(i int) int64 { return int64(binary.BigEndian.Uint16(payload[i:])) }
+			chromaticity := func(i int) Chromaticity {
+				return Chromaticity{X: big.NewRat(u16(i), 50000), Y: big.NewRat(u16(i+2), 50000)}
+			}
+			maxLum, minLum := int64(binary.BigEndian.Uint32(payload[16:])), int64(binary.BigEndian.Uint32(payload[20:]))
+			data.MasteringDisplay = masteringDisplayFrom(chromaticity(8), chromaticity(0), chromaticity(4), chromaticity(12),
+				big.NewRat(minLum, 10000), big.NewRat(maxLum, 10000))
+		case 144:
+			if size < 4 {
+				return fmt.Errorf("a content light level SEI message of %d bytes", size)
+			}
+			data.LightLevel = &LightLevel{MaxContent: int(binary.BigEndian.Uint16(payload)), MaxAverage: int(binary.BigEndian.Uint16(payload[2:]))}
+		}
+	}
+	return nil
+}
+
+// masteringDisplayFrom makes a mastering display of the values of a bitstream: the chromaticities
+// declared unless all eight are 0, the luminances unless both are, a message of zeros declaring
+// neither (see MasteringDisplay.None), as ffmpeg's decoder reads a message of zeros.
+func masteringDisplayFrom(red, green, blue, white Chromaticity, minLum, maxLum *big.Rat) *MasteringDisplay {
+	display := &MasteringDisplay{}
+	for _, c := range []Chromaticity{red, green, blue, white} {
+		if c.X.Sign() != 0 || c.Y.Sign() != 0 {
+			display.HasPrimaries = true
+		}
+	}
+	if display.HasPrimaries {
+		display.Red, display.Green, display.Blue, display.WhitePoint = red, green, blue, white
+	}
+	if minLum.Sign() != 0 || maxLum.Sign() != 0 {
+		display.HasLuminance, display.MinLuminance, display.MaxLuminance = true, minLum, maxLum
+	}
+	return display
+}
+
+// av1KeyframesHDR reads a raw AV1 stream of temporal delimiters and metadata OBUs, each with its
+// size (see KeyframesHDRSideData): one entry per temporal delimiter, holding the mastering display
+// and the light level of the metadata OBUs that follow it.
+func av1KeyframesHDR(stream []byte) (keyframes []HDRSideData, err error) {
+	for pos := 0; pos < len(stream); {
+		header := stream[pos]
+		pos++
+		obuType := (header >> 3) & 0x0f
+		if header&0x04 != 0 { // obu_extension_flag
+			pos++
+		}
+		if header&0x02 == 0 {
+			return nil, fmt.Errorf("an OBU of type %d without its size", obuType)
+		}
+		if pos > len(stream) {
+			return nil, errors.New("an OBU header cut short")
+		}
+		size, n, err := readLEB128(stream[pos:])
+		if err != nil {
+			return nil, err
+		}
+		pos += n
+		if size > uint64(len(stream)-pos) {
+			return nil, fmt.Errorf("an OBU of type %d and %d bytes, %d left", obuType, size, len(stream)-pos)
+		}
+		payload := stream[pos : pos+int(size)]
+		pos += int(size)
+		switch obuType {
+		case 2: // temporal delimiter
+			keyframes = append(keyframes, HDRSideData{})
+		case 5: // metadata
+			if len(keyframes) == 0 {
+				return nil, errors.New("a metadata OBU before any temporal delimiter")
+			}
+			if err = readAV1Metadata(payload, &keyframes[len(keyframes)-1]); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return
+}
+
+// readLEB128 reads an unsigned LEB128 value (AV1's leb128()), at most 8 bytes, and how many bytes
+// it took.
+func readLEB128(b []byte) (value uint64, n int, err error) {
+	for n < 8 {
+		if n >= len(b) {
+			return 0, 0, errors.New("a leb128 value cut short")
+		}
+		value |= uint64(b[n]&0x7f) << (7 * n)
+		n++
+		if b[n-1]&0x80 == 0 {
+			return value, n, nil
+		}
+	}
+	return 0, 0, errors.New("a leb128 value of more than 8 bytes")
+}
+
+// readAV1Metadata reads a metadata OBU into data: HDR_CLL (metadata type 1) and HDR_MDCV (2).
+func readAV1Metadata(payload []byte, data *HDRSideData) error {
+	metadataType, n, err := readLEB128(payload)
+	if err != nil {
+		return err
+	}
+	p := payload[n:]
+	switch metadataType {
+	case 1:
+		if len(p) < 4 {
+			return fmt.Errorf("an HDR_CLL metadata OBU of %d bytes", len(p))
+		}
+		data.LightLevel = &LightLevel{MaxContent: int(binary.BigEndian.Uint16(p)), MaxAverage: int(binary.BigEndian.Uint16(p[2:]))}
+	case 2:
+		if len(p) < 24 {
+			return fmt.Errorf("an HDR_MDCV metadata OBU of %d bytes", len(p))
+		}
+		// red, green, blue, then the white point, in 0.16 fixed point; the maximum luminance in
+		// 24.8, the minimum in 18.14
+		u16 := func(i int) int64 { return int64(binary.BigEndian.Uint16(p[i:])) }
+		chromaticity := func(i int) Chromaticity {
+			return Chromaticity{X: big.NewRat(u16(i), 65536), Y: big.NewRat(u16(i+2), 65536)}
+		}
+		data.MasteringDisplay = masteringDisplayFrom(chromaticity(0), chromaticity(4), chromaticity(8), chromaticity(12),
+			big.NewRat(int64(binary.BigEndian.Uint32(p[20:])), 16384), big.NewRat(int64(binary.BigEndian.Uint32(p[16:])), 256))
+	}
+	return nil
 }

@@ -500,8 +500,8 @@ func TestBitstreamColorsWarnings(t *testing.T) {
 // time, declaring the PQ triple in its bitstream and a mastering display and a light level in its
 // Matroska container alone: a libx265 encode of a PQ clip given no HDR SEI, given both by
 // mkvpropedit, as an encoder writing them in the container alone would. Against a source declaring
-// the same values, it warns that the bitstream declares none of either, one line each, and nothing
-// of the container nor of the bitstream's colours; the directory the first packet is copied into is
+// the same values, it warns that the bitstream of its one keyframe declares none of either, one
+// line each, and nothing of the container nor of the bitstream's colours; the directory the first packet is copied into is
 // left empty. For an SDR source it reads nothing and prints nothing, --debug given. Skipped without
 // ffmpeg, ffprobe, libx265 or mkvpropedit.
 func TestVerifyHDRMetadata(t *testing.T) {
@@ -552,8 +552,8 @@ func TestVerifyHDRMetadata(t *testing.T) {
 	}
 	lines, tempDir := run(hdrSource{pq: true, sideData: sideData}, false)
 	if want := []string{
-		"WARNING: output mastering display in its bitstream (none) does not match the source (R(0.68,0.32) G(0.265,0.69) B(0.15,0.06) WP(0.3127,0.329) L(1000,0.005))",
-		"WARNING: output content light level in its bitstream (none) does not match the source (MaxCLL 1000, MaxFALL 400 cd/m²)",
+		"WARNING: output mastering display in its bitstream (none) does not match the source (R(0.68,0.32) G(0.265,0.69) B(0.15,0.06) WP(0.3127,0.329) L(1000,0.005)) on 1 of 1 keyframes, at 0s",
+		"WARNING: output content light level in its bitstream (none) does not match the source (MaxCLL 1000, MaxFALL 400 cd/m²) on 1 of 1 keyframes, at 0s",
 	}; !slices.Equal(lines, want) {
 		t.Errorf("PQ: want the lines %q, got %q", want, lines)
 	}
@@ -562,6 +562,123 @@ func TestVerifyHDRMetadata(t *testing.T) {
 	}
 	if lines, _ := run(hdrSource{}, true); len(lines) != 0 {
 		t.Errorf("SDR: want nothing read nor printed, got %q", lines)
+	}
+}
+
+// TestKeyframesStaticMetadataWarnings holds the comparisons of the mastering display and the light
+// level the keyframes of an output declare in their bitstream with the source's, on literal
+// keyframes: none when every keyframe agrees, a light level of 0 and 0 against none included; one
+// line per kind and value read that differs, with how many keyframes hold it and the time of the
+// first and the last, a keyframe declaring none, one of zeros and a time ffprobe gives none (N/A).
+func TestKeyframesStaticMetadataWarnings(t *testing.T) {
+	data := func(sideData ...string) ffmpeg.HDRSideData {
+		t.Helper()
+		frame := hdrTestFrame(t, fmt.Sprintf(`{"stream_index": 0, "key_frame": 1, "side_data_list": [%s]}`, strings.Join(sideData, ", ")))
+		read, err := ffmpeg.ReadHDRSideData(frame.SideDataList)
+		if err != nil {
+			t.Fatalf("read %v: %s", sideData, err)
+		}
+		return read
+	}
+	const (
+		display = "R(0.68,0.32) G(0.265,0.69) B(0.15,0.06) WP(0.3127,0.329) L(1000,0.005)"
+		light   = "MaxCLL 1000, MaxFALL 400 cd/m²"
+	)
+	hdr10 := data(hdrTestMastering, hdrTestLightLevel)
+	keyframes := func(times []string, data ...ffmpeg.HDRSideData) (k []ffmpeg.KeyframeHDR) {
+		for i := range data {
+			k = append(k, ffmpeg.KeyframeHDR{Time: times[i], Data: data[i]})
+		}
+		return
+	}
+	times := []string{"0.000000", "0.500000", "1.000000", "62.500000"}
+	for _, tc := range []struct {
+		name      string
+		source    ffmpeg.HDRSideData
+		keyframes []ffmpeg.KeyframeHDR
+		warnings  []string
+	}{
+		{"every keyframe agreeing", hdr10, keyframes(times, hdr10, hdr10, hdr10, hdr10), nil},
+		{"0/0 against none", data(), keyframes(times, data(hdrTestLightLevel0), data()), nil},
+		{"the middle keyframe declaring none", hdr10, keyframes(times, hdr10, data(), hdr10), []string{
+			"WARNING: output mastering display in its bitstream (none) does not match the source (" + display + ") on 1 of 3 keyframes, at 500ms",
+			"WARNING: output content light level in its bitstream (none) does not match the source (" + light + ") on 1 of 3 keyframes, at 500ms"}},
+		{"none, then zeros, then none again", hdr10,
+			keyframes(times, data(), data(`{"side_data_type": "Mastering display metadata"}`, hdrTestLightLevel0), hdr10, data()), []string{
+				"WARNING: output mastering display in its bitstream (none) does not match the source (" + display + ") on 2 of 4 keyframes, from 0s to 1m2.5s",
+				"WARNING: output mastering display in its bitstream (no value: zeros or values out of range) does not match the source (" + display + ") on 1 of 4 keyframes, at 500ms",
+				"WARNING: output content light level in its bitstream (none) does not match the source (" + light + ") on 2 of 4 keyframes, from 0s to 1m2.5s",
+				"WARNING: output content light level in its bitstream (MaxCLL 0, MaxFALL 0 cd/m²) does not match the source (" + light + ") on 1 of 4 keyframes, at 500ms"}},
+		{"the light level alone missing, no time", hdr10, keyframes([]string{"N/A", "N/A"}, hdr10, data(hdrTestMastering)), []string{
+			"WARNING: output content light level in its bitstream (none) does not match the source (" + light + ") on 1 of 2 keyframes, at N/A"}},
+		{"the source declaring none", data(), keyframes(times, hdr10), []string{
+			"WARNING: output mastering display in its bitstream (" + display + ") does not match the source (none) on 1 of 1 keyframes, at 0s",
+			"WARNING: output content light level in its bitstream (" + light + ") does not match the source (none) on 1 of 1 keyframes, at 0s"}},
+	} {
+		if got := keyframesStaticMetadataWarnings(tc.source, tc.keyframes); !slices.Equal(got, tc.warnings) {
+			t.Errorf("%s: want the warnings %q, got %q", tc.name, tc.warnings, got)
+		}
+	}
+}
+
+// TestVerifyHDRMetadataEveryKeyframe runs the end check of the HDR metadata on an output made at
+// test time as encode makes one: three libx265 segments of 12 frames at 24 fps, each encoded from a
+// PQ FFV1 clip declaring a mastering display and a light level in its container (testClipHDR10),
+// concatenated by a stream copy, the second one stripped of its SEI messages
+// (filter_units=remove_types=39), as an encoder losing them in some segments would leave it. Against
+// the clip's values, it warns that one keyframe of three, at 0.5 s, declares neither in its
+// bitstream, one line each, and nothing else: the container and the first keyframe hold them.
+// Skipped without ffmpeg, ffprobe or libx265.
+func TestVerifyHDRMetadataEveryKeyframe(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	clip := testClipHDR10(t, ctx, dir, "source.mkv")
+	if encoders, err := ffmpeg.GetEncoders(ctx); err != nil || !encoders.Has(string(ffmpeg.HEVCEncoderLibx265)) {
+		t.Skipf("%s not available (%v)", ffmpeg.HEVCEncoderLibx265, err)
+	}
+	run := func(args ...string) {
+		t.Helper()
+		if output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, append([]string{"-loglevel", "error", "-nostdin", "-y"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg %s: %s\n%s", strings.Join(args, " "), err, output)
+		}
+	}
+	var list strings.Builder
+	for i, name := range []string{"seg_01.mkv", "seg_02.mkv", "seg_03.mkv"} {
+		segment := filepath.Join(dir, name)
+		run("-i", clip, "-c:v", "libx265", "-x265-params", "log-level=error", segment)
+		if i == 1 {
+			stripped := filepath.Join(dir, "stripped.mkv")
+			run("-i", segment, "-c", "copy", "-bsf:v", "filter_units=remove_types=39", stripped)
+			segment = stripped
+		}
+		fmt.Fprintf(&list, "file '%s'\n", segment)
+	}
+	listPath := filepath.Join(dir, "list.ffconcat")
+	if err := os.WriteFile(listPath, []byte(list.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(dir, "output.mkv")
+	run("-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", output)
+	stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: clip})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	previous := liveterm.Output
+	liveterm.Output = &out
+	verifyHDRMetadata(ctx, output, hdrSource{pq: true, sideData: testFileHDRSideData(t, ctx, clip)}, stats.VideoTrack(), "", t.TempDir(), false)
+	liveterm.Output = previous
+	var lines []string
+	for line := range strings.SplitSeq(strings.TrimSpace(out.String()), "\n") {
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if want := []string{
+		"WARNING: output mastering display in its bitstream (none) does not match the source (R(0.68,0.32) G(0.265,0.69) B(0.15,0.06) WP(0.3127,0.329) L(1000,0.005)) on 1 of 3 keyframes, at 500ms",
+		"WARNING: output content light level in its bitstream (none) does not match the source (MaxCLL 1000, MaxFALL 400 cd/m²) on 1 of 3 keyframes, at 500ms",
+	}; !slices.Equal(lines, want) {
+		t.Errorf("want the lines %q, got %q", want, lines)
 	}
 }
 
@@ -1056,8 +1173,11 @@ func TestEncodeRefusesHDR(t *testing.T) {
 				source.MasteringDisplay, source.LightLevel, got.MasteringDisplay, got.LightLevel)
 		}
 		// the end check of the HDR metadata read the output's bitstream, and found nothing to say
-		if !strings.Contains(log, "Copy the first packet to a raw stream") {
-			t.Errorf("PQ: want the output's bitstream read by the end check, got\n%s", log)
+		for _, read := range []string{"Copy the first packet to a raw stream", "List the keyframes",
+			"Read every keyframe's mastering display and light level"} {
+			if !strings.Contains(log, read) {
+				t.Errorf("PQ: want the output's bitstream read by the end check (%q), got\n%s", read, log)
+			}
 		}
 		for line := range strings.SplitSeq(log, "\n") {
 			if strings.Contains(line, "WARNING: output") || strings.Contains(line, "HDR metadata") {
@@ -1071,7 +1191,8 @@ func TestEncodeRefusesHDR(t *testing.T) {
 		t.Fatalf("the clip declaring BT.709's transfer: want the run completed, got %s\n%s", err, log)
 	}
 	// nothing of its HDR side data is read, at the start (checkHDRSource) nor at the end (verifyHDRMetadata)
-	for _, read := range []string{"Read the first keyframe's side data", "Copy the first packet to a raw stream"} {
+	for _, read := range []string{"Read the first keyframe's side data", "Copy the first packet to a raw stream",
+		"List the keyframes", "Read every keyframe's mastering display and light level"} {
 		if strings.Contains(log, read) {
 			t.Errorf("the clip declaring BT.709's transfer: want no %q, got\n%s", read, log)
 		}

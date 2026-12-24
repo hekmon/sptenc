@@ -1309,24 +1309,34 @@ func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *f
 }
 
 // verifyHDRMetadata checks the HDR metadata of the output of a PQ encode, and warns via
-// liveprogress.Bypass of every difference with the source's, one line each naming what differs and
-// where: the mastering display and the light level the output declares in its container (the side
-// data of its video stream) and in its bitstream (see ffmpeg.BitstreamSideData), and the matrix, the
-// transfer and the primaries its bitstream declares. Nothing is printed when they agree. The source
-// is what checkHDRSource read of it (hdr: its first keyframe's mastering display and light level,
-// its stream's filling in, see ffmpeg.FrameThenStream), the first segment for a pre-split directory,
-// and its colours those the passes of the run take (see hdrSource.vmafPQ: rgbMatrix is the matrix
-// of the conversion of an RGB source). tempDir is where the first packet of the output is copied.
-// For an SDR source (hdr.pq false) nothing is read and nothing is printed.
+// liveprogress.Bypass of every difference with the source's, naming what differs and where: the
+// mastering display and the light level the output declares in its container (the side data of its
+// video stream, one line per kind) and in the bitstream of every keyframe (see
+// ffmpeg.KeyframesHDRSideData, one line per kind and value read, see
+// keyframesStaticMetadataWarnings), and the matrix, the transfer and the primaries the bitstream of
+// its first keyframe declares (see ffmpeg.BitstreamSideData). Nothing is printed when they agree.
+// The source is what checkHDRSource read of it (hdr: its first keyframe's mastering display and
+// light level, its stream's filling in, see ffmpeg.FrameThenStream), the first segment for a
+// pre-split directory, and its colours those the passes of the run take (see hdrSource.vmafPQ:
+// rgbMatrix is the matrix of the conversion of an RGB source). tempDir is where the first packet of
+// the output is copied. For an SDR source (hdr.pq false) nothing is read and nothing is printed.
 //
 // # WHY THE CONTAINER AND THE BITSTREAM APART
 //
 // Copied to a raw stream, the video of the output keeps what its bitstream declares and nothing of
 // its Matroska container, and a decoded frame of the output shows the container's values where its
 // bitstream holds none (see ffmpeg.BitstreamSideData): read from a decoded frame, an av1_nvenc
-// encode, which writes them in the container alone, would pass. The container is read from
-// the side data of the stream alone, the bitstream from a raw copy of its first keyframe, and each
-// is compared with the source.
+// encode, which writes them in the container alone, would pass. The container is read from the side
+// data of the stream alone, the bitstream from the keyframes' own SEI messages or metadata OBUs,
+// and each is compared with the source.
+//
+// # WHY EVERY KEYFRAME
+//
+// The segments are encoded one by one and an encoder can keep the metadata in some and lose it in
+// others: hevc_nvenc wrote it as zeros on the first picture of its short segments alone (see
+// hdrStaticMetadataRefusal), which a reading of the first keyframe, the first segment's, does not
+// see. The colours are read from the first keyframe alone: every segment is encoded with the same
+// arguments from pictures declaring the same colours.
 //
 // # WHY THE VALUES ARE SAID AS THEY ARE READ
 //
@@ -1341,6 +1351,11 @@ func verifyHDRMetadata(ctx context.Context, outputPath string, hdr hdrSource, so
 		return
 	}
 	bypass := liveprogress.Bypass()
+	printDebug := func(s string) {
+		if debug {
+			fmt.Fprintf(bypass, "DEBUG: %s\n", s)
+		}
+	}
 	outputStats, err := getStreamsInfos(ctx, outputPath, debug)
 	if err != nil {
 		fmt.Fprintf(bypass, "WARNING: could not verify the output's HDR metadata: %s\n", err)
@@ -1358,26 +1373,23 @@ func verifyHDRMetadata(ctx context.Context, outputPath string, hdr hdrSource, so
 			fmt.Fprintln(bypass, warning)
 		}
 	}
-	frame, err := ffmpeg.BitstreamSideData(ctx, ffmpeg.BitstreamSideDataConfig{
-		Path:    outputPath,
-		Codec:   outStream.CodecName,
-		TempDir: tempDir,
-		Debug: func(s string) {
-			if debug {
-				fmt.Fprintf(bypass, "DEBUG: %s\n", s)
-			}
-		},
-	})
-	if err != nil {
-		fmt.Fprintf(bypass, "WARNING: could not read the HDR metadata of the output's bitstream: %s\n", err)
-		return
-	}
-	if bitstream, err := ffmpeg.ReadHDRSideData(frame.SideDataList); err != nil {
-		fmt.Fprintf(bypass, "WARNING: could not read the HDR metadata of the output's bitstream: %s\n", err)
-	} else {
-		for _, warning := range hdrStaticMetadataWarnings("bitstream", hdr.sideData, bitstream) {
+	keyframes, err := ffmpeg.KeyframesHDRSideData(ctx, ffmpeg.KeyframesHDRSideDataConfig{Path: outputPath,
+		Codec: outStream.CodecName, Debug: printDebug})
+	switch {
+	case err != nil:
+		fmt.Fprintf(bypass, "WARNING: could not read the HDR metadata of the output's keyframes: %s\n", err)
+	case len(keyframes) == 0:
+		fmt.Fprintf(bypass, "WARNING: could not read the HDR metadata of the output's keyframes: no packet is flagged as one\n")
+	default:
+		for _, warning := range keyframesStaticMetadataWarnings(hdr.sideData, keyframes) {
 			fmt.Fprintln(bypass, warning)
 		}
+	}
+	frame, err := ffmpeg.BitstreamSideData(ctx, ffmpeg.BitstreamSideDataConfig{Path: outputPath, Codec: outStream.CodecName,
+		TempDir: tempDir, Debug: printDebug})
+	if err != nil {
+		fmt.Fprintf(bypass, "WARNING: could not read the colours of the output's bitstream: %s\n", err)
+		return
 	}
 	pq := hdr.vmafPQ(sourceStream, rgbMatrix).colors
 	bitstreamColors := declaredColors(&ffmpeg.FFProbeBinaryStream{ColorSpace: frame.ColorSpace,
@@ -1386,6 +1398,63 @@ func verifyHDRMetadata(ctx context.Context, outputPath string, hdr hdrSource, so
 		bitstreamColors) {
 		fmt.Fprintln(bypass, warning)
 	}
+}
+
+// keyframesStaticMetadataWarnings returns the warnings of verifyHDRMetadata for the bitstream of the
+// output, read keyframe by keyframe (keyframes, see ffmpeg.KeyframesHDRSideData), against the
+// source's: one per kind (the mastering display, then the light level) and per value read that
+// differs from the source's (see ffmpeg.MasteringDisplay.Equal and ffmpeg.LightLevel.Equal), in the
+// order of the first keyframe holding it, giving how many keyframes hold it and the time of the
+// first and of the last one. A line per keyframe would print one per segment of an encode.
+func keyframesStaticMetadataWarnings(source ffmpeg.HDRSideData, keyframes []ffmpeg.KeyframeHDR) (warnings []string) {
+	type difference struct {
+		value       string
+		count       int
+		first, last string
+	}
+	var kinds [2][]*difference // the mastering display, the light level
+	add := func(kind int, value, time string) {
+		for _, d := range kinds[kind] {
+			if d.value == value {
+				d.count++
+				d.last = time
+				return
+			}
+		}
+		kinds[kind] = append(kinds[kind], &difference{value: value, count: 1, first: time, last: time})
+	}
+	for _, keyframe := range keyframes {
+		if !keyframe.Data.MasteringDisplay.Equal(source.MasteringDisplay) {
+			add(0, describeMasteringDisplay(keyframe.Data.MasteringDisplay), keyframe.Time)
+		}
+		if !keyframe.Data.LightLevel.Equal(source.LightLevel) {
+			add(1, keyframe.Data.LightLevel.String(), keyframe.Time)
+		}
+	}
+	for kind, what := range [2]struct{ name, source string }{
+		{"mastering display", describeMasteringDisplay(source.MasteringDisplay)},
+		{"content light level", source.LightLevel.String()},
+	} {
+		for _, d := range kinds[kind] {
+			where := "at " + keyframeTime(d.first)
+			if d.count > 1 {
+				where = "from " + keyframeTime(d.first) + " to " + keyframeTime(d.last)
+			}
+			warnings = append(warnings, fmt.Sprintf("WARNING: output %s in its bitstream (%s) does not match the source (%s) on %d of %d keyframes, %s",
+				what.name, d.value, what.source, d.count, len(keyframes), where))
+		}
+	}
+	return
+}
+
+// keyframeTime gives the time of a keyframe, as ffprobe prints it in seconds (pts_time), as a
+// duration to the millisecond ("1m2.5s"), as it is printed when it is no number ("N/A").
+func keyframeTime(seconds string) string {
+	value, err := strconv.ParseFloat(seconds, 64)
+	if err != nil {
+		return seconds
+	}
+	return (time.Duration(value * float64(time.Second))).Round(time.Millisecond).String()
 }
 
 // hdrStaticMetadataWarnings returns the warnings of verifyHDRMetadata for one place of the output
