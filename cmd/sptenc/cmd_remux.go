@@ -23,9 +23,11 @@ var remuxCommand = &cli.Command{
 	Aliases:  []string{"r"},
 	Category: "Tooling",
 	Usage:    "Replace the video track of a file with a new one without re-encoding",
-	Description: "Takes the video stream from the new video file and copies all other streams\n" +
-		"(audio, subtitles, data, attachments) from the original file into a new .mkv output.\n" +
+	Description: "Takes the video stream from the new video file and copies the other streams\n" +
+		"(audio, subtitles, attachments) from the original file into a new .mkv output.\n" +
 		"The new video starts where the original's did against those streams.\n" +
+		"The data streams of the original (a timecode track, for one), which Matroska can not\n" +
+		"hold, are left out, on a line naming them. A remux that fails leaves no output file.\n" +
 		"The output declares the color range, matrix, transfer and primaries of the new video,\n" +
 		"which holds its pictures, and the original's video's only for what the new video\n" +
 		"does not declare (the matrix only between two RGB or two YUV videos); each value\n" +

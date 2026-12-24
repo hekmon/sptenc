@@ -1187,7 +1187,43 @@ func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputF
 		},
 		FFMPEGStatsReport: progress,
 		OriginalColor:     originalColor,
+		DataStreamsLeftOut: func(streams []*ffmpeg.FFProbeBinaryStream) {
+			fmt.Fprintln(liveprogress.Bypass(), dataStreamsLeftOutLine(streams))
+		},
 	})
+}
+
+// dataStreamsLeftOutLine is the line saying which data streams of the original file the remux
+// leaves out, Matroska holding none (see ffmpeg.RemuxSwapVideo): each by its index in the original
+// and what ffprobe tells of it, its codec (the tag of the codec when ffprobe names none, as for a
+// timecode track, tmcd) and the handler name the file gives it. Printed before ffmpeg runs, as
+// every line of the remux is.
+func dataStreamsLeftOutLine(streams []*ffmpeg.FFProbeBinaryStream) string {
+	described := make([]string, len(streams))
+	for i, stream := range streams {
+		var what []string
+		if codec := string(stream.CodecName); codec != "" && codec != "unknown" {
+			what = append(what, codec)
+		} else if tag := stream.CodecTagString; tag != "" && !strings.Contains(tag, "[") {
+			what = append(what, tag)
+		}
+		for name, value := range stream.Tags {
+			if strings.EqualFold(name, "handler_name") && value != "" {
+				what = append(what, value)
+				break
+			}
+		}
+		described[i] = strconv.Itoa(stream.Index)
+		if len(what) > 0 {
+			described[i] += " (" + strings.Join(what, ", ") + ")"
+		}
+	}
+	what := "data stream"
+	if len(streams) > 1 {
+		what += "s"
+	}
+	return fmt.Sprintf("\tLeft out of the output, Matroska holding no data streams: the original file's %s %s",
+		what, strings.Join(described, ", "))
 }
 
 func liveGenerateMKVStats(ctx context.Context, outputPath string, debug bool) (err error) {

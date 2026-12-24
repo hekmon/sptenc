@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -50,13 +52,21 @@ type RemuxSwapVideoConfig struct {
 	// output holds the new video's pictures, which the original's values may not describe: a
 	// caller that can not tell says so.
 	OriginalColor func(property, value string)
+	// DataStreamsLeftOut, when set, is called before ffmpeg starts with the data streams of the
+	// original, which the remux leaves out (see RemuxSwapVideo, its stream mapping): the timecode
+	// track of a MOV or an MP4 file, a data stream of an MPEG-TS file. Not called for an original
+	// holding none, nor for one that could not be probed, whose data streams are left out all the
+	// same.
+	DataStreamsLeftOut func(streams []*FFProbeBinaryStream)
 }
 
 // RemuxSwapVideo replaces the video stream of OriginalFile with the video from
-// NewVideoFile while copying all other streams (audio, subtitles, data,
-// attachments). If EncodeToFLAC is true, audio is re-encoded to FLAC with
-// maximum compression; otherwise it is copied as-is. The new video starts where
-// the original's did against those streams (see RemuxVideoOffset).
+// NewVideoFile while copying the other streams Matroska holds (audio, subtitles,
+// attachments). The data streams of the original are left out, Matroska holding
+// none (see DataStreamsLeftOut). If EncodeToFLAC is true, audio is re-encoded to
+// FLAC with maximum compression; otherwise it is copied as-is. The new video
+// starts where the original's did against those streams (see RemuxVideoOffset).
+// When ffmpeg fails, the output it left is removed.
 func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error) {
 	// Validate inputs
 	if config.OriginalFile == "" {
@@ -132,6 +142,17 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	if originalErr == nil && newErr == nil {
 		videoOffset = RemuxVideoOffset(originalStats, newStats)
 	}
+	if originalErr == nil && config.DataStreamsLeftOut != nil {
+		var data []*FFProbeBinaryStream
+		for _, stream := range originalStats.Streams {
+			if stream.CodecType == "data" {
+				data = append(data, stream)
+			}
+		}
+		if len(data) > 0 {
+			config.DataStreamsLeftOut(data)
+		}
+	}
 	// Prepare
 	args := []string{
 		"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
@@ -145,16 +166,22 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	}
 	args = append(args, "-i", config.NewVideoFile)
 	//// stream mapping: video from the encoded merge, everything else from the original
+	// The data streams of the original are left out (-0:d): ffmpeg's Matroska muxer takes audio,
+	// video, subtitle and attachment streams alone, and refused the timecode track (tmcd) of a MOV
+	// file and of an MP4 file, and a data stream of an MPEG-TS file, failing the remux before it
+	// wrote a packet (ffmpeg 9.0.2 and its master build of 2026-12, N-130592: "Only audio, video,
+	// and subtitles are supported for Matroska.", exit status 234 under encode), which encode
+	// reached after its whole search. The caller is told which (DataStreamsLeftOut).
 	args = append(args,
 		"-map", "1:v", // video from encoded merge
 		"-map", "0", // all streams from original...
 		"-map", "-0:v", // ...except its video streams
+		"-map", "-0:d", // ...and its data streams, which Matroska can not hold (see above)
 	)
 	//// codecs
 	args = append(args,
 		"-c:v", "copy",
 		"-c:s", "copy",
-		"-c:d", "copy",
 		"-c:t", "copy",
 	)
 	if config.EncodeToFLAC {
@@ -220,6 +247,13 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	<-stderrDone
 	if err = cmd.Wait(); err != nil {
 		err = fmt.Errorf("error during %s execution: %w\n%s", FFMPEGBinary, err, getPrintableCMDLine(FFMPEGBinary, args))
+		// What ffmpeg left is no output: the remux refused by the Matroska muxer for a timecode
+		// track left 291 bytes with ffmpeg 9.0.2 and 292 with its master build of 2026-12, which
+		// ffprobe reads as "End of file", and a caller refusing to overwrite a file (encode, the
+		// remux command) refused the next run on it.
+		if removeErr := os.Remove(config.OutputFilePath); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("failed to remove the output ffmpeg left: %w", removeErr))
+		}
 		return
 	}
 	return

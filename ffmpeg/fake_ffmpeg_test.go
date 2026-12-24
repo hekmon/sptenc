@@ -31,6 +31,10 @@ const (
 	// fakeFFmpegLock makes the directory of the path given or exits with status 3 when it is
 	// there (another fake holding it), holds it 0.3 s, then removes it.
 	fakeFFmpegLock = "lock"
+	// fakeFFmpegPartial writes 292 bytes to the last of its arguments, the output of the command
+	// it stands in for, and exits with status 234: what ffmpeg left when the Matroska muxer refused
+	// a stream of the remux.
+	fakeFFmpegPartial = "partial"
 )
 
 func TestMain(m *testing.M) {
@@ -92,6 +96,16 @@ func runFakeFFmpeg(fake, path string, args []string) int {
 			return 2
 		}
 		return 0
+	case fakeFFmpegPartial:
+		if len(args) == 0 {
+			fmt.Fprintln(os.Stderr, "no output given")
+			return 2
+		}
+		if err := os.WriteFile(args[len(args)-1], make([]byte, 292), 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		return 234
 	}
 	fmt.Fprintf(os.Stderr, "no fake ffmpeg named %q\n", fake)
 	return 2

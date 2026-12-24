@@ -2,6 +2,9 @@ package ffmpeg
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -453,5 +456,111 @@ func TestRemuxSwapVideoOffset(t *testing.T) {
 					len(got), got[0], len(wantVideo), wantVideo[0], differing)
 			}
 		})
+	}
+}
+
+// TestRemuxSwapVideoLeavesOutDataStreams remuxes for real onto originals holding a data stream,
+// which ffmpeg's Matroska muxer refuses: the timecode track (tmcd) ffmpeg writes into a MOV and an
+// MP4 file given a timecode, and a data stream of raw bytes in an MPEG-TS file. Each remux
+// completes, its output holding the new video and the original's audio and nothing else,
+// DataStreamsLeftOut told the original's data stream and nothing more; an original holding none
+// does not call it. With the data streams copied, the three failed ("Only audio, video, and
+// subtitles are supported for Matroska.", and for the MPEG-TS file a tag incompatible with the
+// output codec), each leaving an output ffprobe can not read.
+func TestRemuxSwapVideoLeavesOutDataStreams(t *testing.T) {
+	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	ctx := context.Background()
+	dir := t.TempDir()
+	clip := func(name string, args ...string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		args = append(append([]string{"-loglevel", "error", "-nostdin", "-y",
+			"-f", "lavfi", "-i", "testsrc2=size=320x192:rate=24:duration=0.5",
+			"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.5"}, args...), path)
+		if output, err := exec.CommandContext(ctx, FFMPEGBinary, args...).CombinedOutput(); err != nil {
+			t.Fatalf("failed to create %s: %s\n%s", name, err, output)
+		}
+		return path
+	}
+	newVideo := clip("new.mkv", "-map", "0:v", "-c:v", "ffv1")
+	bytesFile := filepath.Join(dir, "data.bin")
+	if err := os.WriteFile(bytesFile, []byte(strings.Repeat("sptenc data stream ", 200)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		original string
+		leftOut  []string // index:codec tag of each stream DataStreamsLeftOut is told
+	}{
+		{"MOV with a timecode track",
+			clip("tc.mov", "-c:v", "mpeg4", "-c:a", "pcm_s16le", "-timecode", "01:00:00:00"), []string{"2:tmcd"}},
+		{"MP4 with a timecode track",
+			clip("tc.mp4", "-c:v", "mpeg4", "-c:a", "aac", "-timecode", "01:00:00:00"), []string{"2:tmcd"}},
+		// the tag of a stream of an MPEG-TS file is its stream type, 6 for private data
+		{"MPEG-TS with a data stream",
+			clip("data.ts", "-f", "data", "-i", bytesFile, "-map", "0:v", "-map", "1:a", "-map", "2:d",
+				"-c:v", "mpeg2video", "-c:a", "mp2", "-c:d", "copy"), []string{"2:[6][0][0][0]"}},
+		{"MP4 without a data stream", clip("plain.mp4", "-c:v", "mpeg4", "-c:a", "aac"), nil},
+	} {
+		stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: tc.original})
+		if err != nil {
+			t.Fatalf("%s: %s", tc.name, err)
+		}
+		var data []string
+		for _, stream := range stats.Streams {
+			if stream.CodecType == "data" {
+				data = append(data, strconv.Itoa(stream.Index)+":"+stream.CodecTagString)
+			}
+		}
+		if !slices.Equal(data, tc.leftOut) {
+			t.Fatalf("%s: expected the data streams %v in the original, got %v", tc.name, tc.leftOut, data)
+		}
+		output := filepath.Join(t.TempDir(), "output.mkv")
+		var told []string
+		if err = RemuxSwapVideo(ctx, RemuxSwapVideoConfig{OriginalFile: tc.original, NewVideoFile: newVideo, OutputFilePath: output,
+			DataStreamsLeftOut: func(streams []*FFProbeBinaryStream) {
+				for _, stream := range streams {
+					told = append(told, strconv.Itoa(stream.Index)+":"+stream.CodecTagString)
+				}
+			}}); err != nil {
+			t.Fatalf("%s: %s", tc.name, err)
+		}
+		if !slices.Equal(told, tc.leftOut) {
+			t.Errorf("%s: want DataStreamsLeftOut told %v, got %v", tc.name, tc.leftOut, told)
+		}
+		outputStats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: output})
+		if err != nil {
+			t.Fatalf("%s: the output can not be read: %s", tc.name, err)
+		}
+		var kinds []string
+		for _, stream := range outputStats.Streams {
+			kinds = append(kinds, stream.CodecType+":"+string(stream.CodecName))
+		}
+		if want := []string{"video:ffv1", "audio:" + string(stats.Streams[1].CodecName)}; !slices.Equal(kinds, want) {
+			t.Errorf("%s: want the output's streams %v, got %v", tc.name, want, kinds)
+		}
+	}
+}
+
+// TestRemuxSwapVideoRemovesWhatItLeft: a remux whose ffmpeg fails removes the output it left, which
+// is no output (the remux refused by the Matroska muxer for a timecode track left a header of 291
+// or 292 bytes, which ffprobe reads as "End of file"), and returns ffmpeg's failure. The stand-in
+// ffmpeg writes such a file and exits with that status; the probes of files that do not exist fail
+// first, which the remux goes on from.
+func TestRemuxSwapVideoRemovesWhatItLeft(t *testing.T) {
+	dir := t.TempDir()
+	output := filepath.Join(dir, "output.mkv")
+	useFakeFFmpeg(t, fakeFFmpegPartial, "")
+	err := RemuxSwapVideo(context.Background(), RemuxSwapVideoConfig{OriginalFile: filepath.Join(dir, "original.mov"),
+		NewVideoFile: filepath.Join(dir, "new.mkv"), OutputFilePath: output})
+	if err == nil || !strings.Contains(err.Error(), "exit status 234") {
+		t.Errorf("want the failure of ffmpeg, exit status 234, got %v", err)
+	}
+	if _, statErr := os.Stat(output); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("want the output ffmpeg left removed, got %v", statErr)
 	}
 }

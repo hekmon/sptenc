@@ -255,6 +255,17 @@ Limits:
 
 **Implication:** the output's color description is the new video's to tell, the original's video filling in only what it leaves undeclared. Do not write the original's values over the new video's again: the pictures the output holds are not the original's.
 
+### The remux leaves the data streams out (decided 2026-12-24)
+
+`ffmpeg.RemuxSwapVideo` maps every stream of the original but its video and its data streams (`-map -0:d`), and copies audio, subtitles and attachments: ffmpeg's Matroska muxer takes audio, video, subtitle and attachment streams alone. It used to copy the data streams too (`-c:d copy`), and a MOV source holding a timecode track (`tmcd`, which the MOV muxer writes into an excerpt of a file holding one, a ProRes master among them) failed `encode` at the remux, after its whole search: `Only audio, video, and subtitles are supported for Matroska.`, exit status 234. Run with ffmpeg 9.0.2 and its master build of 2026-12 (N-130592) alike: the timecode track of a MOV file and of an MP4 file (`-timecode`), refused with that line, and a data stream of an MPEG-TS file (`-f data` copied as `bin_data`), refused for a tag incompatible with its codec; leaving them out, the three remux, the output holding the video and the audio (`TestRemuxSwapVideoLeavesOutDataStreams`). An MP4 data track of another kind (GoPro's `gpmd`) could not be made with ffmpeg alone: not run.
+
+What else:
+- The line: before ffmpeg runs, `RemuxSwapVideoConfig.DataStreamsLeftOut` is told the data streams of the original, and `liveRemuxSwapVideo` prints one line naming each by its index, its codec (the tag of its codec where ffprobe names none, as for `tmcd`) and its handler name (`Left out of the output, Matroska holding no data streams: the original file's data stream 2 (tmcd, TimeCodeHandler)`), for `encode` and the `remux` command (`TestEncodeLeavesOutDataStreams`, `TestRemuxLeavesOutDataStreams`, each seen failing with the data streams copied, and with the line removed). A plain line and not a warning, as `concat` says what it does not copy: Matroska has no place for them, and there is nothing to do.
+- A remux whose ffmpeg fails removes the output it left (`TestRemuxSwapVideoRemovesWhatItLeft`, a stand-in ffmpeg writing 292 bytes and exiting 234, seen failing without the removal): the remux refused for a timecode track left 291 bytes with 9.0.2 and 292 with the master build, which ffprobe reads as `End of file`, and `encode` and `remux` refuse an existing output, so the next run on the same path was refused. The remux's own failure alone: the steps after it have their rules (`removeInterruptedOutput`).
+- Rejected: refusing such a source before the search, which would make the user strip a track for an output that can hold everything else.
+
+Limits: a stream of another type Matroska can not hold is still copied and fails the remux, which then leaves no output: an MP4 file's `mov_text` subtitles, `Subtitle codec mov_text (94213) is not supported.`, exit status 218, both builds (a stream copy run by hand, not through sptenc).
+
 ### Every command names the streams it reads
 
 ffmpeg picks the streams of an output given no `-map`: the video it ranks first (a stream flagged as the default one comes before the first one), and an audio stream whenever the output takes one, which the null output does. Three commands were left to it: two decoded an audio stream to throw it away, and the third took the layout of its output's streams from its first input:
