@@ -20,12 +20,12 @@ func TestColdStartStats(t *testing.T) {
 		qpMin, qpMax int
 		mean, stddev float64
 	}{
-		{0, 51, 25.5, 13},   // libx265, hevc_nvenc
-		{1, 52, 26.5, 13},   // hevc_vaapi, hevc_d3d12va
-		{1, 63, 32, 15.75},  // libsvtav1
-		{0, 255, 127.5, 64}, // av1_nvenc
-		{1, 100, 50.5, 25},  // hevc_videotoolbox
-		{20, 40, 30, 5.25},  // a range far from 0: the offset must be taken into account
+		{0, 51, 25.5, 13},    // libx265, hevc_nvenc
+		{1, 52, 26.5, 13},    // hevc_vaapi, hevc_d3d12va
+		{1, 63, 32, 15.75},   // libsvtav1
+		{1, 255, 128, 63.75}, // av1_nvenc, av1_vaapi
+		{1, 100, 50.5, 25},   // hevc_videotoolbox
+		{20, 40, 30, 5.25},   // a range far from 0: the offset must be taken into account
 	} {
 		if mean, stddev := coldStartStats(tc.qpMin, tc.qpMax); mean != tc.mean || stddev != tc.stddev {
 			t.Errorf("range [%d,%d]: expected mean %v and stddev %v, got %v and %v",

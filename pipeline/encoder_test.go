@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -166,6 +167,69 @@ func TestEncoderAdapter_EncodeVideoAlone(t *testing.T) {
 			}
 			if gap, known := stats.VideoStartInFile(); !known || gap != 0 {
 				t.Errorf("the video of the encode starts %s after its file (known: %t), want with it", gap, known)
+			}
+		})
+	}
+}
+
+// TestEncoderAdapter_EncodeQPRangeEnds encodes for real, with every encoder that works on the
+// machine, at both ends of its QP range (ffmpeg.GetEncoderQPRange): the search reaches either
+// one, qpMin on a best effort or a CAMBI walk down to it, qpMax on a segment every QP passes,
+// and an end the encoder refuses fails the run there. An encoder that can not encode the
+// middle of its range here (a GPU or a library the machine does not have) is skipped.
+func TestEncoderAdapter_EncodeQPRangeEnds(t *testing.T) {
+	for _, bin := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	ctx := context.Background()
+	clip := filepath.Join(t.TempDir(), "clip.mkv")
+	if out, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24000/1001", "-frames:v", "6",
+		"-pix_fmt", "yuv420p10le", "-c:v", "ffv1", clip).CombinedOutput(); err != nil {
+		t.Fatalf("failed to generate the clip: %s\n%s", err, out)
+	}
+	for _, encoder := range []ffmpeg.Encoder{
+		ffmpeg.HEVCEncoderLibx265, ffmpeg.HEVCEncoderNVEnc, ffmpeg.HEVCEncoderVAAPI, ffmpeg.HEVCEncoderD3D12VA, ffmpeg.HEVCEncoderVideoToolbox,
+		ffmpeg.AV1EncoderLibaom, ffmpeg.AV1EncoderSVTAV1, ffmpeg.AV1EncoderNVEnc, ffmpeg.AV1EncoderVAAPI,
+	} {
+		t.Run(string(encoder), func(t *testing.T) {
+			adapter := &EncoderAdapter{Encoder: encoder, VAAPIRendererPath: ffmpeg.VAAPIDefaultDevice}
+			qpMin, qpMax, found := adapter.QPRange()
+			if !found {
+				t.Fatalf("no QP range for %s", encoder)
+			}
+			stream, err := adapter.ProbeStream(ctx, clip, nil, nil)
+			if err != nil {
+				t.Fatalf("probe %s: %s", clip, err)
+			}
+			encode := func(qp int) error {
+				var (
+					command string
+					access  sync.Mutex
+					stderr  []string
+				)
+				err := adapter.Encode(ctx, clip, filepath.Join(t.TempDir(), "encode.mkv"), qp, stream, nil,
+					func(msg string) { command = msg }, func(err error) {
+						access.Lock()
+						defer access.Unlock()
+						stderr = append(stderr, err.Error())
+					})
+				if err != nil {
+					access.Lock()
+					defer access.Unlock()
+					t.Logf("QP %d: %s\n%s", qp, command, strings.Join(stderr, "\n"))
+				}
+				return err
+			}
+			if err := encode((qpMin + qpMax) / 2); err != nil {
+				t.Skipf("%s does not encode on this machine: %s", encoder, err)
+			}
+			for _, qp := range []int{qpMin, qpMax} {
+				if err := encode(qp); err != nil {
+					t.Errorf("encode at QP %d, an end of the range [%d, %d]: %s", qp, qpMin, qpMax, err)
+				}
 			}
 		})
 	}

@@ -406,7 +406,7 @@ Run on 2026-12-09, once, to see whether `av1_nvenc` encodes segments of one fram
 | 2 | 48 | 167 (4) |
 | 3 | 1 | 193 (6) |
 
-The QPs are on `av1_nvenc`'s range of 0 to 255. The CAMBI gate lowered no segment. The run ended with status 0, its output holding 50 video packets. The final VMAF gave a fidelity of 90.136815 at least, 95.750916 at most and 93.29239 of harmonic mean: no frame came to 100 in the final pass, where every segment of one frame did with the three encoders above. The sorted video packet timestamps of the output and of the original file were compared and found identical, but that comparison was not logged.
+The QPs are on `av1_nvenc`'s scale, whose range was 0 to 255 when this ran and is 1 to 255 since, the driver refusing a QP of 0 (`ffmpeg.AV1NVEncQPMin`): the start of this search is the same on either range, its cold start rounding to a mean of 128 and a standard deviation of 64 on both. The CAMBI gate lowered no segment. The run ended with status 0, its output holding 50 video packets. The final VMAF gave a fidelity of 90.136815 at least, 95.750916 at most and 93.29239 of harmonic mean: no frame came to 100 in the final pass, where every segment of one frame did with the three encoders above. The sorted video packet timestamps of the output and of the original file were compared and found identical, but that comparison was not logged.
 
 What it does not settle:
 - The per-frame reports were not kept, so which frames scored what, and how each segment of one frame scored in its own pass, is not known.

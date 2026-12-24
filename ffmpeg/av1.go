@@ -336,9 +336,14 @@ const (
 	// AV1EncoderNVEnc is the FFmpeg encoder name for NVIDIA NVENC AV1 hardware encoding.
 	AV1EncoderNVEnc Encoder = "av1_nvenc"
 
-	// AV1NVEncQPMin is the minimum Quantization Parameter (QP) value for av1_nvenc.
-	// 0 is requestable: nvenc uses -1 as its "unset" sentinel, unlike VAAPI/D3D12VA.
-	AV1NVEncQPMin = 0
+	// AV1NVEncQPMin is the minimum Quantization Parameter (QP) value usable with av1_nvenc.
+	// ffmpeg passes 0 on (nvenc's "unset" sentinel is -1, unlike VAAPI/D3D12VA's 0), but the
+	// driver refuses it: with sptenc's arguments, -qp 0 fails to open the encoder ("InitializeEncoder
+	// failed: invalid param (8): Lossless Coding mode not supported", exit status 234), where -qp 1
+	// encodes, to another picture and size than -qp 2 (RTX 5090, driver 621.47, ffmpeg 9.0.2 and
+	// master N-130592). A search reaching the lowest QP of the range (a best effort, a CAMBI walk
+	// down to it) failed the run there, so 1 is the lowest QP of the range.
+	AV1NVEncQPMin = 1
 	// AV1NVEncQPMax is the maximum Quantization Parameter (QP) value for av1_nvenc (AV1 qindex range).
 	AV1NVEncQPMax = 255
 )
