@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -31,7 +32,10 @@ var vmafCommand = &cli.Command{
 		"printed alone.\n\n" +
 		"MODEL\n" +
 		"The VMAF model is selected from the height of the reference (see MANUAL.md, Models):\n" +
-		"--" + vmafModelFlagName + " forces one. libvmaf 3.2.0 or newer is required (VMAF v1 models).\n\n" +
+		"--" + vmafModelFlagName + " forces one. libvmaf 3.2.0 or newer is required (VMAF v1 models).\n" +
+		"Two files declaring the PQ transfer are scored with the HDR model of the reference's height,\n" +
+		"which needs an ffmpeg whose libvmaf carries the HDR models (see MANUAL.md, HDR sources): with\n" +
+		"another ffmpeg they are refused, an SDR model forced with --" + vmafModelFlagName + " scoring them all the same.\n\n" +
 		"COLORS\n" +
 		"The distorted video is scored as it is decoded, and the reference is brought to the colors it\n" +
 		"declares, with ffmpeg's colorspace filter: its matrix, primaries and transfer where both files\n" +
@@ -39,9 +43,11 @@ var vmafCommand = &cli.Command{
 		"input is converted to YUV with the matrix the other one declares, else as encode converts an RGB\n" +
 		"source: with the matrix of its primaries, or the one --" + rgbMatrixFlagName + " sets. What is converted,\n" +
 		"what can not be (HDR against SDR) and what only one file declares are warned about (see MANUAL.md,\n" +
-		"What VMAF sees). A file declaring an HDR transfer (PQ or HLG) is scored all the same, with a\n" +
-		"warning: sptenc's VMAF models are SDR models, whose scores on HDR pictures are not meaningful\n" +
-		"(see MANUAL.md, HDR sources).\n\n" +
+		"What VMAF sees). With an HDR model the colorspace filter is not used: libvmaf converts each file\n" +
+		"from the range, primaries, transfer and matrix it declares, what differs being warned about.\n" +
+		"Files declaring an HDR transfer (PQ or HLG) scored with an SDR model, as a PQ file against an\n" +
+		"SDR one and HLG files are, are scored all the same, with a warning: an SDR model's scores on HDR\n" +
+		"pictures are not meaningful (see MANUAL.md, HDR sources).\n\n" +
 		"HARDWARE ACCELERATION\n" +
 		"Use --" + nvdecFlagName + " (NVIDIA), --" + vaapiDecFlagName + " (Intel/AMD), --" + d3d12DecFlagName + " (Windows),\n" +
 		"or --" + videoToolboxDecFlagName + " (macOS) to offload frame decoding to the GPU. This reserves\n" +
@@ -182,6 +188,22 @@ var vmafCommand = &cli.Command{
 			}
 		}
 
+		// The family of the model, from what the files declare, read before anything is decoded: a
+		// run scoring with an HDR model is set up first, so that what refuses it comes before the frames
+		// are counted (see vmafHDRModelRun)
+		referenceDeclared, distortedDeclared := declaredVideo(ctx, referencePath, cmd.Bool(debugFlagName)),
+			declaredVideo(ctx, distortedPath, cmd.Bool(debugFlagName))
+		hdrModel, pq := vmafHDRModelRun(ctx, cmd, referenceDeclared, distortedDeclared)
+		var (
+			setup  vmafSetup
+			colors vmafColors
+		)
+		if hdrModel {
+			if setup, colors, err = setupVMAFHDRModel(ctx, cmd, bypass, referenceDeclared, distortedDeclared, pq); err != nil {
+				return err
+			}
+		}
+
 		// Probe reference file for stream info and frame count (incompatible decoders are ignored)
 		fmt.Fprintln(bypass, "Counting the frames of the reference file...")
 		start := time.Now()
@@ -200,9 +222,13 @@ var vmafCommand = &cli.Command{
 			return fmt.Errorf("variable frame rate (VFR) content is not supported: reference frames last from %s to %s while it declares a constant frame rate (%s fps)",
 				videoStream.ShortestFrameDuration, videoStream.LongestFrameDuration, videoStream.RFrameRate)
 		}
-		setup, err := setupVMAF(ctx, cmd, bypass, resolveVMAFModel(cmd, bypass, videoStream, false), videoStream, false, vmafPQ{})
-		if err != nil {
-			return err
+		if !hdrModel {
+			// two PQ files scored with an SDR model forced: their banding read with the PQ transfer all
+			// the same, the transfer of their pictures
+			if setup, err = setupVMAF(ctx, cmd, bypass, resolveVMAFModel(cmd, bypass, videoStream, false), videoStream, false,
+				vmafPQ{bandingPQ: pq}); err != nil {
+				return err
+			}
 		}
 
 		// Probe distorted file and validate compatibility
@@ -257,9 +283,14 @@ var vmafCommand = &cli.Command{
 
 		// RGB inputs are converted to YUV as encode converts an RGB source, and what differs in the
 		// colors both declare is said
-		colors, err := planVMAFColors(cmd, bypass, videoStream, distVideoStream, setup.model, setup.reportBanding)
-		if err != nil {
-			return err
+		if !hdrModel {
+			if colors, err = planVMAFColors(cmd, bypass, videoStream, distVideoStream, setup.model, false,
+				setup.reportBanding && !setup.bandingPQ); err != nil {
+				return err
+			}
+		}
+		for _, line := range colors.lines {
+			fmt.Fprintln(bypass, line)
 		}
 		for _, warning := range colors.warnings {
 			fmt.Fprintf(bypass, "WARNING: %s\n", warning)
@@ -280,6 +311,10 @@ var vmafCommand = &cli.Command{
 			Model:                setup.model,
 			ModelCAMBI:           setup.modelCAMBI,
 			Measures:             setup.finalMeasures(),
+			HDRModel:             setup.hdr,
+			BandingPQ:            setup.bandingPQ,
+			Relabel:              colors.referenceRelabel,
+			DistortedRelabel:     colors.distortedRelabel,
 			HWDecoderConfig:      decoderCfg,
 		}, totalFrames, cmd.Bool(debugFlagName))
 		if err != nil {
@@ -297,4 +332,92 @@ var vmafCommand = &cli.Command{
 		fmt.Fprintf(bypass, "Complete VMAF computation took %s\n", time.Since(globalStart).Round(time.Second))
 		return nil
 	},
+}
+
+// declaredVideo returns the video stream of a file as ffprobe reads it, without decoding it (the
+// stream the frames of the file are counted on, see liveProbeVideoCF), nil when it can not be read:
+// the count of its frames then fails as it did before this was read.
+func declaredVideo(ctx context.Context, path string, debug bool) *ffmpeg.FFProbeBinaryStream {
+	stats, err := getStreamsInfos(ctx, path, debug)
+	if err != nil {
+		return nil
+	}
+	return stats.VideoTrackSkippingCovers()
+}
+
+// vmafHDRModelRun tells whether the vmaf command scores with an HDR model, from what the files
+// declare (nil: not read): the model forced with the model flag when sptenc knows it to be one or
+// checkLibVMAF classified it so (see vmafModelIsHDR), the HDR model of the reference's height when
+// no model is forced and both files declare the PQ transfer (pq). A file whose video can not be read
+// makes no HDR run: the count of its frames refuses it first.
+//
+// # WHY BOTH FILES
+//
+// An HDR model scores PQ pictures, converting each file from the colors it declares (see
+// ffmpeg.VMAFColors). A PQ file against an SDR one, or HLG files, which the HDR models refuse, are
+// scored with an SDR model as before, with the warning of HDR pictures (see hdrWarning): vmaf gates
+// nothing, and comparing two files is what it is asked. A model forced on the other family is
+// warned of, not refused, for the same reason (see planVMAFColors).
+func vmafHDRModelRun(ctx context.Context, cmd *cli.Command, reference, distorted *ffmpeg.FFProbeBinaryStream) (hdrModel, pq bool) {
+	if reference == nil || distorted == nil {
+		return false, false
+	}
+	pq = reference.ColorTransfer == "smpte2084" && distorted.ColorTransfer == "smpte2084"
+	if forced := cmd.String(vmafModelFlagName); forced != "" {
+		return vmafModelIsHDR(ctx, ffmpeg.VMAFModel(forced)), pq
+	}
+	return pq, pq
+}
+
+// setupVMAFHDRModel sets up a vmaf run scoring with an HDR model (see vmafHDRModelRun), before any
+// frame is counted: the model, the colors each file is relabelled with (see planVMAFColors), then
+// the model probed on pictures declaring the reference's colors (see setupVMAF) and on pictures
+// declaring the distorted video's (see probeDistortedColors). An ffmpeg whose libvmaf has no HDR
+// model is refused with what the HDR models need and, when the model was not forced, the way out of
+// forcing an SDR one, which the run then warns does not score HDR pictures meaningfully.
+func setupVMAFHDRModel(ctx context.Context, cmd *cli.Command, out io.Writer, reference, distorted *ffmpeg.FFProbeBinaryStream,
+	pq bool) (setup vmafSetup, colors vmafColors, err error) {
+	model := resolveVMAFModel(cmd, out, reference, pq)
+	if colors, err = planVMAFColors(cmd, out, reference, distorted, model, true, false); err != nil {
+		return
+	}
+	if setup, err = setupVMAF(ctx, cmd, out, model, reference, false, vmafPQ{bandingPQ: pq, colors: colors.referenceTags}); err != nil {
+		if errors.Is(err, ffmpeg.ErrVMAFModelUnavailable) && cmd.String(vmafModelFlagName) == "" {
+			sdr := ffmpeg.SelectVMAFModel(reference.Height, false)
+			err = fmt.Errorf("%w\nThe files can be scored with an SDR model all the same, whose scores on HDR pictures are not meaningful: --%s %s",
+				err, vmafModelFlagName, sdr)
+		}
+		return
+	}
+	err = probeDistortedColors(ctx, cmd, setup, colors, reference)
+	return
+}
+
+// probeDistortedColors probes the HDR model of a vmaf run on pictures declaring the colors of the
+// distorted video when they are not the reference's, which setupVMAF probed: libvmaf does not take
+// every value (the smpte431 primaries, the HLG transfer: see ffmpeg.VMAFHDRModelError), and a value
+// only the distorted video declares would otherwise fail the run once both files are decoded.
+func probeDistortedColors(ctx context.Context, cmd *cli.Command, setup vmafSetup, colors vmafColors, reference *ffmpeg.FFProbeBinaryStream) error {
+	limited := func(tags ffmpeg.VMAFColors) ffmpeg.VMAFColors {
+		if tags.Range == "" {
+			tags.Range = "tv"
+		}
+		return tags
+	}
+	if limited(colors.distortedTags) == limited(colors.referenceTags) {
+		return nil
+	}
+	if _, err := ffmpeg.VMAFProbe(ctx, ffmpeg.VMAFProbeConfig{
+		Model:      setup.model,
+		ModelCAMBI: setup.modelCAMBI,
+		Measures:   setup.scoreMeasures(false),
+		Width:      reference.Width,
+		Height:     reference.Height,
+		HDRModel:   true,
+		Colors:     colors.distortedTags,
+		ReportDir:  cmd.String(tmpDirFlagName),
+	}); err != nil {
+		return fmt.Errorf("the VMAF model %s can not score the distorted video: %w", setup.model, ffmpeg.VMAFHDRModelError(colors.distortedTags, err))
+	}
+	return nil
 }

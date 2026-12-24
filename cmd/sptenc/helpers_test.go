@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1395,33 +1397,212 @@ func TestMasterAndSplitTakeHDR(t *testing.T) {
 	}
 }
 
-// TestVMAFWarnsOfHDR runs vmaf for real on two files declaring the PQ transfer: the score is
-// computed and printed, the run ends with status 0, and the warning of HDR pictures is printed
-// once, no other warning saying what the score is worth.
+// TestVMAFWarnsOfHDR runs vmaf for real on HDR files it scores with an SDR model: a PQ file against
+// an SDR one, two HLG files, and two PQ files with vmaf_v1.0.16_3d0h forced. Each run ends with status
+// 0, the score printed, the model of the run the SDR one, and the warning of HDR pictures printed
+// once and first, no other warning saying what the score is worth; the banding of the PQ files is
+// read with the PQ transfer, the warning then not speaking of it, where the others' is.
 func TestVMAFWarnsOfHDR(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	// what vmaf needs, and nothing more: ffmpeg and ffprobe (testClipTransfer skips without them) and
 	// a libvmaf scoring with the model it selects for the clips
-	reference := testClipTransfer(t, ctx, dir, "reference.mkv", "smpte2084")
+	pq := testClipTransfer(t, ctx, dir, "pq.mkv", "smpte2084")
 	if _, err := ffmpeg.VMAFProbe(ctx, ffmpeg.VMAFProbeConfig{Model: ffmpeg.VMAFModelFHD,
 		Measures: ffmpeg.VMAFMeasures{Fidelity: true}, ReportDir: t.TempDir()}); err != nil {
 		t.Skipf("libvmaf can not score with %s: %s", ffmpeg.VMAFModelFHD, err)
 	}
-	distorted := testClipTransfer(t, ctx, dir, "distorted.mkv", "smpte2084")
-	log, err := runSptenc(t, nil, "vmaf", "--"+tmpDirFlagName, t.TempDir(), reference, distorted)
+	hlg := testClipTransfer(t, ctx, dir, "hlg.mkv", "arib-std-b67")
+	sdr := testClipTransfer(t, ctx, dir, "sdr.mkv", "bt709")
+	const (
+		sdrModel = "vmaf_v1.0.16_3d0h is an SDR model, whose scores on HDR pictures are not meaningful"
+		banding  = ", and the banding CAMBI measures is not meaningful either, CAMBI reading the pictures with the transfer of SDR ones"
+		verdict  = ". They are computed and printed all the same (see MANUAL.md, HDR sources)"
+	)
+	for _, tc := range []struct {
+		name                 string
+		args                 []string
+		reference, distorted string
+		warning              string
+		modelLine            string
+	}{
+		{"a PQ file against an SDR one", nil, pq, sdr,
+			"WARNING: the reference declares the smpte2084 transfer (PQ), an HDR one: " + sdrModel + banding + verdict,
+			"VMAF model vmaf_v1.0.16_3d0h selected for the 192p source"},
+		{"HLG files", nil, hlg, hlg,
+			"WARNING: the reference and the distorted video declare the arib-std-b67 transfer (HLG), an HDR one: " + sdrModel + banding + verdict,
+			"VMAF model vmaf_v1.0.16_3d0h selected for the 192p source"},
+		{"PQ files, an SDR model forced", []string{"--" + vmafModelFlagName, string(ffmpeg.VMAFModelFHD)}, pq, pq,
+			"WARNING: the reference and the distorted video declare the smpte2084 transfer (PQ), an HDR one: " + sdrModel + verdict,
+			"VMAF model vmaf_v1.0.16_3d0h forced by --" + vmafModelFlagName},
+	} {
+		args := append(append([]string{"vmaf", "--" + tmpDirFlagName, t.TempDir()}, tc.args...), tc.reference, tc.distorted)
+		log, err := runSptenc(t, nil, args...)
+		if err != nil {
+			t.Errorf("%s: want the files scored, got %s\n%s", tc.name, err, log)
+			continue
+		}
+		if !strings.Contains(log, tc.modelLine) {
+			t.Errorf("%s: want %q in:\n%s", tc.name, tc.modelLine, log)
+		}
+		if n := strings.Count(log, tc.warning+"\n"); n != 1 {
+			t.Errorf("%s: want the warning of HDR pictures once,\n%s\ngot it %d times in:\n%s", tc.name, tc.warning, n, log)
+		}
+		if first := strings.Index(log, "WARNING:"); first != strings.Index(log, tc.warning) {
+			t.Errorf("%s: want the warning of HDR pictures first in:\n%s", tc.name, log)
+		}
+		if strings.Contains(log, "means little") || strings.Contains(log, "Colors: libvmaf converts") {
+			t.Errorf("%s: want no other verdict on the score and no line of an HDR model in:\n%s", tc.name, log)
+		}
+		if !strings.Contains(log, "Harmonic Mean") || !strings.Contains(log, "VMAF computed in") {
+			t.Errorf("%s: want the score printed, got:\n%s", tc.name, log)
+		}
+	}
+}
+
+// TestVMAFScoresPQFiles runs vmaf for real on two files declaring the PQ transfer, the distorted video
+// the very pictures of the reference declaring the smpte432 primaries. With an ffmpeg whose libvmaf
+// has the HDR models, they are scored with hdr_vmaf_v1.1.8_3d0h, the model of the reference's height,
+// set up before the frames are counted: no warning of HDR pictures, the line saying libvmaf converts
+// each file from the colors it declares, the primaries that differ warned of, and the distorted video
+// scored from its own primaries, below 100 (under the reference's it scores 100); the same pictures
+// declaring the reference's primaries score 100. Without them, the run is refused before the frames
+// are counted, with what the HDR models need and the way out of forcing an SDR model.
+func TestVMAFScoresPQFiles(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	reference := testClipTransfer(t, ctx, dir, "reference.mkv", "smpte2084")
+	hdr := hdrModelsRun(t)
+	other := testSegmentDeclaring(t, ctx, dir, "smpte432.mkv",
+		"testsrc2=size=320x192:rate=24:duration=0.5,setparams=color_primaries=smpte432:color_trc=smpte2084:colorspace=bt2020nc:range=tv",
+		"-pix_fmt", "yuv420p10le", "-c:v", "ffv1")
+	run := func(distorted string) (string, error) {
+		return runSptenc(t, nil, "vmaf", "--"+tmpDirFlagName, t.TempDir(), reference, distorted)
+	}
+	if !hdr {
+		log, err := run(other)
+		want := "FATAL ERROR: the VMAF model hdr_vmaf_v1.1.8_3d0h can not score this source: this ffmpeg's libvmaf has no HDR model: HDR sources need an ffmpeg built from its master after 2026-10-27"
+		way := "\nThe files can be scored with an SDR model all the same, whose scores on HDR pictures are not meaningful: --" + vmafModelFlagName + " vmaf_v1.0.16_3d0h\n"
+		if err == nil || !strings.Contains(log, want) || !strings.Contains(log, way) {
+			t.Errorf("an ffmpeg without the HDR models: want the run refused with\n%s\nand\n%s\ngot %v\n%s", want, way, err, log)
+		}
+		if strings.Contains(log, "Counting the frames") {
+			t.Errorf("want the refusal before the frames are counted:\n%s", log)
+		}
+		return
+	}
+	harmonicMean := func(log string) string {
+		// the row of the fidelity table: its seventh column is the harmonic mean
+		lines := strings.Split(log, "\n")
+		for i, line := range lines {
+			if strings.HasPrefix(line, "Fidelity:") && i+3 < len(lines) {
+				if fields := strings.Split(lines[i+3], "│"); len(fields) == 9 {
+					return strings.TrimSpace(fields[6])
+				}
+			}
+		}
+		return ""
+	}
+	for _, tc := range []struct {
+		name, distorted string
+		primaries       bool // the distorted video declares other primaries
+	}{{"the same colors", reference, false}, {"other primaries", other, true}} {
+		log, err := run(tc.distorted)
+		if err != nil {
+			t.Errorf("%s: want the files scored, got %s\n%s", tc.name, err, log)
+			continue
+		}
+		for _, want := range []string{
+			"VMAF model hdr_vmaf_v1.1.8_3d0h selected for the 192p source",
+			"Colors: libvmaf converts each file from the range, primaries, transfer and matrix it declares, for the HDR model hdr_vmaf_v1.1.8_3d0h (see MANUAL.md, HDR sources)\n",
+		} {
+			if !strings.Contains(log, want) {
+				t.Errorf("%s: want %q in:\n%s", tc.name, want, log)
+			}
+		}
+		if setUp, counted := strings.Index(log, "Scoring fidelity"), strings.Index(log, "Counting the frames of the reference file"); setUp < 0 || setUp > counted {
+			t.Errorf("%s: want the model set up before the frames are counted:\n%s", tc.name, log)
+		}
+		if strings.Contains(log, "an HDR one") || strings.Contains(log, "is an SDR model") || strings.Contains(log, "colorspace filter") {
+			t.Errorf("%s: want no warning of HDR pictures in:\n%s", tc.name, log)
+		}
+		const differ = "WARNING: the reference declares bt2020 primaries, the distorted video smpte432 primaries: libvmaf converts each file from the primaries it declares before the HDR model compares them"
+		// libvmaf pools twelve frames of 100 into a harmonic mean of 100.00000000000001
+		mean, parseErr := strconv.ParseFloat(harmonicMean(log), 64)
+		switch {
+		case parseErr != nil:
+			t.Errorf("%s: want the harmonic mean of fidelity printed: %s in:\n%s", tc.name, parseErr, log)
+		case tc.primaries && (!strings.Contains(log, differ) || mean > 99):
+			t.Errorf("%s: want the primaries warned of and a score below 99, got %v in:\n%s", tc.name, mean, log)
+		case !tc.primaries && (strings.Contains(log, "WARNING:") || math.Abs(mean-100) > 1e-9):
+			t.Errorf("%s: want no warning and a score of 100, got %v in:\n%s", tc.name, mean, log)
+		}
+	}
+}
+
+// TestVMAFRefusesTheDistortedColors runs vmaf for real with hdr_vmaf_v1.1.8_3d0h forced on a PQ
+// reference and a distorted video declaring the HLG transfer, which libvmaf does not take: the run is
+// refused naming the distorted video and its transfer before the frames are counted, where the model
+// probed on the reference's colors alone left it to fail once both files were decoded. It skips
+// without the HDR models.
+func TestVMAFRefusesTheDistortedColors(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	reference := testClipTransfer(t, ctx, dir, "reference.mkv", "smpte2084")
+	if !hdrModelsRun(t) {
+		t.Skip("the libvmaf of ffmpeg has no HDR model")
+	}
+	hlg := testClipTransfer(t, ctx, dir, "hlg.mkv", "arib-std-b67")
+	log, err := runSptenc(t, nil, "vmaf", "--"+tmpDirFlagName, t.TempDir(), "--"+vmafModelFlagName, string(ffmpeg.VMAFModelHDRFHD), reference, hlg)
+	want := "FATAL ERROR: the VMAF model hdr_vmaf_v1.1.8_3d0h can not score the distorted video: libvmaf does not take this source's transfer (arib-std-b67)"
+	if err == nil || !strings.Contains(log, want) {
+		t.Errorf("want the run refused with\n%s\ngot %v\n%s", want, err, log)
+	}
+	if strings.Contains(log, "Counting the frames") {
+		t.Errorf("want the refusal before the frames are counted:\n%s", log)
+	}
+}
+
+// TestVMAFSDROrder runs vmaf for real on two SDR files: the model is set up once the reference's
+// frames are counted and before the distorted video's, as before vmaf read the files' transfers
+// first, and nothing is said of an HDR model.
+func TestVMAFSDROrder(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	reference := testClipTransfer(t, ctx, dir, "reference.mkv", "bt709")
+	if _, err := ffmpeg.VMAFProbe(ctx, ffmpeg.VMAFProbeConfig{Model: ffmpeg.VMAFModelFHD,
+		Measures: ffmpeg.VMAFMeasures{Fidelity: true}, ReportDir: t.TempDir()}); err != nil {
+		t.Skipf("libvmaf can not score with %s: %s", ffmpeg.VMAFModelFHD, err)
+	}
+	log, err := runSptenc(t, nil, "vmaf", "--"+tmpDirFlagName, t.TempDir(), reference, reference)
 	if err != nil {
 		t.Fatalf("want the files scored, got %s\n%s", err, log)
 	}
-	const warning = "WARNING: the reference and the distorted video declare the smpte2084 transfer (PQ), an HDR one: vmaf_v1.0.16_3d0h is an SDR model, whose scores on HDR pictures are not meaningful, and the banding CAMBI measures is not meaningful either"
-	if n := strings.Count(log, warning); n != 1 {
-		t.Errorf("want the warning of HDR pictures once, got it %d times in:\n%s", n, log)
+	var last int
+	for _, line := range []string{
+		"Computing VMAF of reference.mkv against reference.mkv\n",
+		"Counting the frames of the reference file...\n",
+		"\tCounted 12 ffv1 frames in ",
+		"VMAF model vmaf_v1.0.16_3d0h selected for the 192p source",
+		"Scoring fidelity: the score of vmaf_v1.0.16_3d0h with its banding feature (CAMBI) set to zero, 100 for the source against itself",
+		"Counting the frames of the distorted file...\n",
+		"\tCounted 12 ffv1 frames in ",
+		"Computing VMAF...\n",
+	} {
+		at := strings.Index(log[last:], line)
+		if at < 0 {
+			t.Fatalf("want %q after the line before it in:\n%s", line, log)
+		}
+		last += at + len(line)
 	}
-	if n := strings.Count(log, "WARNING:"); n != 1 {
-		t.Errorf("want one warning, got %d in:\n%s", n, log)
+	// each line once: the model set up once, after the reference is counted, as before
+	for _, line := range []string{"Counting the frames of the reference file...\n", "VMAF model ", "Scoring fidelity: "} {
+		if n := strings.Count(log, line); n != 1 {
+			t.Errorf("want %q once, got %d in:\n%s", line, n, log)
+		}
 	}
-	if !strings.Contains(log, "Harmonic Mean") || !strings.Contains(log, "VMAF computed in") {
-		t.Errorf("want the score printed, got:\n%s", log)
+	if strings.Contains(log, "WARNING:") || strings.Contains(log, "Colors:") || strings.Contains(log, "hdr_vmaf") {
+		t.Errorf("want nothing said of colors nor of an HDR model in:\n%s", log)
 	}
 }
 
@@ -1518,7 +1699,10 @@ func TestSourceYUVMatrix(t *testing.T) {
 
 // TestPlanVMAFColors parses the RGB matrix flag of the vmaf command for real, and checks how its
 // inputs are brought to the same colors: the matrix of each RGB input, the filter bringing the
-// reference to the colors of the distorted video, and what is said.
+// reference to the colors of the distorted video, and what is said; with an HDR model, no filter,
+// the colors each input is relabelled and probed with, each its own, a color one does not declare
+// taken from the other and refused where neither does, the line saying libvmaf converts each file,
+// and a model made for PQ pictures given others warned of first.
 func TestPlanVMAFColors(t *testing.T) {
 	stream := func(pixFmt, matrix, colorRange, primaries, transfer string) *ffmpeg.FFProbeBinaryStream {
 		return &ffmpeg.FFProbeBinaryStream{PixFmt: pixFmt, ColorSpace: matrix, ColorRange: colorRange,
@@ -1527,6 +1711,8 @@ func TestPlanVMAFColors(t *testing.T) {
 	yuv709 := stream("yuv420p10le", "bt709", "tv", "bt709", "bt709")
 	rgb709 := stream("gbrp16le", "gbr", "pc", "bt709", "bt709")
 	pq := stream("yuv420p10le", "bt2020nc", "tv", "bt2020", "smpte2084")
+	pqRelabel := ffmpeg.VMAFRelabel{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}
+	pqTags := ffmpeg.VMAFColors{Range: "tv", Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}
 	// what the warning of HDR pictures says of the score with the model of the cases, which measure
 	// banding unless they say otherwise, the one verdict on it when either file declares an HDR
 	// transfer: no other warning says what the score is worth then. hdrWarningEnd ends every form of
@@ -1545,7 +1731,12 @@ func TestPlanVMAFColors(t *testing.T) {
 		never                                []string // said by no warning
 		refusal                              string
 		model                                ffmpeg.VMAFModel // empty: vmaf_v1.0.16_3d0h
-		noBanding                            bool             // the run measures no banding
+		noBanding                            bool             // the run measures no banding with the transfer of SDR pictures
+		hdrModel                             bool             // the model is an HDR one
+		quiet                                bool             // no warning, whatever is said
+		// with an HDR model: the relabel of each input, and the colors of its probes
+		referenceRelabel, distortedRelabel ffmpeg.VMAFRelabel
+		referenceTags, distortedTags       ffmpeg.VMAFColors
 	}{
 		{name: "same colors", reference: yuv709, distorted: yuv709},
 		{name: "YUV inputs, flag set", reference: yuv709, distorted: yuv709, args: []string{"--rgb-matrix", "bt709"},
@@ -1592,9 +1783,49 @@ func TestPlanVMAFColors(t *testing.T) {
 			says: []string{"the reference and the distorted video declare the smpte2084 transfer (PQ), an HDR one: vmaf_v0.6.1 is an SDR model, whose scores on HDR pictures are not meaningful. They are computed"}},
 		{name: "HDR files, a model sptenc does not know", reference: pq, distorted: pq, model: "hdr_vmaf_v1.1.9_3d0h",
 			says: []string{"the reference and the distorted video declare the smpte2084 transfer (PQ), an HDR one: sptenc does not know hdr_vmaf_v1.1.9_3d0h: an SDR model scores HDR pictures as if they were SDR, a result that is not meaningful, which only a model made for them avoids, and the banding CAMBI measures is not meaningful either"}},
-		{name: "HDR files, an HDR model sptenc knows", reference: pq, distorted: pq, model: ffmpeg.VMAFModelHDRFHD,
-			says:  []string{"the reference and the distorted video declare the smpte2084 transfer (PQ), an HDR one: "},
-			never: []string{"is an SDR model"}},
+		{name: "HDR files, an SDR model forced, the banding read with the PQ transfer", reference: pq, distorted: pq, noBanding: true,
+			says:  []string{"the reference and the distorted video declare the smpte2084 transfer (PQ), an HDR one: vmaf_v1.0.16_3d0h is an SDR model, whose scores on HDR pictures are not meaningful. They are computed"},
+			never: []string{"banding"}},
+		{name: "HDR files, an HDR model", reference: pq, distorted: pq, model: ffmpeg.VMAFModelHDRFHD, hdrModel: true,
+			says:  []string{"Colors: libvmaf converts each file from the range, primaries, transfer and matrix it declares, for the HDR model hdr_vmaf_v1.1.8_3d0h (see MANUAL.md, HDR sources)"},
+			never: []string{"an HDR one", "is an SDR model"}, quiet: true,
+			referenceRelabel: pqRelabel, distortedRelabel: pqRelabel, referenceTags: pqTags, distortedTags: pqTags},
+		{name: "HDR files, an HDR model, other primaries", reference: pq, distorted: stream("yuv420p10le", "bt2020nc", "tv", "smpte432", "smpte2084"),
+			model: ffmpeg.VMAFModelHDRFHD, hdrModel: true,
+			says: []string{"Colors: libvmaf converts each file",
+				"the reference declares bt2020 primaries, the distorted video smpte432 primaries: libvmaf converts each file from the primaries it declares before the HDR model compares them, which is right if both declare it truly"},
+			never:            []string{"an HDR one", "colorspace filter"},
+			referenceRelabel: pqRelabel, distortedRelabel: ffmpeg.VMAFRelabel{Primaries: "smpte432", Transfer: "smpte2084", Matrix: "bt2020nc"},
+			referenceTags: pqTags, distortedTags: ffmpeg.VMAFColors{Range: "tv", Primaries: "smpte432", Transfer: "smpte2084", Matrix: "bt2020nc"}},
+		{name: "HDR files, an HDR model, ranges", reference: pq, distorted: stream("yuv420p10le", "bt2020nc", "pc", "bt2020", "smpte2084"),
+			model: ffmpeg.VMAFModelHDRFHD, hdrModel: true,
+			says:             []string{"the reference declares the tv color range, the distorted video the pc color range: libvmaf converts each file from the color range it declares"},
+			referenceRelabel: pqRelabel, distortedRelabel: pqRelabel, referenceTags: pqTags,
+			distortedTags: ffmpeg.VMAFColors{Range: "pc", Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}},
+		{name: "HDR files, an HDR model, a matrix declared by one", reference: pq, distorted: stream("yuv420p10le", "", "", "bt2020", "smpte2084"),
+			model: ffmpeg.VMAFModelHDRFHD, hdrModel: true,
+			says:             []string{"the distorted video declares no matrix, where the reference declares bt2020nc: libvmaf is told it declares the same"},
+			referenceRelabel: pqRelabel, distortedRelabel: pqRelabel, referenceTags: pqTags,
+			distortedTags: ffmpeg.VMAFColors{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}},
+		{name: "HDR files, an HDR model, a matrix declared by neither", reference: stream("yuv420p10le", "", "tv", "bt2020", "smpte2084"),
+			distorted: stream("yuv420p10le", "", "", "bt2020", "smpte2084"), model: ffmpeg.VMAFModelHDRFHD, hdrModel: true,
+			refusal: "neither the reference nor the distorted video declares matrix: the HDR model hdr_vmaf_v1.1.8_3d0h has libvmaf convert each file from the colors it declares"},
+		{name: "SDR files, an HDR model", reference: yuv709, distorted: yuv709, model: ffmpeg.VMAFModelHDRFHD, hdrModel: true,
+			says:             []string{"hdr_vmaf_v1.1.8_3d0h is an HDR model, made for pictures coded with the PQ transfer, and the reference and the distorted video declare the bt709 transfer: libvmaf scores them all the same"},
+			referenceRelabel: ffmpeg.VMAFRelabel{Primaries: "bt709", Transfer: "bt709", Matrix: "bt709"},
+			distortedRelabel: ffmpeg.VMAFRelabel{Primaries: "bt709", Transfer: "bt709", Matrix: "bt709"},
+			referenceTags:    ffmpeg.VMAFColors{Range: "tv", Primaries: "bt709", Transfer: "bt709", Matrix: "bt709"},
+			distortedTags:    ffmpeg.VMAFColors{Range: "tv", Primaries: "bt709", Transfer: "bt709", Matrix: "bt709"}},
+		{name: "HDR against SDR, an HDR model", reference: pq, distorted: yuv709, model: ffmpeg.VMAFModelHDRFHD, hdrModel: true,
+			says: []string{"hdr_vmaf_v1.1.8_3d0h is an HDR model, made for pictures coded with the PQ transfer, and the distorted video declares the bt709 transfer: libvmaf scores them all the same",
+				"the reference declares the smpte2084 transfer, the distorted video the bt709 transfer: libvmaf converts each file from the transfer it declares"},
+			never:            []string{"tone mapping", "an HDR one"},
+			referenceRelabel: pqRelabel, distortedRelabel: ffmpeg.VMAFRelabel{Primaries: "bt709", Transfer: "bt709", Matrix: "bt709"},
+			referenceTags: pqTags, distortedTags: ffmpeg.VMAFColors{Range: "tv", Primaries: "bt709", Transfer: "bt709", Matrix: "bt709"}},
+		{name: "an RGB PQ reference, an HDR model", reference: stream("gbrp10le", "gbr", "pc", "bt2020", "smpte2084"), distorted: pq,
+			model: ffmpeg.VMAFModelHDRFHD, hdrModel: true, referenceRGBToYUV: ffmpeg.YUVMatrixBT2020NC,
+			says: []string{"RGB reference (gbrp10le): converted to YUV with the bt2020nc matrix declared by the distorted video"}, quiet: true,
+			referenceRelabel: pqRelabel, distortedRelabel: pqRelabel, referenceTags: pqTags, distortedTags: pqTags},
 		{name: "HDR primaries", reference: pq, distorted: stream("yuv420p10le", "bt2020nc", "tv", "smpte432", "smpte2084"),
 			says: []string{"the reference and the distorted video declare the smpte2084 transfer (PQ), an HDR one: " + hdrVerdict,
 				"the reference declares bt2020 primaries, the distorted video smpte432 primaries: ffmpeg's colorspace filter does not convert pictures in the smpte2084 transfer, VMAF compares the pictures as they are\n"}},
@@ -1622,12 +1853,12 @@ func TestPlanVMAFColors(t *testing.T) {
 				if model == "" {
 					model = ffmpeg.VMAFModelFHD
 				}
-				plan, err = planVMAFColors(cmd, &out, tc.reference, tc.distorted, model, !tc.noBanding)
+				plan, err = planVMAFColors(cmd, &out, tc.reference, tc.distorted, model, tc.hdrModel, !tc.noBanding)
 				return
 			},
 		}
 		err := cmd.Run(context.Background(), append([]string{"test"}, tc.args...))
-		said := out.String() + strings.Join(plan.warnings, "\n")
+		said := out.String() + strings.Join(plan.lines, "\n") + "\n" + strings.Join(plan.warnings, "\n")
 		switch {
 		case tc.refusal != "":
 			if err == nil || !strings.Contains(err.Error(), tc.refusal) {
@@ -1645,8 +1876,17 @@ func TestPlanVMAFColors(t *testing.T) {
 		if plan.referenceColorFilter != tc.filter {
 			t.Errorf("%s: want the filter %q, got %q", tc.name, tc.filter, plan.referenceColorFilter)
 		}
-		if len(tc.says) == 0 && len(plan.warnings) > 0 {
+		if (len(tc.says) == 0 || tc.quiet) && len(plan.warnings) > 0 {
 			t.Errorf("%s: unexpected warnings %q", tc.name, plan.warnings)
+		}
+		if plan.referenceRelabel != tc.referenceRelabel || plan.distortedRelabel != tc.distortedRelabel ||
+			plan.referenceTags != tc.referenceTags || plan.distortedTags != tc.distortedTags {
+			t.Errorf("%s: want the relabels %+v and %+v and the tags %+v and %+v, got %+v, %+v, %+v and %+v", tc.name,
+				tc.referenceRelabel, tc.distortedRelabel, tc.referenceTags, tc.distortedTags,
+				plan.referenceRelabel, plan.distortedRelabel, plan.referenceTags, plan.distortedTags)
+		}
+		if tc.hdrModel != (len(plan.lines) == 1) {
+			t.Errorf("%s: want the line saying libvmaf converts each file with an HDR model alone, got %q", tc.name, plan.lines)
 		}
 		for _, says := range tc.says {
 			if !strings.Contains(said+"\n", says) {
@@ -1658,9 +1898,10 @@ func TestPlanVMAFColors(t *testing.T) {
 				t.Errorf("%s: expected no %q in:\n%s", tc.name, never, said)
 			}
 		}
-		// HDR pictures: the warning saying so once and first, and no other one saying what the
-		// score is worth; none of it without them
-		hdr := isHDRTransfer(tc.reference.ColorTransfer) || isHDRTransfer(tc.distorted.ColorTransfer)
+		// HDR pictures scored with an SDR model: the warning saying so once and first, and no other
+		// one saying what the score is worth; none of it without them, nor with an HDR model, whose
+		// own warning of other pictures comes first
+		hdr := (isHDRTransfer(tc.reference.ColorTransfer) || isHDRTransfer(tc.distorted.ColorTransfer)) && !tc.hdrModel
 		var verdicts int
 		for i, warning := range plan.warnings {
 			if strings.HasSuffix(warning, hdrWarningEnd) {

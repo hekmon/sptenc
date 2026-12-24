@@ -15,7 +15,13 @@ import (
 type vmafColors struct {
 	referenceRGBToYUV, distortedRGBToYUV ffmpeg.YUVMatrix
 	referenceColorFilter                 string   // see ffmpeg.VMAFComputeConfig.ReferenceColorFilter
+	lines                                []string // what is said of the colors, before the warnings
 	warnings                             []string // what the user must know about the score
+	// With an HDR model, what each input declares last before libvmaf (see
+	// ffmpeg.VMAFComputeConfig.Relabel and DistortedRelabel), and the colors the probes of each
+	// declare, its range included (see ffmpeg.VMAFProbeConfig.Colors): empty otherwise.
+	referenceRelabel, distortedRelabel ffmpeg.VMAFRelabel
+	referenceTags, distortedTags       ffmpeg.VMAFColors
 }
 
 // planVMAFColors decides how the vmaf command brings its inputs to the same colors before VMAF
@@ -55,16 +61,50 @@ type vmafColors struct {
 //
 // # HDR PICTURES
 //
-// When either file declares an HDR transfer (see isHDRTransfer), one warning, the first, says so
-// (see hdrWarning): the run's model, when sptenc knows it, is an SDR model, which Netflix's
-// documentation of the v1 models says scores HDR pictures as if they were SDR, a result that is not
-// meaningful; a model sptenc does not know is not called either, the warning saying what an SDR model
-// does with HDR pictures. Where the run measures banding, it adds that CAMBI reads the pictures with
-// the transfer of SDR ones, its default. Two HDR files of the same transfer get it too. The score is
-// computed, where encode scores a PQ source with the HDR models and refuses an HLG one (see
-// checkHDRSource): vmaf gates nothing, and comparing two files is what it is asked. The warnings on
-// what differs then leave out what the score is worth, which that first warning has said already:
-// one verdict, not one per line.
+// Two files declaring the PQ transfer are scored with an HDR model (see vmafHDRModelRun), and the
+// colors are planned for it (see WITH AN HDR MODEL). Otherwise, when either file declares an HDR
+// transfer (see isHDRTransfer), one warning, the first, says so (see hdrWarning): the run's model,
+// when sptenc knows it, is an SDR model, which Netflix's documentation of the v1 models says scores
+// HDR pictures as if they were SDR, a result that is not meaningful; a model sptenc does not know is
+// not called either, the warning saying what an SDR model does with HDR pictures. Where the run
+// measures banding with the transfer of SDR pictures (sdrBanding), it adds that CAMBI reads the
+// pictures with it; two PQ files scored with an SDR model forced have their banding read with the PQ
+// transfer, which the warning then does not speak of. The score is computed, where encode refuses an
+// SDR model for a PQ source and refuses an HLG one (see checkHDRSource): vmaf gates nothing, and
+// comparing two files is what it is asked. The warnings on what differs then leave out what the score
+// is worth, which that first warning has said already: one verdict, not one per line.
+//
+// # WITH AN HDR MODEL
+//
+// An HDR model (hdrModel: one sptenc knows, or the forced model checkLibVMAF classified) has libvmaf
+// convert each file from the range, primaries, transfer and matrix it declares (see
+// ffmpeg.VMAFColors): nothing is converted by ffmpeg's colorspace filter, which does not take the
+// PQ transfer anyway, each file is relabelled with its own colors (see
+// ffmpeg.VMAFComputeConfig.DistortedRelabel), and a line says so. Where the two declare different
+// colors, a warning says libvmaf converts each from what it declares; where one declares no
+// primaries, transfer or matrix, it is relabelled with the other's (as VMAF compares a file
+// declaring none as if it declared the same, see above), and where neither does the run is refused,
+// libvmaf refusing pictures declaring none. A file declaring no range is relabelled limited, the range
+// it is read in (see ffmpeg.VMAFRelabel). A model made for PQ pictures given others is warned of
+// first, in place of the warning of HDR pictures: libvmaf scores them all the same (a blurred
+// BT.709 clip of testsrc2, 6 frames of 320x192 against its source, scored a mean of 82.854467 with
+// hdr_vmaf_v1.1.8_3d0h and 98.275834 with vmaf_v1.0.16_3d0h, ffmpeg's master build of 2026-12,
+// N-130592), and what such a score is worth is not known. An HLG file is refused by libvmaf, which
+// the probes of the run say before any long step (see setupVMAF and probeDistortedColors).
+//
+// # WHY EACH FILE ITS OWN COLORS
+//
+// Measured with hdr_vmaf_v1.1.8_3d0h on ffmpeg's master build of 2026-12 (N-130592), 6 frames of
+// testsrc2 desaturated (hue s=0.3) in 320x192, 4:4:4 10-bit, declaring BT.2020's primaries, PQ and
+// the bt2020nc matrix, against the very same pictures converted into the smpte432 primaries by a
+// script applying BT.2100's PQ and the BT.2020 to P3-D65 matrix, declaring smpte432 (the transfer and
+// the matrix kept): each relabelled with its own colors, a mean fidelity of 93.064322; both with the
+// reference's, 89.110183. The same pictures as the reference declaring smpte432 without being
+// converted scored 81.991475 with their own colors, 100 with the reference's. libvmaf converts each
+// file from what it declares: own colors score a file that was converted closer to its reference than
+// the reference's do, and a mislabelled one as players show it, the rule of the vmaf command for SDR
+// pictures (see WHY THE COLORS THE FILES DECLARE). encode is another matter: its encodes are scored
+// under the source's colors, being made of its very pictures (see vmafSetup.relabel).
 //
 // # EDGE CASES
 //
@@ -75,10 +115,11 @@ type vmafColors struct {
 //   - The bt470bg and smpte170m matrices are the same coefficients, and the bt709, smpte170m and
 //     bt2020 transfers the same curve: they are not told apart.
 //
-// model is the run's VMAF model and banding whether its pass measures banding (see
-// vmafSetup.reportBanding): the warning of HDR pictures speaks of what the run computes.
+// model is the run's VMAF model, hdrModel whether it is an HDR one (see vmafModelIsHDR), and
+// sdrBanding whether its pass measures banding (see vmafSetup.reportBanding) with the transfer of SDR
+// pictures (see vmafSetup.bandingPQ): the warning of HDR pictures speaks of what the run computes.
 func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpeg.FFProbeBinaryStream, model ffmpeg.VMAFModel,
-	banding bool) (plan vmafColors, err error) {
+	hdrModel, sdrBanding bool) (plan vmafColors, err error) {
 	ref, dist := declaredColors(reference), declaredColors(distorted)
 	referenceRGB, distortedRGB := ffmpeg.IsRGBPixelFormat(reference.PixFmt), ffmpeg.IsRGBPixelFormat(distorted.PixFmt)
 	forced := ffmpeg.YUVMatrix(cmd.String(rgbMatrixFlagName))
@@ -98,6 +139,10 @@ func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpe
 			return
 		}
 		ref.Matrix, ref.Range = string(plan.referenceRGBToYUV), "tv"
+	}
+	if hdrModel {
+		err = plan.forHDRModel(model, ref, dist)
+		return
 	}
 	// What differs, and what the colorspace filter can convert: a transfer or primaries need the
 	// pictures in RGB, through a matrix, and primaries in linear light, through a transfer
@@ -135,7 +180,7 @@ func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpe
 	// HDR pictures, said first: the score itself means nothing there, whatever is converted
 	hdr := isHDRTransfer(ref.Transfer) || isHDRTransfer(dist.Transfer)
 	if hdr {
-		plan.warnings = append(plan.warnings, hdrWarning(ref.Transfer, dist.Transfer, model, banding))
+		plan.warnings = append(plan.warnings, hdrWarning(ref.Transfer, dist.Transfer, model, sdrBanding))
 	}
 	// What is converted, and why not when it is not: with HDR pictures, the warning above already
 	// says what the score is worth
@@ -235,14 +280,114 @@ func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpe
 	return
 }
 
+// forHDRModel plans the colors of a run scoring with an HDR model (see WITH AN HDR MODEL in
+// planVMAFColors), given the colors each input declares (an RGB input's matrix and range those of
+// its conversion): the relabel and the probe colors of each, the line saying libvmaf converts them,
+// and the warnings.
+func (plan *vmafColors) forHDRModel(model ffmpeg.VMAFModel, ref, dist ffmpeg.Colors) error {
+	// a model made for PQ pictures given others: said first
+	transfer := func(value string) string {
+		if value == "" {
+			return "no transfer"
+		}
+		return describeColor("transfer", value)
+	}
+	var others string
+	switch referencePQ, distortedPQ := ref.Transfer == "smpte2084", dist.Transfer == "smpte2084"; {
+	case !referencePQ && !distortedPQ && ref.Transfer == dist.Transfer:
+		others = "the reference and the distorted video declare " + transfer(ref.Transfer)
+	case !referencePQ && !distortedPQ:
+		others = fmt.Sprintf("the reference declares %s and the distorted video %s", transfer(ref.Transfer), transfer(dist.Transfer))
+	case !referencePQ:
+		others = "the reference declares " + transfer(ref.Transfer)
+	case !distortedPQ:
+		others = "the distorted video declares " + transfer(dist.Transfer)
+	}
+	if others != "" {
+		plan.warnings = append(plan.warnings, fmt.Sprintf("%s is an HDR model, made for pictures coded with the PQ transfer, and %s: libvmaf scores them all the same, converting each file from the colors it declares, a score whose worth is not known (see MANUAL.md, HDR sources)",
+			model, others))
+	}
+	// what one declares and the other does not: relabelled with the other's; neither: refused
+	var missing []string
+	for _, pair := range [][2]struct {
+		name   string
+		colors *ffmpeg.Colors
+	}{{{"the distorted video", &dist}, {"the reference", &ref}}, {{"the reference", &ref}, {"the distorted video", &dist}}} {
+		lacking, other := pair[0], pair[1]
+		var names, values []string
+		for _, property := range []string{"matrix", "primaries", "transfer"} {
+			value := colorOf(*other.colors, property)
+			if colorOf(*lacking.colors, property) != "" || value == "" {
+				continue
+			}
+			names, values = append(names, property), append(values, value)
+			setColor(lacking.colors, property, value)
+		}
+		if len(names) > 0 {
+			plan.warnings = append(plan.warnings, fmt.Sprintf("%s declares no %s, where %s declares %s: libvmaf is told it declares the same, converting each file from the colors it declares. If it does not, declare them in its file (ffmpeg's -colorspace, -color_primaries and -color_trc, with -c copy) and run again",
+				lacking.name, joinWords(names, "or"), other.name, joinWords(values, "and")))
+		}
+	}
+	for _, property := range []string{"matrix", "primaries", "transfer"} {
+		if colorOf(ref, property) == "" {
+			missing = append(missing, property)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("neither the reference nor the distorted video declares %s: the HDR model %s has libvmaf convert each file from the colors it declares, and libvmaf refuses pictures declaring none. Declare them in the files (ffmpeg's -colorspace, -color_primaries and -color_trc, with -c copy) and run again",
+			joinWords(missing, "or"), model)
+	}
+	// what differs: converted by libvmaf, each file from what it declares
+	for _, property := range []struct {
+		name    string
+		differs bool
+	}{
+		{"matrix", !sameMatrix(ref.Matrix, dist.Matrix)},
+		{"primaries", ref.Primaries != dist.Primaries},
+		{"transfer", !sameTransfer(ref.Transfer, dist.Transfer)},
+		{"color range", rangeOrLimited(ref.Range) != rangeOrLimited(dist.Range)},
+	} {
+		if !property.differs {
+			continue
+		}
+		value := func(colors ffmpeg.Colors) string {
+			if property.name == "color range" {
+				return rangeOrLimited(colors.Range)
+			}
+			return colorOf(colors, property.name)
+		}
+		plan.warnings = append(plan.warnings, fmt.Sprintf("the reference declares %s, the distorted video %s: libvmaf converts each file from the %s it declares before the HDR model compares them, which is right if both declare it truly (a mislabelled file is scored as players show it, in other colors)",
+			describeColor(property.name, value(ref)), describeColor(property.name, value(dist)), property.name))
+	}
+	plan.lines = append(plan.lines, fmt.Sprintf("Colors: libvmaf converts each file from the range, primaries, transfer and matrix it declares, for the HDR model %s (see MANUAL.md, HDR sources)", model))
+	plan.referenceRelabel = ffmpeg.VMAFRelabel{Primaries: ref.Primaries, Transfer: ref.Transfer, Matrix: ref.Matrix}
+	plan.distortedRelabel = ffmpeg.VMAFRelabel{Primaries: dist.Primaries, Transfer: dist.Transfer, Matrix: dist.Matrix}
+	plan.referenceTags = ffmpeg.VMAFColors{Range: ref.Range, Primaries: ref.Primaries, Transfer: ref.Transfer, Matrix: ref.Matrix}
+	plan.distortedTags = ffmpeg.VMAFColors{Range: dist.Range, Primaries: dist.Primaries, Transfer: dist.Transfer, Matrix: dist.Matrix}
+	return nil
+}
+
+// setColor sets the value of a property of colors: "matrix", "primaries" or "transfer".
+func setColor(colors *ffmpeg.Colors, property, value string) {
+	switch property {
+	case "matrix":
+		colors.Matrix = value
+	case "primaries":
+		colors.Primaries = value
+	default:
+		colors.Transfer = value
+	}
+}
+
 // hdrWarning says which of the two inputs of vmaf declare an HDR transfer, given the transfers
 // each declares, one at least an HDR one (see isHDRTransfer), and what their score is worth with the
-// run's model, and their banding when the run measures it (banding): see planVMAFColors. A model
-// sptenc knows (a description, see ffmpeg.VMAFModel.Description) that is not an HDR one (see
-// ffmpeg.VMAFModel.IsHDR) is an SDR one, the v1.0.16 and v0.6.1 models, and is called so; of any
-// other model it says nothing it can not tell. An HDR model sptenc knows gets the sentence of a
-// model it does not know: vmaf never reaches this warning with one, setupVMAF refusing an HDR model,
-// known or found so by checkLibVMAF, to a run scoring SDR pictures, which every vmaf run is.
+// run's model, and their banding when the run measures it with the transfer of SDR pictures
+// (banding): see planVMAFColors. A model sptenc knows (a description, see
+// ffmpeg.VMAFModel.Description) that is not an HDR one (see ffmpeg.VMAFModel.IsHDR) is an SDR one,
+// the v1.0.16 and v0.6.1 models, and is called so; of any other model it says nothing it can not
+// tell. It is never given an HDR model: a run with one, known or found so by checkLibVMAF, has its
+// warnings of its own (see WITH AN HDR MODEL in planVMAFColors), two PQ files having nothing to be
+// warned of there; the guard on IsHDR keeps an HDR model from ever being called an SDR one.
 func hdrWarning(referenceTransfer, distortedTransfer string, model ffmpeg.VMAFModel, banding bool) string {
 	var who string
 	switch referenceHDR, distortedHDR := isHDRTransfer(referenceTransfer), isHDRTransfer(distortedTransfer); {

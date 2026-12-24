@@ -396,7 +396,8 @@ func announceRGBConversion(out io.Writer, what, pixFmt string, matrix ffmpeg.YUV
 // content meant for 1080p screens), said unknown when sptenc does not know it (a model newer
 // than sptenc), and warned about when it is a v0 one (see ffmpeg.VMAFV0Models); the one of the
 // source resolution otherwise (see ffmpeg.SelectVMAFModel), of the HDR family for a source coded
-// with the PQ transfer (pq: the source of an encode, see checkHDRSource), of the SDR one otherwise.
+// with the PQ transfer (pq: the source of an encode, see checkHDRSource; the files of vmaf, see
+// vmafHDRModelRun), of the SDR one otherwise.
 func resolveVMAFModel(cmd *cli.Command, out io.Writer, stream *ffmpeg.FFProbeBinaryStream, pq bool) ffmpeg.VMAFModel {
 	if forced := cmd.String(vmafModelFlagName); forced != "" {
 		model := ffmpeg.VMAFModel(forced)
@@ -414,7 +415,8 @@ func resolveVMAFModel(cmd *cli.Command, out io.Writer, stream *ffmpeg.FFProbeBin
 		}
 		return model
 	}
-	// vmaf scores an HDR file with an SDR model and says so (see hdrWarning)
+	// vmaf scores two PQ files with the HDR model (see vmafHDRModelRun), any other HDR file with an
+	// SDR model, and says so (see hdrWarning)
 	model := ffmpeg.SelectVMAFModel(stream.Height, pq)
 	fmt.Fprintf(out, "VMAF model %s selected for the %dp source (%s), use --%s to force another one\n",
 		model, stream.Height, model.Description(), vmafModelFlagName)
@@ -601,11 +603,13 @@ func (vs vmafSetup) passes() []ffmpeg.VMAFMeasures {
 // model refuses pictures declaring none, and libvmaf does not take every value, which is then refused
 // here (see ffmpeg.VMAFHDRModelError).
 //
-// # WHY AN HDR MODEL IS REFUSED TO A RUN SCORING SDR PICTURES
+// # WHY AN HDR MODEL IS REFUSED TO A RUN GIVEN NO COLOURS
 //
 // An HDR model converts both pictures from the colours they declare, which the passes of a run
-// scoring SDR pictures relabel unspecified (see ffmpeg.VMAFCompute): such a run would fail at its
-// first VMAF pass, after its master, where it is refused here, before any long step.
+// given none relabel unspecified (see ffmpeg.VMAFCompute): such a run would fail at its first VMAF
+// pass, after its master, where it is refused here, before any long step. encode gives the colours of
+// a PQ source, vmaf those of its reference whatever their transfer when its model is an HDR one (see
+// setupVMAFHDRModel).
 //
 // # WHY ENCODE REFUSES A MODEL OF THE OTHER FAMILY
 //

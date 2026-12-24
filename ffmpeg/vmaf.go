@@ -1290,6 +1290,11 @@ type VMAFComputeConfig struct {
 	// being a label on its very pictures. Each input keeps its own range (see VMAFRelabel, and
 	// vmafRelabel for an input declaring none).
 	Relabel VMAFRelabel
+	// DistortedRelabel, when set, is what the distorted video declares last before libvmaf instead of
+	// Relabel, which the reference alone then declares, all three required when the model is an HDR
+	// one: two files from anywhere, each scored from the colours it declares (the vmaf command, see
+	// its planVMAFColors), where the encodes of a source declare the source's.
+	DistortedRelabel VMAFRelabel
 	// Hardware decode
 	HWDecoderConfig
 	// Reporting
@@ -1420,10 +1425,16 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 	pass := vmafPass{model: config.Model, modelCAMBI: config.ModelCAMBI, measures: config.Measures,
 		hdrModel: config.HDRModel || config.Model.IsHDR(), bandingPQ: config.BandingPQ}
 	passes := pass.split()
+	distortedRelabel := config.Relabel
+	if config.DistortedRelabel != (VMAFRelabel{}) {
+		distortedRelabel = config.DistortedRelabel
+	}
 	if clipped, asIs := pass.models(); pass.hdrModel && (clipped || asIs) {
-		err = config.Relabel.colors().complete("relabel")
-	} else {
-		err = config.Relabel.colors().validate()
+		if err = config.Relabel.colors().complete("relabel"); err == nil {
+			err = distortedRelabel.colors().complete("relabel of the distorted video")
+		}
+	} else if err = config.Relabel.colors().validate(); err == nil {
+		err = distortedRelabel.colors().validate()
 	}
 	if err != nil {
 		return
@@ -1497,8 +1508,10 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 	}
 	distorted := vmafInput{repack: distortedFormat, rgbToYUV: config.DistortedRGBToYUV}
 	reference := vmafInput{repack: referenceFormat, rgbToYUV: config.ReferenceRGBToYUV, color: config.ReferenceColorFilter, chroma: referenceChroma}
+	if distortedRelabel != (VMAFRelabel{}) {
+		distorted.relabel = vmafRelabel(distortedRelabel, distortedVideo, distorted)
+	}
 	if config.Relabel != (VMAFRelabel{}) {
-		distorted.relabel = vmafRelabel(config.Relabel, distortedVideo, distorted)
 		reference.relabel = vmafRelabel(config.Relabel, referenceVideo, reference)
 	}
 	// Run the passes, each reporting its progress from its first frame (see WHY TWO PASSES WITH AN

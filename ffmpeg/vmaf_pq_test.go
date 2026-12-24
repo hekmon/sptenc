@@ -826,6 +826,54 @@ func TestVMAFComputePQFullRangeMaster(t *testing.T) {
 	}
 }
 
+// TestVMAFComputePQDistortedRelabel checks that the distorted video of a computation declares its own
+// relabel when given one (see VMAFComputeConfig.DistortedRelabel): a PQ clip against the very same
+// pictures declaring the smpte432 primaries scores 100 on every frame with hdr_vmaf_v1.1.8_3d0h, both
+// relabelled with the source's colours, and below 100 on every frame with the distorted video
+// relabelled with its own primaries, libvmaf converting each from what it declares; a relabel of the
+// distorted video declaring no matrix is refused before ffmpeg starts.
+func TestVMAFComputePQDistortedRelabel(t *testing.T) {
+	hdrTools(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	source, labelled := filepath.Join(dir, "source.mkv"), filepath.Join(dir, "smpte432.mkv")
+	pqClip(t, ctx, source, "", "bt2020")
+	pqClip(t, ctx, labelled, "", "smpte432")
+	compute := func(name string, distorted VMAFRelabel) (VMAFReport, error) {
+		return VMAFCompute(ctx, VMAFComputeConfig{
+			ReferencePath: source, DistortedPath: labelled, InputFrameRate: "24", NbFrames: 6,
+			ReportPath: filepath.Join(dir, name+"_vmaf.json"),
+			Model:      VMAFModelHDRFHD, ModelCAMBI: true, Measures: VMAFMeasures{Fidelity: true},
+			HDRModel: true, Relabel: VMAFRelabel{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"},
+			DistortedRelabel: distorted,
+		})
+	}
+	same, err := compute("same", VMAFRelabel{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := compute("own", VMAFRelabel{Primaries: "smpte432", Transfer: "smpte2084", Matrix: "bt2020nc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(same.Frames) != 6 || len(own.Frames) != 6 {
+		t.Fatalf("want 6 frames, got %d and %d", len(same.Frames), len(own.Frames))
+	}
+	for i := range same.Frames {
+		if same.Frames[i].Fidelity != 100 || own.Frames[i].Fidelity >= 100 {
+			t.Errorf("frame %d: want 100 under the source's colours and below under its own, got %v and %v", i,
+				same.Frames[i].Fidelity, own.Frames[i].Fidelity)
+		}
+	}
+	binary := FFMPEGBinary
+	t.Cleanup(func() { FFMPEGBinary = binary })
+	FFMPEGBinary = filepath.Join(t.TempDir(), "no-ffmpeg")
+	if _, err := compute("incomplete", VMAFRelabel{Primaries: "smpte432", Transfer: "smpte2084"}); err == nil ||
+		!strings.Contains(err.Error(), "the relabel of the distorted video of a pass loading an HDR model must declare") {
+		t.Errorf("want the relabel of the distorted video declaring no matrix refused before ffmpeg starts, got %v", err)
+	}
+}
+
 // TestVMAFProbePQ runs the probes of an HDR model for real on pictures declaring colours: the
 // primaries libvmaf takes scored, smpte431 refused for what it is, and both HDR models found to feed
 // on CAMBI and to take its clip.
