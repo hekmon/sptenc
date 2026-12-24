@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/hekmon/sptenc/childprocess"
@@ -28,16 +29,17 @@ const (
 	// SideDataDOVIMetadata is the Dolby Vision RPU of a frame, as ffmpeg parsed it.
 	SideDataDOVIMetadata = "Dolby Vision Metadata"
 	// SideDataHDR10PlusFrame and SideDataHDR10PlusPacket are the HDR10+ dynamic metadata (SMPTE
-	// ST 2094-40), the two names both builds hold (read in the strings of their ffprobe binaries):
-	// which of them a frame shows and which a stream or a packet shows is not verified, no file
-	// carrying HDR10+ having been probed.
+	// ST 2094-40), the two names both builds hold (read in the strings of their ffprobe binaries).
+	// A frame shows the first: the first frame of a libx265 encode given dhdr10-info, with both
+	// builds. The second, which ffmpeg gives packets and streams, was never seen: that encode's
+	// Matroska stream held no side data.
 	SideDataHDR10PlusFrame  = "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"
 	SideDataHDR10PlusPacket = "HDR10+ Dynamic Metadata (SMPTE 2094-40)"
 )
 
 // HDRSideData is what a side data list declares of HDR beyond the transfer of its stream: the
 // static metadata (mastering display, light level) and the dynamic metadata sptenc recognises
-// (Dolby Vision, HDR10+). See ReadHDRSideData, and StreamThenFrame for a file's.
+// (Dolby Vision, HDR10+). See ReadHDRSideData, and FrameThenStream for a file's.
 type HDRSideData struct {
 	// MasteringDisplay is nil when the list holds none.
 	MasteringDisplay *MasteringDisplay
@@ -87,29 +89,52 @@ type DolbyVisionRecord struct {
 	BLCompatibilityID int
 }
 
+// HDRSideDataError is the error of ReadHDRSideData: the kind of the entry it could not read, its
+// side_data_type (SideDataMasteringDisplay, SideDataLightLevel or SideDataDOVIRecord), and why. A
+// caller tells an unreadable Dolby Vision configuration record from a malformed mastering display by
+// its Kind (errors.As).
+type HDRSideDataError struct {
+	Kind string
+	Err  error
+}
+
+// Error gives the kind, then why.
+func (e *HDRSideDataError) Error() string {
+	return e.Kind + ": " + e.Err.Error()
+}
+
+// Unwrap gives why.
+func (e *HDRSideDataError) Unwrap() error {
+	return e.Err
+}
+
 // ReadHDRSideData reads the HDR side data of a list, a stream's (FFProbeBinaryStream.SideDataList)
-// or a frame's (FFProbeFrame.SideDataList). It fails on an entry of an HDR kind it can not read: a
-// key of the kind printed as another JSON type than ffprobe prints it, a chromaticity or a
-// luminance that is not a rational, a group of them half given, a light level or a Dolby Vision
-// configuration record missing a field. The other entries are ignored.
+// or a frame's (FFProbeFrame.SideDataList). It fails, with an *HDRSideDataError naming the kind, on
+// the first entry of an HDR kind it can not read: a key of the kind printed as another JSON type
+// than ffprobe prints it, a chromaticity or a luminance that is not a rational, a group of them half
+// given, a light level or a Dolby Vision configuration record missing a field. The other entries
+// are ignored.
 func ReadHDRSideData(list []FFProbeBinaryDataType) (data HDRSideData, err error) {
+	fail := func(kind string, why error) (HDRSideData, error) {
+		return HDRSideData{}, &HDRSideDataError{Kind: kind, Err: why}
+	}
 	for _, entry := range list {
 		if entry.kindError != nil {
-			return HDRSideData{}, fmt.Errorf("%s: %w", entry.SideDataType, entry.kindError)
+			return fail(entry.SideDataType, entry.kindError)
 		}
 		switch entry.SideDataType {
 		case SideDataMasteringDisplay:
 			if data.MasteringDisplay, err = entry.MasteringDisplay.read(); err != nil {
-				return HDRSideData{}, fmt.Errorf("%s: %w", entry.SideDataType, err)
+				return fail(entry.SideDataType, err)
 			}
 		case SideDataLightLevel:
 			if entry.LightLevel.MaxContent == nil || entry.LightLevel.MaxAverage == nil {
-				return HDRSideData{}, fmt.Errorf("%s: max_content and max_average must both be given", entry.SideDataType)
+				return fail(entry.SideDataType, errors.New("max_content and max_average must both be given"))
 			}
 			data.LightLevel = &LightLevel{MaxContent: *entry.LightLevel.MaxContent, MaxAverage: *entry.LightLevel.MaxAverage}
 		case SideDataDOVIRecord:
 			if data.DolbyVision, err = entry.DOVIRecord.read(); err != nil {
-				return HDRSideData{}, fmt.Errorf("%s: %w", entry.SideDataType, err)
+				return fail(entry.SideDataType, err)
 			}
 		case SideDataDOVIRPU, SideDataDOVIMetadata:
 			data.DolbyVisionRPU = true
@@ -195,28 +220,39 @@ func (record FFProbeDOVIRecord) read() (*DolbyVisionRecord, error) {
 	return &dv, nil
 }
 
-// StreamThenFrame gives the HDR side data of a file from the side data of its stream and of its
-// first frame, kind by kind: the mastering display and the light level each from the stream when
-// the stream holds it, else from the frame; the Dolby Vision configuration record from the stream
-// (a frame holds none); the RPU and HDR10+ wherever either holds them. A light level of 0 and 0 in
-// the stream counts as none there (see LightLevel.None).
+// FrameThenStream gives the HDR side data of a file from the side data of its first frame and of
+// its stream, kind by kind: the mastering display and the light level each from the frame when the
+// frame declares it, else from the stream; the Dolby Vision configuration record from the stream (a
+// frame holds none); the RPU and HDR10+ wherever either holds them. A mastering display with no
+// value and a light level of 0 and 0 count as none (see MasteringDisplay.None and LightLevel.None).
+//
+// # WHY THE FRAME FIRST
+//
+// It is what ffmpeg carries into the master and the encodes. A decoded frame holds the values of
+// the bitstream, and the container's only where the bitstream holds none: a libx265 encode given a
+// mastering display and a light level as SEI, then other values in its Matroska colour by
+// mkvpropedit, declares the mkvpropedit values in its stream's side data and the SEI's on its first
+// frame, and a libx265 encode of that file carries the SEI's, in its container and in its SEI
+// (ffmpeg 9.0.2 and its master build of 2026-12, N-130592). Read stream first, that source would be
+// taken for the values no output of it holds.
 //
 // # WHY KIND BY KIND
 //
 // A file holds its HDR metadata in its container, in its bitstream, or in both, and not every kind
 // in the same place: a Dolby Vision profile 7 UHD Blu-ray remux holds its configuration record (and
 // its enhancement layer's configuration) in the side data of its stream, and its mastering display
-// and light level on its first frame only; an HDR10 UHD Blu-ray remux holds both on its first frame
-// only. Taking the first frame's list whole as soon as the stream holds anything would lose the
-// mastering display and the light level of such a file.
-func StreamThenFrame(stream, frame HDRSideData) HDRSideData {
-	file := stream
-	if file.MasteringDisplay == nil {
-		file.MasteringDisplay = frame.MasteringDisplay
+// and light level on its first frame only; a file holding static metadata in its container alone
+// shows it on its first frame too (ffmpeg gives a decoded frame the container's when the bitstream
+// holds none), and in its stream's side data. The record is read from the stream, where it is.
+func FrameThenStream(frame, stream HDRSideData) HDRSideData {
+	file := frame
+	if file.MasteringDisplay.None() {
+		file.MasteringDisplay = stream.MasteringDisplay
 	}
 	if file.LightLevel.None() {
-		file.LightLevel = frame.LightLevel
+		file.LightLevel = stream.LightLevel
 	}
+	file.DolbyVision = stream.DolbyVision
 	file.DolbyVisionRPU = stream.DolbyVisionRPU || frame.DolbyVisionRPU
 	file.HDR10Plus = stream.HDR10Plus || frame.HDR10Plus
 	return file
@@ -254,11 +290,20 @@ var (
 	masteringMaxLuminanceUnit = big.NewRat(1, 256)
 )
 
+// None reports whether the mastering display declares nothing: none given, or an entry holding
+// neither the chromaticities nor the luminances, which is how ffprobe reads a mastering display SEI
+// whose values are all 0 (hevc_nvenc given -rc-lookahead 32 wrote one, from a source declaring a
+// mastering display, with both builds).
+func (md *MasteringDisplay) None() bool {
+	return md == nil || (!md.HasPrimaries && !md.HasLuminance)
+}
+
 // Equal reports whether two mastering displays declare the same, each value within the precision
 // of the coarsest form an output of sptenc carries it in: a chromaticity within 1/50000 and a
 // minimum luminance within 1/10000 cd/m², the units of the HEVC SEI (SMPTE ST 2086), and a maximum
-// luminance within 1/256 cd/m², the unit of the AV1 metadata OBU. A nil display equals a nil one
-// only; the chromaticities, and the luminances, must be declared by both or by neither.
+// luminance within 1/256 cd/m², the unit of the AV1 metadata OBU. A display declaring nothing
+// (None) equals one declaring nothing only; the chromaticities, and the luminances, must be
+// declared by both or by neither.
 //
 // # WHY NOT EXACT
 //
@@ -288,8 +333,8 @@ var (
 //     declaration a whole unit apart: none was seen (libsvtav1 rounded 0.32 × 65536 = 20971.52 to
 //     20972, 0.69 × 65536 = 45219.84 to 45220).
 func (md *MasteringDisplay) Equal(other *MasteringDisplay) bool {
-	if md == nil || other == nil {
-		return md == nil && other == nil
+	if md.None() || other.None() {
+		return md.None() && other.None()
 	}
 	if md.HasPrimaries != other.HasPrimaries || md.HasLuminance != other.HasLuminance {
 		return false
@@ -316,9 +361,9 @@ func (md *MasteringDisplay) Equal(other *MasteringDisplay) bool {
 
 // String gives the mastering display as "R(0.68,0.32) G(0.265,0.69) B(0.15,0.06) WP(0.3127,0.329)
 // L(1000,0.005)", each value to 5 decimals at most (chromaticities) or 4 (luminances, maximum then
-// minimum), "none" when it is nil.
+// minimum), "none" when it declares nothing.
 func (md *MasteringDisplay) String() string {
-	if md == nil {
+	if md.None() {
 		return "none"
 	}
 	decimals := func(value *big.Rat, digits int) string {
@@ -340,9 +385,6 @@ func (md *MasteringDisplay) String() string {
 	if md.HasLuminance {
 		parts = append(parts, fmt.Sprintf("L(%s,%s)", decimals(md.MaxLuminance, 4), decimals(md.MinLuminance, 4)))
 	}
-	if len(parts) == 0 {
-		return "no value"
-	}
 	return strings.Join(parts, " ")
 }
 
@@ -350,6 +392,7 @@ func (md *MasteringDisplay) String() string {
 // of it.
 type FFProbeFrame struct {
 	StreamIndex    int                     `json:"stream_index"`
+	KeyFrame       int                     `json:"key_frame"`
 	ColorRange     string                  `json:"color_range,omitempty"`
 	ColorSpace     string                  `json:"color_space,omitempty"`
 	ColorPrimaries string                  `json:"color_primaries,omitempty"`
@@ -365,40 +408,81 @@ type FirstFrameSideDataConfig struct {
 	Debug func(msg string)
 }
 
-// FirstFrameSideData decodes the first packet of the video of a file, its first video stream that
-// is not a cover (V:0, the stream every command reads, see FFProbeStats.VideoTrackSkippingCovers),
-// and returns the frame it gives: its colours and its side data. It fails when that packet gives no
-// frame, a file without such a video stream included. It took a tenth of a second at most on two
-// UHD Blu-ray remuxes.
+// FirstFrameSideData decodes the first keyframe of the video of a file, its first video stream
+// that is not a cover (V:0, the stream every command reads, see
+// FFProbeStats.VideoTrackSkippingCovers), and returns the frame it gives: its colours and its side
+// data. The first packet is read alone, and when it gives no keyframe the first
+// firstKeyframeMaxPackets packets are; it fails when they give none, a file without such a video
+// stream included. It took 0.08 to 0.13 s on two UHD Blu-ray remuxes, each starting with a
+// keyframe (both builds).
 //
 // # WHY A FRAME
 //
 // The side data of a stream are the container's: a file holding its HDR metadata in its bitstream
 // alone, as libx265's encodes and an HDR10 UHD Blu-ray remux hold their mastering display and light
-// level, declares none there, and
-// a decoded frame carries what the bitstream holds. A decoded frame also carries what the container
-// holds, in Matroska: to read the bitstream alone, see BitstreamSideData.
+// level, declares none there, and a decoded frame carries what the bitstream holds, and what the
+// container holds where the bitstream holds none (in Matroska and in MP4): to read the bitstream
+// alone, see BitstreamSideData.
+//
+// # WHY A KEYFRAME
+//
+// A stream cut inside a group of pictures starts with packets that decode to nothing alone: a
+// libx265 encode of a keyframe every 24 frames, its first packet dropped, gave no frame from its
+// first packet, and its second keyframe, 23 packets on, from the first 30 read with the decoder
+// skipping every frame but the keyframes (-skip_frame nokey), with its mastering display and light
+// level (both builds). Without -skip_frame, the decoder dropped the packets before that keyframe
+// (an error line each) and ffprobe decoded and reported every frame after it, 7 frames for those 30
+// packets: skipping them decodes the keyframes alone, and the first frame with key_frame set is
+// returned all the same. The first packet is read alone first: a file
+// starting with a keyframe, as every clip and the two UHD remuxes measured do, is read for one
+// packet, where firstKeyframeMaxPackets packets of a UHD remux at 24 fps are 25 s of it.
 //
 // # EDGE CASES
 //
 //   - ffprobe counts the packets of the stream it is told to read (-select_streams), whatever the
 //     other streams hold before it: a file whose audio starts 0.3 s before its video gave its
 //     video's first frame.
-//   - A stream whose first packet decodes to nothing alone (a file cut inside a group of pictures)
-//     gives no frame, and fails.
+//   - A stream with no keyframe in its first firstKeyframeMaxPackets packets fails.
 func FirstFrameSideData(ctx context.Context, config FirstFrameSideDataConfig) (frame FFProbeFrame, err error) {
 	if config.Path == "" {
 		err = errors.New("input path cannot be empty")
 		return
 	}
+	var frames []FFProbeFrame
+	for _, packets := range []int{1, firstKeyframeMaxPackets} {
+		if frames, err = firstKeyframes(ctx, config, packets); err != nil || len(frames) > 0 {
+			break
+		}
+	}
+	if err != nil {
+		return
+	}
+	for _, frame := range frames {
+		if frame.KeyFrame == 1 {
+			return frame, nil
+		}
+	}
+	err = fmt.Errorf("the first %d packets of the video of %s gave no keyframe", firstKeyframeMaxPackets, config.Path)
+	return
+}
+
+// firstKeyframeMaxPackets is how many packets FirstFrameSideData reads, at most, for a keyframe:
+// 600, which holds a keyframe of any stream whose keyframes are 250 frames apart at most, the
+// default of libx264 and libx265, at any frame rate, and one every 10 s at 60 fps.
+const firstKeyframeMaxPackets = 600
+
+// firstKeyframes runs ffprobe on the first packets of the video of the file and returns the
+// keyframes they give.
+func firstKeyframes(ctx context.Context, config FirstFrameSideDataConfig, packets int) (frames []FFProbeFrame, err error) {
 	args := []string{"-loglevel", "error", "-print_format", "json",
 		"-select_streams", "V:0", // the video every command reads: the first video stream that is not a cover
-		"-read_intervals", "%+#1", // its first packet, flushed out of the decoder
-		"-show_entries", "frame=stream_index,color_range,color_space,color_primaries,color_transfer:frame_side_data",
+		"-skip_frame", "nokey", // keyframes alone: see WHY A KEYFRAME
+		"-read_intervals", "%+#" + strconv.Itoa(packets), // its first packets, flushed out of the decoder
+		"-show_entries", "frame=stream_index,key_frame,color_range,color_space,color_primaries,color_transfer:frame_side_data",
 		config.Path,
 	}
 	if config.Debug != nil {
-		config.Debug(fmt.Sprintf("Read the first frame's side data: %s", getPrintableCMDLine(FFProbeBinary, args)))
+		config.Debug(fmt.Sprintf("Read the first keyframe's side data: %s", getPrintableCMDLine(FFProbeBinary, args)))
 	}
 	cmd := childprocess.CommandContext(ctx, FFProbeBinary, args...)
 	var stdout, stderr bytes.Buffer
@@ -419,11 +503,7 @@ func FirstFrameSideData(ctx context.Context, config FirstFrameSideDataConfig) (f
 		err = fmt.Errorf("error parsing %s output: %w", FFProbeBinary, err)
 		return
 	}
-	if len(report.Frames) == 0 {
-		err = fmt.Errorf("the first packet of the video of %s gave no frame", config.Path)
-		return
-	}
-	return report.Frames[0], nil
+	return report.Frames, nil
 }
 
 // BitstreamSideDataConfig holds the configuration for BitstreamSideData.
@@ -439,20 +519,23 @@ type BitstreamSideDataConfig struct {
 	Debug func(msg string)
 }
 
-// BitstreamSideData copies the first packet of the video of a file (V:0, as FirstFrameSideData) to
-// a raw elementary stream, its parameter sets included, and returns the frame it decodes to, as
+// BitstreamSideData copies the first keyframe of the video of a file (V:0, as FirstFrameSideData)
+// to a raw elementary stream, its parameter sets included, and returns the frame it decodes to, as
 // FirstFrameSideData does: the side data and the colours its bitstream declares, nothing of its
-// container. The packet is written to a temporary file, removed before it returns.
+// container. The packet is written to a temporary file, removed before it returns. A stream copy
+// starts at the first keyframe (ffmpeg drops the packets before it without -copyinkf): a stream
+// whose first packet is not one gives its first keyframe, as FirstFrameSideData does.
 //
 // # WHY A RAW STREAM
 //
-// ffmpeg's Matroska demuxer gives every decoded frame the mastering display and the light level the
-// container declares: a libx265 encode without any HDR SEI, given both in its Matroska colour by
-// mkvpropedit, shows both on its first decoded frame, and so does an av1_nvenc encode, which writes
-// them in the container only (ffmpeg's master build of 2026-12, N-130592). Copied to a raw stream,
-// which has no container, the first frame of either shows none, the colours its bitstream declares
-// kept. ffprobe's -side_data_prefer_packet does not do it: told to prefer the packet's mastering
-// display and light level, the frame of the mkvpropedit file still showed both.
+// ffmpeg gives a decoded frame the mastering display and the light level its container declares
+// where its bitstream holds none: a libx265 encode without any HDR SEI, given both in its Matroska
+// colour by mkvpropedit, shows both on its first decoded frame, in Matroska and copied to MP4 (the
+// light level there), and so does an av1_nvenc encode, which writes them in the container only
+// (ffmpeg's master build of 2026-12, N-130592). Copied to a raw stream, which has no container,
+// the first frame of either shows none, the colours its bitstream declares kept. No ffprobe option
+// drops the container's side data from the frame: -side_data_prefer_packet chooses which of the two
+// wins where both declare a kind, not whether the container's is given.
 func BitstreamSideData(ctx context.Context, config BitstreamSideDataConfig) (frame FFProbeFrame, err error) {
 	if config.Path == "" {
 		err = errors.New("input path cannot be empty")
