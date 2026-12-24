@@ -22,6 +22,7 @@ import (
 	"github.com/hekmon/sptenc/metadata"
 	"github.com/hekmon/sptenc/mkvtoolnix"
 
+	"github.com/hekmon/cunits/v3"
 	"github.com/hekmon/liveprogress/v2"
 	"github.com/urfave/cli/v3"
 )
@@ -831,6 +832,28 @@ func AllAudioTracksPCM(stats ffmpeg.FFProbeStats) bool {
 		}
 	}
 	return audioTracks > 0
+}
+
+// compressionLine is the line encode prints of the size of its output against its source's
+// (fromSegments: the merge of the segments of a pre-split directory, the source of the final VMAF):
+// the reduction and the bytes saved when the output is smaller or the same size, the growth and the
+// bytes added when it is larger. An output can be larger, its video taking what the floor of every
+// segment needs whatever the source's took: printed as a reduction, the difference, negative, came
+// out of the unsigned size formatter as 2.00 EiB saved.
+func compressionLine(originalSize, finalSize int64, fromSegments bool) string {
+	label := "Compression"
+	if fromSegments {
+		label = "Compression (source video from segments vs final remux incl. audio/subtitles)"
+	}
+	sizes := fmt.Sprintf("\t%s: %s -> %s", label, cunits.ImportInBytes(float64(originalSize)), cunits.ImportInBytes(float64(finalSize)))
+	if finalSize > originalSize {
+		growth := finalSize - originalSize
+		return fmt.Sprintf("%s (%s larger, %s more)", sizes,
+			formatPercent(float64(growth)/float64(originalSize)*100), cunits.ImportInBytes(float64(growth)))
+	}
+	reduction := originalSize - finalSize
+	return fmt.Sprintf("%s (%s reduction, %s saved)", sizes,
+		formatPercent(float64(reduction)/float64(originalSize)*100), cunits.ImportInBytes(float64(reduction)))
 }
 
 // formatPercent formats a float64 as a percentage string with up to 1 decimal

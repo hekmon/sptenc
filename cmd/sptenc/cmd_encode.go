@@ -688,19 +688,7 @@ var encodeCommand = &cli.Command{
 			if err != nil {
 				fmt.Fprintf(bypass, "WARNING: failed to get source video size: %s\n", err)
 			} else {
-				sizeReduction := originalSize - finalFileSize
-				compressionRatio := float64(sizeReduction) / float64(originalSize) * 100
-				if inputInfos.IsDir() {
-					fmt.Fprintf(bypass, "\tCompression (source video from segments vs final remux incl. audio/subtitles): %s -> %s (%s change, %s)\n",
-						cunits.ImportInBytes(float64(originalSize)), cunits.ImportInBytes(float64(finalFileSize)),
-						formatPercent(compressionRatio), cunits.ImportInBytes(float64(sizeReduction)),
-					)
-				} else {
-					fmt.Fprintf(bypass, "\tCompression: %s -> %s (%s reduction, %s saved)\n",
-						cunits.ImportInBytes(float64(originalSize)), cunits.ImportInBytes(float64(finalFileSize)),
-						formatPercent(compressionRatio), cunits.ImportInBytes(float64(sizeReduction)),
-					)
-				}
+				fmt.Fprintln(bypass, compressionLine(originalSize, finalFileSize, inputInfos.IsDir()))
 			}
 		}
 
