@@ -917,7 +917,7 @@ func TestCheckHDRSource(t *testing.T) {
 		// 1. HLG, whatever else
 		{name: "HLG", stream: stream(`"codec_type": "video", "color_transfer": "arib-std-b67", "color_primaries": "bt2020", "color_space": "bt2020nc"`),
 			encoder: ffmpeg.HEVCEncoderNVEnc, forced: ffmpeg.VMAFModelFHD,
-			refusal: "the source x.mkv declares the arib-std-b67 transfer (HLG): the HDR VMAF models refuse HLG pictures, so sptenc has no model to gate them"},
+			refusal: "the source x.mkv declares the arib-std-b67 transfer (HLG): libvmaf refuses HLG pictures for the HDR VMAF models, so sptenc has no model to gate them"},
 		// 2. PQ without its primaries or its matrix, but the matrix of RGB pictures
 		{name: "PQ without primaries", stream: stream(hdrTestPQ + `, "color_space": "bt2020nc"`),
 			refusal: "the source x.mkv declares the smpte2084 transfer (PQ) and no primaries: the HDR VMAF models convert the pictures from the colours they declare, declare its primaries in the file (HDR10 declares the bt2020 primaries and the bt2020nc matrix)"},
@@ -1231,7 +1231,7 @@ func TestEncodeRefusesHDR(t *testing.T) {
 		args       []string
 		refusal    string
 	}{
-		{"HLG", hlg, nil, "the source hlg.mkv declares the arib-std-b67 transfer (HLG): the HDR VMAF models refuse HLG pictures, so sptenc has no model to gate them"},
+		{"HLG", hlg, nil, "the source hlg.mkv declares the arib-std-b67 transfer (HLG): libvmaf refuses HLG pictures for the HDR VMAF models, so sptenc has no model to gate them"},
 		{"PQ, a v1 model forced", pq, []string{"--" + vmafModelFlagName, string(ffmpeg.VMAFModelUHD)},
 			"the VMAF model vmaf_v1.0.16_1d5h_2160 forced by --vmaf-model is an SDR model, whose scores on HDR pictures are not meaningful, and the source pq.mkv declares the smpte2084 transfer (PQ): an HDR model scores it (hdr_vmaf_v1.1.8_3d0h for its height)"},
 		{"PQ, a v0 model forced", pq, []string{"--" + vmafModelFlagName, string(ffmpeg.VMAFModelV0FHD)},
@@ -1647,7 +1647,7 @@ func TestVMAFScoresPQFiles(t *testing.T) {
 	if !hdr {
 		for _, files := range [][2]string{{reference, other}, {reference, noTransfer}, {noTransfer, reference}} {
 			log, err := run(files[0], files[1])
-			want := "FATAL ERROR: the VMAF model hdr_vmaf_v1.1.8_3d0h can not score the reference: this ffmpeg's libvmaf has no HDR model: HDR files need an ffmpeg built from its master after 2026-10-27, " +
+			want := "FATAL ERROR: the VMAF model hdr_vmaf_v1.1.8_3d0h can not score the reference: this ffmpeg's libvmaf has no HDR model: HDR files need an ffmpeg built from its master from commit 58584087 (2026-10-27) on, " +
 				"whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR files work with this ffmpeg\n"
 			way := "\nThe files can be scored with an SDR model all the same, whose scores on HDR pictures are not meaningful: --" + vmafModelFlagName + " vmaf_v1.0.16_3d0h\n"
 			if err == nil || !strings.Contains(log, want) || !strings.Contains(log, way) {

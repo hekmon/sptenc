@@ -255,9 +255,10 @@ func TestSetupVMAFHDR(t *testing.T) {
 }
 
 // TestCheckVMAFPicturesHDRModelUnknown checks that the probes of a run with an HDR model sptenc does
-// not know, classified by the preflight, check CAMBI's window at both displays of the HDR models: a
-// 1721x160 source, whose pictures the window fits at 1080 lines and not at 2160, is refused before
-// ffmpeg starts (one that does not exist).
+// not know, classified by the preflight, check its pictures at the displays of the HDR models: a
+// 1721x160 source, which libvmaf refuses to scale to either display (a long side over four display
+// heights), is refused before ffmpeg starts (one that does not exist), with libvmaf's reason and not
+// CAMBI's window, which fits those pictures at 1080 lines and not at 2160.
 func TestCheckVMAFPicturesHDRModelUnknown(t *testing.T) {
 	binary := ffmpeg.FFMPEGBinary
 	t.Cleanup(func() { ffmpeg.FFMPEGBinary = binary })
@@ -276,8 +277,9 @@ func TestCheckVMAFPicturesHDRModelUnknown(t *testing.T) {
 	if runErr := cmd.Run(context.Background(), []string{"test"}); runErr != nil {
 		t.Fatal(runErr)
 	}
-	if !errors.Is(err, ffmpeg.ErrVMAFCAMBIWindow) || !strings.Contains(err.Error(), "for a 2160-line display") {
-		t.Errorf("want the refusal at the 2160-line display, got %v", err)
+	if want := "libvmaf can not score 1721x160 pictures with the VMAF model hdr_vmaf_v9_3d0h: " + ffmpeg.ErrVMAFDisplayLimit.Error(); !errors.Is(err, ffmpeg.ErrVMAFDisplayLimit) ||
+		errors.Is(err, ffmpeg.ErrVMAFCAMBIWindow) || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "over its limit of 4320") {
+		t.Errorf("want %q and libvmaf's limit at the 1080-line display, got %v", want, err)
 	}
 }
 

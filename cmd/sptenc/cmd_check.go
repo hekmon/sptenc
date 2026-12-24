@@ -158,10 +158,10 @@ var checkCommand = &cli.Command{
 //
 // # WHY THEY DO NOT DECIDE THE STATUS
 //
-// Only PQ sources need them, and no release of ffmpeg runs them (an ffmpeg built from its master after
-// 2026-10-27 does, its libvmaf carrying them): an ffmpeg without them encodes SDR sources as it did,
-// which is what the status says. encode and vmaf refuse a PQ source on such an ffmpeg before any long
-// step, saying what is needed.
+// Only PQ sources need them, and no release of ffmpeg runs them (an ffmpeg built from its master from
+// commit 58584087 (2026-10-27) on does, its libvmaf carrying them): an ffmpeg without them encodes SDR
+// sources as it did, which is what the status says. encode and vmaf refuse a PQ source on such an
+// ffmpeg before any long step, saying what is needed.
 //
 // # WHY THE REASON IS UNDER THE TABLE, NOT IN ITS ROW
 //

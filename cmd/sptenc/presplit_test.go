@@ -121,7 +121,7 @@ func TestEncodePreSplitRefusesHDR(t *testing.T) {
 	dir := segments("arib-std-b67")
 	log, work, err := run(dir, original)
 	refused("HLG", log, work, err, "segment seg_01.mkv, and with it every segment of "+filepath.Base(dir)+
-		", declares the arib-std-b67 transfer (HLG): the HDR VMAF models refuse HLG pictures, so sptenc has no model to gate them")
+		", declares the arib-std-b67 transfer (HLG): libvmaf refuses HLG pictures for the HDR VMAF models, so sptenc has no model to gate them")
 	// the segments declaring PQ
 	dir = segments("smpte2084")
 	log, work, err = run(dir, original)

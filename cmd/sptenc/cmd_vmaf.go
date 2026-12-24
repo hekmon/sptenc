@@ -35,9 +35,9 @@ var vmafCommand = &cli.Command{
 		"The VMAF model is selected from the height of the reference (see MANUAL.md, Models):\n" +
 		"--" + vmafModelFlagName + " forces one. libvmaf 3.2.0 or newer is required (VMAF v1 models).\n" +
 		"Two files declaring the PQ transfer, or one declaring it and the other no transfer, are scored\n" +
-		"with the HDR model of the reference's height, which needs an ffmpeg whose libvmaf carries the HDR\n" +
-		"models (see MANUAL.md, HDR sources): with another ffmpeg they are refused, an SDR model forced\n" +
-		"with --" + vmafModelFlagName + " scoring them all the same.\n\n" +
+		"with the HDR model of the reference's height. The HDR models need an ffmpeg built from its\n" +
+		"master, with a libvmaf carrying them (see MANUAL.md, HDR sources): with another ffmpeg such files\n" +
+		"are refused, an SDR model forced with --" + vmafModelFlagName + " scoring them all the same.\n\n" +
 		"COLORS\n" +
 		"The distorted video is scored as it is decoded, and the reference is brought to the colors it\n" +
 		"declares, with ffmpeg's colorspace filter: its matrix, primaries and transfer where both files\n" +
@@ -45,8 +45,9 @@ var vmafCommand = &cli.Command{
 		"input is converted to YUV with the matrix the other one declares, else as encode converts an RGB\n" +
 		"source: with the matrix of its primaries, or the one --" + rgbMatrixFlagName + " sets. What is converted,\n" +
 		"what can not be (HDR against SDR) and what only one file declares are warned about (see MANUAL.md,\n" +
-		"What VMAF sees). With an HDR model the colorspace filter is not used: libvmaf converts each file\n" +
-		"from the range, primaries, transfer and matrix it declares, what differs being warned about.\n" +
+		"What VMAF sees, and what it does not). With an HDR model the colorspace filter is not used:\n" +
+		"libvmaf converts each file from the range, primaries, transfer and matrix it declares, what\n" +
+		"differs being warned about.\n" +
 		"Files declaring an HDR transfer (PQ or HLG) scored with an SDR model, as a PQ file against an\n" +
 		"SDR one and HLG files are, are scored all the same, with a warning: an SDR model's scores on HDR\n" +
 		"pictures are not meaningful (see MANUAL.md, HDR sources).\n\n" +

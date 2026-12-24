@@ -133,7 +133,9 @@ func frameSideData(t *testing.T, report string) (HDRSideData, error) {
 // options, a libx265 encode given them as SEI, a libx265 encode given HDR10+ (dhdr10-info; its
 // distribution cut to two of its nine pairs, printed as repeated keys), and the first frame and
 // stream of a UHD Blu-ray remux carrying Dolby Vision profile 7 (its frame's Dolby Vision metadata
-// cut to a few of its keys and lists). The profile 5 record, the record of minor version 1 without
+// cut to a few of its keys and lists), whose values are written for the test: the keys are the
+// remux's, the numbers of its frame (the mastering display, the light level, the Dolby Vision
+// metadata) made up. The profile 5 record, the record of minor version 1 without
 // a base layer and the HDR10+ entry of a stream were written for the test, no file carrying them
 // having been probed: their keys are the profile 7 record's, and the name the two builds hold.
 const (
@@ -161,16 +163,16 @@ const (
 	reportFrameDVProfile7 = `{"frames": [{"stream_index": 0, "color_range": "tv", "color_space": "bt2020nc",
 		"color_primaries": "bt2020", "color_transfer": "smpte2084",
 		"side_data_list": [
-			{"side_data_type": "Mastering display metadata", "red_x": "35400/50000", "red_y": "14600/50000",
-			 "green_x": "8500/50000", "green_y": "39850/50000", "blue_x": "6550/50000", "blue_y": "2300/50000",
-			 "white_point_x": "15635/50000", "white_point_y": "16450/50000", "min_luminance": "1/10000",
-			 "max_luminance": "10000000/10000"},
-			{"side_data_type": "Content light level metadata", "max_content": 996, "max_average": 249},
+			{"side_data_type": "Mastering display metadata", "red_x": "32000/50000", "red_y": "16500/50000",
+			 "green_x": "14000/50000", "green_y": "35000/50000", "blue_x": "7600/50000", "blue_y": "2900/50000",
+			 "white_point_x": "15635/50000", "white_point_y": "16450/50000", "min_luminance": "20/10000",
+			 "max_luminance": "6000000/10000"},
+			{"side_data_type": "Content light level metadata", "max_content": 1200, "max_average": 300},
 			{"side_data_type": "Dolby Vision RPU Data"},
 			{"side_data_type": "Dolby Vision Metadata", "rpu_type": 2, "rpu_format": 18, "vdr_rpu_profile": 1,
 			 "components": [{"pieces": [{"mapping_idc": 0, "poly_order": 1, "poly_coef": [0, 8388608]}],
-			 "vdr_in_max": 8388608}], "ycc_to_rgb_matrix": "9574/8192 0/8192 13802/8192",
-			 "source_min_pq": 7, "source_max_pq": 3079, "source_diagonal": 42}]}]}`
+			 "vdr_in_max": 8388608}], "ycc_to_rgb_matrix": "8192/8192 0/8192 12000/8192",
+			 "source_min_pq": 20, "source_max_pq": 2900, "source_diagonal": 30}]}]}`
 	reportStreamDVProfile5 = `{"streams": [{"index": 0, "codec_type": "video", "color_transfer": "smpte2084",
 		"side_data_list": [
 			{"side_data_type": "DOVI configuration record", "dv_version_major": 1, "dv_version_minor": 0,
@@ -232,9 +234,9 @@ func TestReadHDRSideData(t *testing.T) {
 		}},
 		{"a frame carrying a Dolby Vision RPU", frameSideData, reportFrameDVProfile7, HDRSideData{
 			MasteringDisplay: masteringDisplay(t,
-				[]string{"35400/50000", "14600/50000", "8500/50000", "39850/50000", "6550/50000", "2300/50000", "15635/50000", "16450/50000"},
-				[]string{"1/10000", "10000000/10000"}),
-			LightLevel:     &LightLevel{MaxContent: 996, MaxAverage: 249},
+				[]string{"32000/50000", "16500/50000", "14000/50000", "35000/50000", "7600/50000", "2900/50000", "15635/50000", "16450/50000"},
+				[]string{"20/10000", "6000000/10000"}),
+			LightLevel:     &LightLevel{MaxContent: 1200, MaxAverage: 300},
 			DolbyVisionRPU: true,
 		}},
 		{"a Dolby Vision RPU as its bytes alone", frameSideData, `{"frames": [{"side_data_list": [{"side_data_type": "Dolby Vision RPU Data"}]}]}`,
@@ -360,7 +362,7 @@ func TestFrameThenStream(t *testing.T) {
 	dvFrame := read(frameSideData, reportFrameDVProfile7)
 	checkHDRSideData(t, "the record in the stream, the static metadata on the frame", FrameThenStream(dvFrame, dvStream), HDRSideData{
 		MasteringDisplay: dvFrame.MasteringDisplay,
-		LightLevel:       &LightLevel{MaxContent: 996, MaxAverage: 249},
+		LightLevel:       &LightLevel{MaxContent: 1200, MaxAverage: 300},
 		DolbyVision:      dvStream.DolbyVision,
 		DolbyVisionRPU:   true,
 	})

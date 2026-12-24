@@ -129,7 +129,8 @@ type hdrSource struct {
 // A source declaring no HDR transfer is an SDR one, as it always was: nothing is read of it, and a
 // model sptenc knows to be an HDR one forced on it is refused. A source declaring an HDR transfer
 // is refused, in this order:
-//  1. HLG (arib-std-b67): the HDR models refuse HLG pictures, so sptenc has no model to gate them;
+//  1. HLG (arib-std-b67): libvmaf refuses HLG pictures for the HDR models, so sptenc has no model to
+//     gate them;
 //  2. PQ (smpte2084) without declared primaries, or without a declared matrix where its pictures
 //     are YUV (the matrix of an RGB source is the one it is converted with, see sourceYUVMatrix):
 //     an HDR model converts the pictures from what they declare (see ffmpeg.VMAFColors);
@@ -145,8 +146,8 @@ type hdrSource struct {
 // # WHY PQ IS ENCODED AND HLG REFUSED
 //
 // libvmaf's HDR models (see ffmpeg.VMAFHDRModels) score PQ pictures, converting both of them from
-// the colours they declare, and refuse HLG ones: a PQ source is encoded with them, an HLG one has no
-// model to gate it. An SDR model scores HDR pictures as if they were SDR ones, which Netflix's
+// the colours they declare, and libvmaf refuses HLG ones for them (ffmpeg's libvmaf filter passes it
+// no HLG transfer): a PQ source is encoded with them, an HLG one has no model to gate it. An SDR model scores HDR pictures as if they were SDR ones, which Netflix's
 // documentation of the v1 models calls not meaningful (resource/doc/models_v1.md), and its CAMBI
 // reads them with the transfer of SDR ones: on a 2 s excerpt of a 2160p PQ upscale encoded with
 // hevc_nvenc, the VMAF search found QP 16 and the CAMBI walk took the segment down to QP 1 (see
@@ -180,7 +181,7 @@ func checkHDRSource(ctx context.Context, stream *ffmpeg.FFProbeBinaryStream, wha
 		return
 	}
 	if stream.ColorTransfer != "smpte2084" {
-		err = fmt.Errorf("%s declares %s: the HDR VMAF models refuse HLG pictures, so sptenc has no model to gate them",
+		err = fmt.Errorf("%s declares %s: libvmaf refuses HLG pictures for the HDR VMAF models, so sptenc has no model to gate them",
 			what, describeHDRTransfer(stream.ColorTransfer))
 		return
 	}
@@ -334,10 +335,12 @@ func (source hdrSource) dynamicMetadataWarning(what string) string {
 //
 // # WHY THE ENHANCEMENT LAYER IS NAMED
 //
-// A Dolby Vision profile 7 stream, the dual layer of UHD Blu-ray discs, holds its enhancement layer
-// in the very HEVC stream of its base layer (NAL units of type 63, beside the RPU's of type 62), and
-// ffmpeg's HEVC decoder outputs the base layer alone: encode of an excerpt of such a remux, its
-// record declaring el_present_flag 1, gave an output holding no NAL unit of either type. The
+// A Dolby Vision profile 7 stream, the dual layer of UHD Blu-ray discs, held its enhancement layer in
+// the very HEVC stream of its base layer in the remux measured (NAL units of type 63, beside the
+// RPU's of type 62; whether every profile 7 source, a disc's own transport stream among them, holds
+// it there was not run), and ffmpeg's HEVC decoder outputs the base layer alone: encode of an excerpt
+// of that remux, its record declaring el_present_flag 1, gave an output holding no NAL unit of either
+// type. The
 // enhancement layer is picture data a Dolby Vision display uses, not metadata: "dynamic metadata"
 // alone would not say it is gone. Profile 8 and the others declare no enhancement layer and their
 // warning is unchanged. The tag (see hdrSource.droppedDynamicMetadata) still names Dolby Vision
@@ -609,7 +612,7 @@ func resolveVMAFModel(cmd *cli.Command, out io.Writer, stream *ffmpeg.FFProbeBin
 			fmt.Fprintf(out, "VMAF model %s forced by --%s (%s)\n", model, vmafModelFlagName, model.Description())
 		}
 		if model.IsV0() {
-			fmt.Fprintf(out, "WARNING: %s is a VMAF v0 model: it measures luma only and does not see banding (see MANUAL.md, What VMAF sees)\n", model)
+			fmt.Fprintf(out, "WARNING: %s is a VMAF v0 model: it measures luma only and does not see banding (see MANUAL.md, What VMAF sees, and what it does not)\n", model)
 		}
 		return model
 	}
@@ -970,7 +973,9 @@ func describeCAMBIGate(gate core.CAMBIChecker) string {
 // the model, on the aspect ratio and on the pass (see ffmpeg.VMAFProbeConfig): two frames of that
 // very size go through each pass for real rather than being held against a fixed floor. The sizes
 // where what libvmaf does depends on its build are refused by the probe itself, with an error
-// naming the cause (ffmpeg.ErrVMAFCAMBIWindow, ffmpeg.ErrVMAFPicturesTooSmall). Refused later,
+// naming the cause (ffmpeg.ErrVMAFCAMBIWindow, ffmpeg.ErrVMAFPicturesTooSmall), and so are the
+// pictures libvmaf refuses to scale to the display of an HDR model, with libvmaf's reason
+// (ffmpeg.ErrVMAFDisplayLimit). Refused later,
 // the source would fail at its first VMAF, or at its first banding measure, after the master and a
 // first encode.
 func checkVMAFPictures(ctx context.Context, cmd *cli.Command, setup vmafSetup, stream *ffmpeg.FFProbeBinaryStream) error {

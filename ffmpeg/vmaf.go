@@ -102,8 +102,8 @@ var VMAFV0Models = []VMAFModel{VMAFModelV0FHD, VMAFModelV0FHDNEG, VMAFModelV0UHD
 // resource/doc/models_v1.md): a PQ source is scored with a model of this family. The HDR models
 // are in libvmaf's master since 2026-10-26 and in none of its tagged releases (v3.2.1 the latest
 // read), and they refuse pictures whose colours are not declared: an ffmpeg runs them only when its
-// libvmaf filter passes the colours of the frames to libvmaf, which its master does since
-// 2026-10-27 and its release branches read, up to 9.1, do not.
+// libvmaf filter passes the colours of the frames to libvmaf, which its master does from commit
+// 58584087 (2026-10-27) on and its release branches read, up to 9.1, do not.
 var VMAFHDRModels = []VMAFModel{VMAFModelHDRFHD, VMAFModelHDRUHD}
 
 // VMAFHDRForcedModels lists the other HDR models libvmaf builds in, which sptenc never selects,
@@ -421,7 +421,8 @@ func (p vmafPass) split() []vmafPass {
 }
 
 // loadsHDRModel reports whether the pass loads an HDR model feeding on CAMBI, whose CAMBI computes on
-// the pictures libvmaf scaled to its display (see cambiWindowErrors).
+// the pictures libvmaf scaled to its display (see cambiWindowErrors, and displayLimitErrors for the
+// pictures libvmaf refuses to scale).
 func (p vmafPass) loadsHDRModel() bool {
 	clipped, asIs := p.models()
 	return (clipped || asIs) && p.modelCAMBI && p.hdrModel
@@ -492,6 +493,11 @@ var ErrVMAFCAMBIWindow = errors.New("libvmaf's banding measure (CAMBI) can not t
 // ErrVMAFPicturesTooSmall is returned by VMAFProbe when libvmaf says the pictures are too small for
 // a feature of the model (see vmafTooSmallMarker), whatever ffmpeg's exit status and its report.
 var ErrVMAFPicturesTooSmall = errors.New("the pictures are too small for the features of the VMAF model")
+
+// ErrVMAFDisplayLimit is returned by VMAFProbe and VMAFCompute, before ffmpeg is started, for a pass
+// loading an HDR model on pictures libvmaf refuses to scale to the model's display (see
+// vmafDisplayLimit), and by VMAFProbe when libvmaf says so (see vmafDisplayLimitLine).
+var ErrVMAFDisplayLimit = errors.New("libvmaf does not scale pictures this elongated to the display of an HDR model")
 
 // cambiWindow tells whether CAMBI's window fits pictures of width×height luma samples, with the
 // options every pass of sptenc gives CAMBI: a window of 65 (libvmaf's default), the speed-up of
@@ -567,8 +573,9 @@ var vmafHDRDisplays = []int{1080, Height4K}
 //
 // libvmaf's master scales both pictures of an HDR model so that their short side equals the
 // display of the model ("Both pictures are scaled so their short side equals it", its picture.c,
-// read). How it rounds the long side was not read, and the window does not grow with the long side
-// sample by sample: a 225-line picture 2448 samples wide scales to 11750.4 samples for a 1080-line
+// read). How it rounds the long side of the pictures it scales was not read (the long side its
+// refusal prints is rounded to the nearest even number, see vmafDisplayLimit, which this check does
+// not assume), and the window does not grow with the long side sample by sample: a 225-line picture 2448 samples wide scales to 11750.4 samples for a 1080-line
 // display, which CAMBI's window fits rounded down and not rounded up (11751), and a 217-line one
 // 2361 wide to 11750.6, which it fits rounded down and not rounded to the nearest. Both are checked.
 func vmafDisplaySizes(width, height, display int) (sizes [][2]int) {
@@ -590,6 +597,86 @@ func vmafDisplaySizes(width, height, display int) (sizes [][2]int) {
 	return
 }
 
+// vmafDisplayLimit returns the long side libvmaf scales pictures of width×height to for a model made
+// for a display of the given height, and the longest it takes, four times that display: libvmaf
+// refuses the pictures, before computing anything, when the first is over the second.
+//
+// # WHAT WAS MEASURED
+//
+// libvmaf's master (159f2da, in ffmpeg's master build of 2026-12, N-130592) refuses such pictures
+// for an HDR model with "scaling 1760x160 to a display resolution of 1080 would give a long side of
+// 11880, over the limit of 4320" (ffmpeg's exit status 234), and "over the limit of 8640" for a
+// 2160-line display. The arithmetic here gives the long side libvmaf printed on every size run, two
+// frames of a lavfi source declaring HDR10's colours scored with hdr_vmaf_v1.1.8_3d0h and
+// hdr_vmaf_v1.1.8_1d5h_2160 (2026-12-24, linux/amd64):
+//   - each side is first made even, one sample shorter when odd: 1741x160 is reported as 1740x160,
+//     645x161 as 644x160, in 4:2:0 and in 4:4:4;
+//   - the long side is then brought to the display in proportion and rounded to the nearest even
+//     number, halfway cases up: 700x160 gives 4726 (4725), 642x160 gives 4334 (4333.5), 654x160
+//     4414 (4414.5), 1700x160 11476 (11475), at 1080 lines; 642x160 gives 8668 (8667) at 2160;
+//   - the limit is inclusive: 640x160 and 641x160 are scored at both displays, 642x160 refused; at
+//     1080 lines 4801x1200 and 9602x2400 (4320.9 samples, rounded to 4320) are scored, 4802x1200
+//     and 9604x2400 (4322) refused, 1200x4802 too.
+//
+// An SDR model is not scaled: vmaf_v1.0.16_3d0h scored 700x160.
+func vmafDisplayLimit(width, height, display int) (long, limit int) {
+	width, height = width&^1, height&^1
+	short, long := height, width
+	if width < height {
+		short, long = width, height
+	}
+	limit = 4 * display
+	if short <= 0 {
+		return limit + 1, limit
+	}
+	long = 2 * ((long*display + short) / (2 * short))
+	return long, limit
+}
+
+// displayLimitErrors returns the error of a pass loading an HDR model on pictures of width×height
+// libvmaf refuses to scale to its display (see vmafDisplayLimit), nil otherwise. A model sptenc does
+// not know is refused only where libvmaf refuses the pictures for every display an HDR model is made
+// for (see vmafHDRDisplays): whatever its display, libvmaf refuses them, and pictures one display
+// takes are left to libvmaf, whose refusal the probe reads (see vmafDisplayLimitLine).
+func (p vmafPass) displayLimitErrors(width, height int) error {
+	clipped, asIs := p.models()
+	if !p.hdrModel || !(clipped || asIs) {
+		return nil
+	}
+	displays, known := vmafHDRDisplays, false
+	if display := p.model.displayHeight(); display != 0 {
+		displays, known = []int{display}, true
+	}
+	var err error
+	for _, display := range displays {
+		long, limit := vmafDisplayLimit(width, height, display)
+		switch {
+		case long <= limit:
+			return nil
+		case err != nil:
+		case known:
+			err = fmt.Errorf("%w: libvmaf would scale %dx%d pictures to a long side of %d for the %d-line display of the HDR model %s, over its limit of %d, "+
+				"four times that display, and refuses them before scoring anything", ErrVMAFDisplayLimit, width, height, long, display, p.model, limit)
+		default:
+			err = fmt.Errorf("%w: the HDR model %s, whose display sptenc does not know, can not score %dx%d pictures at any display of an HDR model: "+
+				"libvmaf would scale them to a long side of %d for a %d-line display, over its limit of %d, four times that display, and refuses them before scoring anything",
+				ErrVMAFDisplayLimit, p.model, width, height, long, display, limit)
+		}
+	}
+	return err
+}
+
+// pictureSizeErrors returns the error of a pass on pictures of width×height that libvmaf refuses to
+// scale to the display of its HDR model (see displayLimitErrors), or that CAMBI's window does not
+// fit (see cambiWindowErrors), nil otherwise: libvmaf refuses the first before any CAMBI computes,
+// so their reason is libvmaf's.
+func (p vmafPass) pictureSizeErrors(width, height int) error {
+	if err := p.displayLimitErrors(width, height); err != nil {
+		return err
+	}
+	return p.cambiWindowErrors(width, height)
+}
+
 // cambiWindowErrors returns the error of a pass computing CAMBI on pictures of width×height its
 // window does not fit (see cambiWindowError), nil when it fits them: the pictures as they are, and
 // for a pass loading an HDR model that feeds on CAMBI, the pictures libvmaf scales to the model's
@@ -597,17 +684,22 @@ func vmafDisplaySizes(width, height, display int) (sizes [][2]int) {
 // sptenc does not know has no display it can tell: its pictures are checked for both displays of the
 // HDR models (see vmafHDRDisplays).
 //
-// # WHY A SIZE ONE ROUNDING FITS IS REFUSED
+// # WHY THE WINDOW IS CHECKED AT THE DISPLAY, WHICH LIBVMAF NEVER REACHES
 //
 // The window fits a 1741×160 picture, and not the 11751×1080 one the 1080-line display of
-// hdr_vmaf_v1.1.8_3d0h makes of it (computed from cambiWindow's arithmetic, not run through
-// libvmaf): there CAMBI's loops process rows before row 0 (see cambiWindow), reading and writing
-// before its buffers, a crash or another score depending on the build. The window fits pictures of
-// the display's height up to 11750 samples wide at 1080 lines and 23224 at 2160 (computed from
-// cambiWindow's arithmetic): a size refused where libvmaf's own rounding would have fit is one whose
-// long side, scaled, lies less than a sample under 11751 or 23225, pictures between 10.8796 and
-// 10.8806 times as wide as high for a 1080-line display, between 10.7519 and 10.7523 for a 2160-line
-// one; a size accepted where it does not fit costs that read.
+// hdr_vmaf_v1.1.8_3d0h makes of it (computed from cambiWindow's arithmetic): there CAMBI's loops
+// would process rows before row 0 (see cambiWindow), reading and writing before its buffers. The
+// libvmaf carrying the HDR models (159f2da) never gets there: it refuses to scale pictures whose long
+// side would be over four display heights (see vmafDisplayLimit), 4320 samples at 1080 lines and 8640
+// at 2160, where the window fits pictures of the display's height up to 11750 and 23224 samples wide
+// (computed from cambiWindow's arithmetic), and pictures CAMBI's window does not fit as they are lie
+// past that limit too (every size of 2 to 4400 samples on its short side and up to 40000 on its long
+// side checked against both rules, computed). So
+// pictureSizeErrors refuses those with libvmaf's reason first, and this check is a defence, for a
+// libvmaf that would scale pictures past that limit: it was not run on such a picture. A size refused
+// where libvmaf's own rounding would have fit is one whose long side, scaled, lies less than a sample
+// under 11751 or 23225, pictures between 10.8796 and 10.8806 times as wide as high for a 1080-line
+// display, between 10.7519 and 10.7523 for a 2160-line one.
 func (p vmafPass) cambiWindowErrors(width, height int) error {
 	if !p.computesCAMBI() {
 		return nil
@@ -637,6 +729,22 @@ func (p vmafPass) cambiWindowErrors(width, height int) error {
 		}
 	}
 	return nil
+}
+
+// vmafDisplayLimitMarkers are in the line libvmaf prints when it refuses to scale pictures to the
+// display of an HDR model (see vmafDisplayLimit): "scaling 1760x160 to a display resolution of 1080
+// would give a long side of 11880, over the limit of 4320".
+var vmafDisplayLimitMarkers = []string{"to a display resolution of", "over the limit of"}
+
+// vmafDisplayLimitLine returns the line of ffmpeg's error output holding every one of
+// vmafDisplayLimitMarkers, empty when there is none.
+func vmafDisplayLimitLine(output string) string {
+	for line := range strings.Lines(output) {
+		if strings.Contains(line, vmafDisplayLimitMarkers[0]) && strings.Contains(line, vmafDisplayLimitMarkers[1]) {
+			return strings.TrimSpace(line)
+		}
+	}
+	return ""
 }
 
 // vmafTooSmallMarker starts the line libvmaf prints when a picture is too small for SpEED, the
@@ -859,11 +967,11 @@ const vmafErrorPrefix = "libvmaf ERROR"
 
 // vmafHDRNeeds is what the HDR models need of ffmpeg, said when its libvmaf can not run them (see
 // VMAFHDRModelError): libvmaf's master holds them since 2026-10-26 (in no tagged release, v3.2.1 the
-// latest read), ffmpeg's master passes the colours of the frames to libvmaf since 2026-10-27 (its
-// release branches read, up to 9.1, do not), and libvmaf converts their pictures with zimg. It is
-// said of HDR and SDR pictures, sources or files (see vmafHDRPictures).
+// latest read), ffmpeg's master passes the colours of the frames to libvmaf from commit 58584087
+// (2026-10-27) on (its release branches read, up to 9.1, do not), and libvmaf converts their pictures
+// with zimg. It is said of HDR and SDR pictures, sources or files (see vmafHDRPictures).
 func vmafHDRNeeds(pictures vmafHDRPictures) string {
-	return fmt.Sprintf("HDR %[1]s need an ffmpeg built from its master after 2026-10-27, whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR %[1]s work with this ffmpeg",
+	return fmt.Sprintf("HDR %[1]s need an ffmpeg built from its master from commit 58584087 (2026-10-27) on, whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR %[1]s work with this ffmpeg",
 		pictures.kind)
 }
 
@@ -1036,8 +1144,9 @@ type VMAFProbeConfig struct {
 	// HDRModel tells that the model is an HDR one, which converts the pictures from the colours they
 	// declare (see VMAFComputeConfig.HDRModel); a model sptenc knows to be one (see VMAFModel.IsHDR) is
 	// taken for one whatever this says. Its pass must not measure the banding (see
-	// vmafPass.validate), and CAMBI's window is also checked at its display (see
-	// vmafPass.cambiWindowErrors).
+	// vmafPass.validate), pictures libvmaf refuses to scale to its display are refused with
+	// ErrVMAFDisplayLimit, and CAMBI's window is also checked at its display (see
+	// vmafPass.pictureSizeErrors).
 	HDRModel bool
 	// BandingPQ makes the banding feature read the pictures with the PQ transfer (see
 	// VMAFComputeConfig.BandingPQ).
@@ -1060,7 +1169,8 @@ type VMAFProbeConfig struct {
 // every metric of the pass for every frame: the exit code of ffmpeg is not to be trusted,
 // libvmaf errors have been seen leaving it at zero with no report written, or an incomplete one.
 // A model libvmaf does not know is reported with ErrVMAFModelUnavailable, pictures CAMBI's window
-// does not fit with ErrVMAFCAMBIWindow, pictures libvmaf says are too small with
+// does not fit with ErrVMAFCAMBIWindow, pictures libvmaf refuses to scale to the display of an HDR
+// model with ErrVMAFDisplayLimit, pictures libvmaf says are too small with
 // ErrVMAFPicturesTooSmall (see VMAFProbeConfig.Width), colours libvmaf refuses with
 // ErrVMAFColorimetry and a libvmaf built without zimg with ErrVMAFWithoutZimg (see
 // VMAFHDRModelError).
@@ -1077,8 +1187,9 @@ func VMAFProbe(ctx context.Context, config VMAFProbeConfig) (libvmafVersion stri
 	if config.Width == 0 || config.Height == 0 {
 		config.Width, config.Height = vmafProbeWidth, vmafProbeHeight
 	}
-	// what libvmaf does with such pictures depends on its build: refused without running it
-	if err = pass.cambiWindowErrors(config.Width, config.Height); err != nil {
+	// what libvmaf does with such pictures depends on its build, or libvmaf refuses them with its
+	// reason: refused without running it
+	if err = pass.pictureSizeErrors(config.Width, config.Height); err != nil {
 		return
 	}
 	report, err := runVMAFProbe(ctx, vmafProbePictures(config.Width, config.Height), pass, tags, config.ReportDir, config.Debug)
@@ -1231,6 +1342,13 @@ func runVMAFProbe(ctx context.Context, pictures string, pass vmafPass, tags VMAF
 		err = refusal
 		return
 	}
+	// libvmaf's refusal to scale the pictures to the display of an HDR model, which sptenc's own
+	// arithmetic refuses before ffmpeg starts (see vmafDisplayLimit): its words where that
+	// arithmetic would differ from it
+	if line := vmafDisplayLimitLine(output); line != "" {
+		err = fmt.Errorf("%w %s: libvmaf says %q", ErrVMAFDisplayLimit, pass.model, line)
+		return
+	}
 	// libvmaf's word, before ffmpeg's exit status and the report: past that line, both are those of
 	// reads outside the pictures (see vmafTooSmallMarker)
 	if line := vmafTooSmallLine(output); line != "" {
@@ -1308,8 +1426,9 @@ type VMAFComputeConfig struct {
 	// HDRModel tells that the model is an HDR one, which has libvmaf convert both pictures from the
 	// colours they declare (see VMAFColors); a model sptenc knows to be one (see VMAFModel.IsHDR) is
 	// taken for one whatever this says. Its computation measures the banding in a pass of its own
-	// (see WHY TWO PASSES WITH AN HDR MODEL in VMAFCompute), its inputs must be given a Relabel, and
-	// CAMBI's window is also checked at its display (see vmafPass.cambiWindowErrors).
+	// (see WHY TWO PASSES WITH AN HDR MODEL in VMAFCompute), its inputs must be given a Relabel,
+	// pictures libvmaf refuses to scale to its display are refused with ErrVMAFDisplayLimit, and
+	// CAMBI's window is also checked at its display (see vmafPass.pictureSizeErrors).
 	HDRModel bool
 	// BandingPQ makes the banding feature read the pictures with the PQ transfer (see
 	// bandingPQParam), for pictures coded with it, whatever the model scoring them.
@@ -1496,8 +1615,9 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 	}
 	// The videos of the inputs, as a software decode gives them
 	distortedVideo, referenceVideo := probeVideoStream(ctx, config.DistortedPath), probeVideoStream(ctx, config.ReferencePath)
-	// Pictures CAMBI's window does not fit are refused before libvmaf runs on them (see cambiWindow),
-	// on either input, in any pass, before the first one runs: ffmpeg refuses inputs of different
+	// Pictures CAMBI's window does not fit, and pictures libvmaf refuses to scale to the display of an
+	// HDR model, are refused before libvmaf runs on them (see vmafPass.pictureSizeErrors), on either
+	// input, in any pass, before the first one runs: ffmpeg refuses inputs of different
 	// sizes itself. An input whose size can not be read is left to ffmpeg.
 	for _, pass := range passes {
 		for _, input := range []struct {
@@ -1507,7 +1627,7 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 			if input.video == nil || input.video.Width <= 0 || input.video.Height <= 0 {
 				continue
 			}
-			if err = pass.cambiWindowErrors(input.video.Width, input.video.Height); err != nil {
+			if err = pass.pictureSizeErrors(input.video.Width, input.video.Height); err != nil {
 				err = fmt.Errorf("the %s: %w", input.name, err)
 				return
 			}

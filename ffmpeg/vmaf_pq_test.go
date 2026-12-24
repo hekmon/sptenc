@@ -369,14 +369,15 @@ func TestVMAFCAMBIWindowAtDisplaySize(t *testing.T) {
 		}
 	}
 	// through VMAFProbe, before ffmpeg starts (one that does not exist): a model sptenc does not know,
-	// told to be an HDR one, refused at the 2160-line display
+	// told to be an HDR one, refused at 1721x160 with libvmaf's reason, which applies before CAMBI's
+	// window could (see TestVMAFDisplayLimit)
 	binary := FFMPEGBinary
 	t.Cleanup(func() { FFMPEGBinary = binary })
 	FFMPEGBinary = filepath.Join(t.TempDir(), "no-ffmpeg")
 	_, err := VMAFProbe(context.Background(), VMAFProbeConfig{Model: "hdr_vmaf_v9", ModelCAMBI: true, Measures: VMAFMeasures{Fidelity: true},
 		HDRModel: true, Width: 1721, Height: 160, Colors: VMAFHDRProbeColors, ReportDir: t.TempDir()})
-	if !errors.Is(err, ErrVMAFCAMBIWindow) || !strings.Contains(err.Error(), "1721x160 pictures to 23233x2160 for a 2160-line display") {
-		t.Errorf("an HDR model sptenc does not know, at 1721x160: want the refusal at the 2160-line display, got %v", err)
+	if !errors.Is(err, ErrVMAFDisplayLimit) || errors.Is(err, ErrVMAFCAMBIWindow) || !strings.Contains(err.Error(), "for a 1080-line display, over its limit of 4320") {
+		t.Errorf("an HDR model sptenc does not know, at 1721x160: want libvmaf's limit at the 1080-line display, got %v", err)
 	}
 	// the sizes scaled to a display: one when whole, rounded down then up otherwise
 	for _, tc := range []struct {
@@ -391,6 +392,114 @@ func TestVMAFCAMBIWindowAtDisplaySize(t *testing.T) {
 	} {
 		if got := vmafDisplaySizes(tc.width, tc.height, tc.display); !slices.Equal(got, tc.sizes) {
 			t.Errorf("%dx%d to a %d-line display: want %v, got %v", tc.width, tc.height, tc.display, tc.sizes, got)
+		}
+	}
+}
+
+// TestVMAFDisplayLimit checks libvmaf's refusal to scale pictures to the display of an HDR model past
+// four display heights: the long side libvmaf printed on every size run (see vmafDisplayLimit), and
+// the refusal of a pass loading an HDR model, which gives libvmaf's reason rather than CAMBI's window
+// where both would refuse, before ffmpeg starts.
+func TestVMAFDisplayLimit(t *testing.T) {
+	// the long sides libvmaf printed (ffmpeg's master build of 2026-12, N-130592, libvmaf 159f2da),
+	// and the sizes it scored, whose long side is computed
+	for _, tc := range []struct {
+		width, height, display, long int
+	}{
+		{1760, 160, 1080, 11880}, {1700, 160, 1080, 11476}, {1741, 160, 1080, 11746}, {700, 160, 1080, 4726},
+		{642, 160, 1080, 4334}, {654, 160, 1080, 4414}, {645, 161, 1080, 4348}, {1000, 216, 1080, 5000},
+		{4802, 1200, 1080, 4322}, {1200, 4802, 1080, 4322}, {9604, 2400, 1080, 4322},
+		{642, 160, 2160, 8668}, {1700, 160, 2160, 22950}, {1000, 216, 2160, 10000}, {9602, 2400, 2160, 8642},
+		// scored
+		{640, 160, 1080, 4320}, {641, 160, 1080, 4320}, {4801, 1200, 1080, 4320}, {9602, 2400, 1080, 4320},
+		{641, 160, 2160, 8640}, {576, 240, 2160, 5184},
+	} {
+		long, limit := vmafDisplayLimit(tc.width, tc.height, tc.display)
+		if long != tc.long || limit != 4*tc.display {
+			t.Errorf("%dx%d at %d lines: want a long side of %d and a limit of %d, got %d and %d", tc.width, tc.height, tc.display,
+				tc.long, 4*tc.display, long, limit)
+		}
+	}
+	fhd := vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}, hdrModel: true, bandingPQ: true}
+	uhd := vmafPass{model: VMAFModelHDRUHD, modelCAMBI: true, measures: VMAFMeasures{Original: true}, hdrModel: true, bandingPQ: true}
+	unknown := vmafPass{model: "hdr_vmaf_v9", modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}, hdrModel: true}
+	for _, tc := range []struct {
+		name          string
+		pass          vmafPass
+		width, height int
+		want          string // in libvmaf's refusal, empty for none
+		window        bool   // CAMBI's window refuses the pictures
+	}{
+		// CAMBI's window refuses them at the display, libvmaf before it
+		{"1080-line display, the window's size", fhd, 1760, 160, "a long side of 11880 for the 1080-line display of the HDR model hdr_vmaf_v1.1.8_3d0h, over its limit of 4320", false},
+		{"2160-line display, the window's size", uhd, 1721, 160, "a long side of 23220 for the 2160-line display of the HDR model hdr_vmaf_v1.1.8_1d5h_2160, over its limit of 8640", false},
+		// CAMBI's window refuses them as they are, libvmaf before it
+		{"natively refused by the window", fhd, 1920, 160, "a long side of 12960 for the 1080-line display", false},
+		// CAMBI's window fits them, libvmaf refuses them
+		{"1080-line display, the window fits", fhd, 1000, 216, "a long side of 5000 for the 1080-line display", false},
+		{"2160-line display, the window fits", uhd, 1000, 216, "a long side of 10000 for the 2160-line display", false},
+		{"portrait", fhd, 216, 1000, "a long side of 5000", false},
+		{"unknown model", unknown, 1721, 160, "the HDR model hdr_vmaf_v9, whose display sptenc does not know, can not score 1721x160 pictures at any display of an HDR model: " +
+			"libvmaf would scale them to a long side of 11610 for a 1080-line display, over its limit of 4320", false},
+		// libvmaf takes them
+		{"1080-line display, at the limit", fhd, 641, 160, "", false},
+		{"2160-line display, at the limit", uhd, 641, 160, "", false},
+		{"a 320x192 clip", uhd, 320, 192, "", false},
+		{"2160-line display, refused", uhd, 9602, 2400, "a long side of 8642", false},
+		// a model sptenc does not know is refused where every display refuses, the 1080-line one
+		// taking 9602x2400
+		{"unknown model, taken at one display", unknown, 9602, 2400, "", false},
+		// no HDR model loaded: the SDR model, the banding alone, a model not taken for an HDR one;
+		// what CAMBI's window says of them is the window's
+		{"SDR model", vmafPass{model: VMAFModelFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}}, 1920, 160, "", true},
+		{"SDR model, taken", vmafPass{model: VMAFModelFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}}, 700, 216, "", false},
+		{"banding alone", vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Banding: true}, hdrModel: true, bandingPQ: true}, 1760, 160, "", false},
+		{"unknown model not taken for an HDR one", vmafPass{model: "hdr_vmaf_v9", modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}}, 1760, 160, "", false},
+	} {
+		err := tc.pass.pictureSizeErrors(tc.width, tc.height)
+		switch {
+		case tc.want != "":
+			if !errors.Is(err, ErrVMAFDisplayLimit) || errors.Is(err, ErrVMAFCAMBIWindow) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s, %dx%d: want libvmaf's limit, %q, got %v", tc.name, tc.width, tc.height, tc.want, err)
+			}
+		case tc.window:
+			if !errors.Is(err, ErrVMAFCAMBIWindow) || errors.Is(err, ErrVMAFDisplayLimit) {
+				t.Errorf("%s, %dx%d: want CAMBI's window, got %v", tc.name, tc.width, tc.height, err)
+			}
+		case err != nil:
+			t.Errorf("%s, %dx%d: want no refusal, got %v", tc.name, tc.width, tc.height, err)
+		}
+	}
+	// through VMAFProbe and VMAFCompute, before ffmpeg starts (one that does not exist)
+	binary := FFMPEGBinary
+	t.Cleanup(func() { FFMPEGBinary = binary })
+	FFMPEGBinary = filepath.Join(t.TempDir(), "no-ffmpeg")
+	_, err := VMAFProbe(context.Background(), VMAFProbeConfig{Model: VMAFModelHDRFHD, ModelCAMBI: true, Measures: VMAFMeasures{Fidelity: true},
+		Width: 1760, Height: 160, Colors: VMAFHDRProbeColors, ReportDir: t.TempDir()})
+	if !errors.Is(err, ErrVMAFDisplayLimit) || errors.Is(err, ErrVMAFCAMBIWindow) {
+		t.Errorf("VMAFProbe of 1760x160 with %s: want libvmaf's limit, got %v", VMAFModelHDRFHD, err)
+	}
+}
+
+// TestVMAFDisplayLimitAgainstLibvmaf runs libvmaf on pictures of sizes around its limit, each probe
+// going past sptenc's own refusal (runVMAFProbe): libvmaf scores the sizes vmafDisplayLimit takes and
+// refuses the others, the refusal read from its line (ErrVMAFDisplayLimit) holding the long side
+// vmafDisplayLimit computes. Skipped without an ffmpeg running the HDR models.
+func TestVMAFDisplayLimitAgainstLibvmaf(t *testing.T) {
+	hdrTools(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	for _, model := range VMAFHDRModels {
+		pass := vmafPass{model: model, modelCAMBI: true, measures: VMAFMeasures{Original: true}, hdrModel: true}
+		for _, size := range [][2]int{{640, 160}, {641, 160}, {642, 160}, {645, 161}, {700, 160}, {1000, 216}, {576, 240}, {1760, 160}} {
+			long, limit := vmafDisplayLimit(size[0], size[1], model.displayHeight())
+			_, err := runVMAFProbe(ctx, vmafProbePictures(size[0], size[1]), pass, VMAFHDRProbeColors, dir, nil)
+			switch {
+			case long <= limit && err != nil:
+				t.Errorf("%s, %dx%d: a long side of %d, want it scored, got %v", model, size[0], size[1], long, err)
+			case long > limit && (!errors.Is(err, ErrVMAFDisplayLimit) || !strings.Contains(err.Error(), fmt.Sprintf("long side of %d, over the limit of %d", long, limit))):
+				t.Errorf("%s, %dx%d: a long side of %d, want libvmaf's refusal saying so, got %v", model, size[0], size[1], long, err)
+			}
 		}
 	}
 }
@@ -468,14 +577,14 @@ func TestVMAFHDRModelError(t *testing.T) {
 		file     string // said by VMAFHDRFileError of the distorted video, when it says other than sentence
 	}{
 		{"model unknown", hdrUnavailableOutput, VMAFHDRProbeColors, ErrVMAFModelUnavailable,
-			"this ffmpeg's libvmaf has no HDR model: HDR sources need an ffmpeg built from its master after 2026-10-27, " +
+			"this ffmpeg's libvmaf has no HDR model: HDR sources need an ffmpeg built from its master from commit 58584087 (2026-10-27) on, " +
 				"whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR sources work with this ffmpeg",
-			"this ffmpeg's libvmaf has no HDR model: HDR files need an ffmpeg built from its master after 2026-10-27, " +
+			"this ffmpeg's libvmaf has no HDR model: HDR files need an ffmpeg built from its master from commit 58584087 (2026-10-27) on, " +
 				"whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR files work with this ffmpeg"},
 		{"colours not passed", hdrUntaggedOutput, VMAFHDRProbeColors, ErrVMAFColorimetry,
-			"this ffmpeg's libvmaf filter does not pass the frames' colours to libvmaf: HDR sources need an ffmpeg built from its master after 2026-10-27, " +
+			"this ffmpeg's libvmaf filter does not pass the frames' colours to libvmaf: HDR sources need an ffmpeg built from its master from commit 58584087 (2026-10-27) on, " +
 				"whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR sources work with this ffmpeg",
-			"this ffmpeg's libvmaf filter does not pass the frames' colours to libvmaf: HDR files need an ffmpeg built from its master after 2026-10-27, " +
+			"this ffmpeg's libvmaf filter does not pass the frames' colours to libvmaf: HDR files need an ffmpeg built from its master from commit 58584087 (2026-10-27) on, " +
 				"whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR files work with this ffmpeg"},
 		{"primaries not taken", hdrPrimariesOutput, smpte431, ErrVMAFColorimetry,
 			"libvmaf does not take this source's primaries (smpte431), which the HDR model converts its pictures from",
