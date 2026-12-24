@@ -386,8 +386,11 @@ func TestVerifyColorMetadata(t *testing.T) {
 		var out bytes.Buffer
 		previous := liveterm.Output
 		liveterm.Output = &out
-		verifyColorMetadata(ctx, tc.output, source, tc.encoded, tc.singleFile, false)
+		err := verifyColorMetadata(ctx, tc.output, source, tc.encoded, tc.singleFile, false)
 		liveterm.Output = previous
+		if err != nil {
+			t.Errorf("%s: want no error, the output being written, got %s", tc.name, err)
+		}
 		var got []string
 		for line := range strings.SplitSeq(strings.TrimSpace(out.String()), "\n") {
 			if line != "" {
@@ -1693,5 +1696,29 @@ func TestCheckOutputFramesCancel(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "could not count") {
 		t.Errorf("the cancellation was taken for a count that failed:\n%s", out.String())
+	}
+}
+
+// TestVerifyColorMetadataCancel cancels the end check of the colours while ffprobe probes the
+// output (see cancelWhileHeld): it returns the cancellation, which encode returns for main to report
+// as an interruption, and prints nothing, not the warning of a probe that failed.
+func TestVerifyColorMetadataCancel(t *testing.T) {
+	source := &ffmpeg.FFProbeBinaryStream{CodecType: "video", PixFmt: "yuv420p10le", ColorPrimaries: "bt709", ColorTransfer: "bt709"}
+	dir := t.TempDir()
+	var (
+		checkErr error
+		out      bytes.Buffer
+	)
+	previous := liveterm.Output
+	liveterm.Output = &out
+	defer func() { liveterm.Output = previous }()
+	cancelWhileHeld(t, &ffmpeg.FFProbeBinary, func(ctx context.Context) {
+		checkErr = verifyColorMetadata(ctx, filepath.Join(dir, "output.mkv"), source, filepath.Join(dir, "encoded.mkv"), true, false)
+	})
+	if checkErr == nil {
+		t.Error("want the cancellation, got no error")
+	}
+	if out.Len() != 0 {
+		t.Errorf("want nothing printed, got\n%s", out.String())
 	}
 }

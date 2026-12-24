@@ -839,23 +839,35 @@ func formatPercent(v float64) string {
 // primaries than its input's would otherwise go unseen, the remux declaring the encoded video's.
 // The segments of a pre-split directory are compared with what the remux was meant to declare
 // alone: an upscaler may have converted them, and the first segment's values are theirs.
+//
+// It returns an error only when ctx is cancelled during a probe, printing nothing then: the probe
+// killed by the cancellation is no failure of the output to report, and encode returns the
+// cancellation, which main reports as an interruption with status 1. A Ctrl+C sent while the output
+// was probed ended encode with status 0, a warning that the probe was killed and the line saying
+// the encode was complete. Any other failure is a warning, the output being written.
 func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *ffmpeg.FFProbeBinaryStream, encodedPath string,
-	singleFile, debug bool) {
+	singleFile, debug bool) error {
 	bypass := liveprogress.Bypass()
 	outputStats, err := getStreamsInfos(ctx, outputPath, debug)
 	if err != nil {
+		if countCancelled(ctx, err) {
+			return err
+		}
 		fmt.Fprintf(bypass, "WARNING: could not verify output color metadata: %s\n", err)
-		return
+		return nil
 	}
 	outStream := outputStats.VideoTrack()
 	if outStream == nil {
 		fmt.Fprintf(bypass, "WARNING: output file has no video stream, can not verify color metadata\n")
-		return
+		return nil
 	}
 	var encodedStream *ffmpeg.FFProbeBinaryStream
 	if encodedStats, err := getStreamsInfos(ctx, encodedPath, debug); err == nil {
 		encodedStream = encodedStats.VideoTrack()
 	} else {
+		if countCancelled(ctx, err) {
+			return err
+		}
 		fmt.Fprintf(bypass, "WARNING: could not probe the encoded video for its color metadata: %s\n", err)
 	}
 	if expectedRange := ffmpeg.RemuxColorRange(sourceStream, encodedStream); expectedRange != "" && outStream.ColorRange != expectedRange {
@@ -887,7 +899,7 @@ func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *f
 		fmt.Fprintf(bypass, "WARNING: output color_primaries (%s) does not match the %s (%s)\n", outStream.ColorPrimaries, origin, expectedPrimaries)
 	}
 	if !singleFile {
-		return
+		return nil
 	}
 	// the source's values against the output's, unless the comparison above printed that very line
 	source := declaredColors(sourceStream)
@@ -899,6 +911,7 @@ func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *f
 		ffmpeg.RemuxColorPrimaries(sourceStream, encodedStream) != source.Primaries {
 		fmt.Fprintf(bypass, "WARNING: output color_primaries (%s) does not match the source (%s)\n", outStream.ColorPrimaries, source.Primaries)
 	}
+	return nil
 }
 
 /*
