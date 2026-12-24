@@ -483,7 +483,8 @@ var encodeCommand = &cli.Command{
 			// directory whose segments do not go together: RGB pictures among YUV ones or the
 			// reverse, a segment holding no video stream, an interlaced one, and a segment
 			// declaring another codec, picture size, pixel format, color range, matrix,
-			// primaries, transfer or frame rate than the first (see probePreSplitSegments)
+			// primaries, transfer, HDR metadata (PQ segments) or frame rate than the first (see
+			// probePreSplitSegments)
 			fmt.Fprintln(bypass, "Calculating total duration of segments...")
 			var fullChroma bool
 			if segmentsDurations, fullChroma, err = probePreSplitSegments(ctx, segmentsPaths, cmd.Bool(debugFlagName)); err != nil {
@@ -527,6 +528,19 @@ var encodeCommand = &cli.Command{
 				return
 			}
 			if warning := hdr.dynamicMetadataWarning(segmentsName); warning != "" {
+				fmt.Fprintln(bypass, warning)
+			}
+		}
+		// The dynamic metadata of the original file of a directory of PQ segments, which the
+		// segments do not tell (see readOriginalDynamicMetadata): a warning, the original being
+		// possibly another version of the content
+		if inputInfos.IsDir() && hdr.pq {
+			if hdr.original, err = readOriginalDynamicMetadata(ctx, bypass, cmd.String(originalFileFlagName), originalStats,
+				cmd.Bool(debugFlagName)); err != nil {
+				return
+			}
+			if warning := hdr.originalDynamicMetadataWarning("the original file " +
+				shellescape.Quote(filepath.Base(cmd.String(originalFileFlagName)))); warning != "" {
 				fmt.Fprintln(bypass, warning)
 			}
 		}

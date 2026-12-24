@@ -5,13 +5,14 @@ import "github.com/hekmon/sptenc/metadata"
 // droppedDynamicMetadata names the dynamic metadata of a PQ source that its output does not carry,
 // as its tags name them (see metadata.HDR.DynamicMetadataDropped): Dolby Vision, told by the
 // configuration record of the stream or by the RPU of the first frame, then HDR10+, told by its side
-// data. The very kinds dynamicMetadataWarning warns about, empty when it warns of none (an SDR
-// source, whose side data are not read, included).
+// data, each carried by the source (the first segment of a directory) or by the original file of a
+// directory. The very kinds dynamicMetadataWarning and originalDynamicMetadataWarning warn about,
+// empty when they warn of none (an SDR source, whose side data are not read, included).
 func (source hdrSource) droppedDynamicMetadata() (dropped []string) {
-	if source.sideData.DolbyVision != nil || source.sideData.DolbyVisionRPU {
+	if carriesDolbyVision(source.sideData) || carriesDolbyVision(source.original) {
 		dropped = append(dropped, metadata.DynamicMetadataDolbyVision)
 	}
-	if source.sideData.HDR10Plus {
+	if source.sideData.HDR10Plus || source.original.HDR10Plus {
 		dropped = append(dropped, metadata.DynamicMetadataHDR10Plus)
 	}
 	return

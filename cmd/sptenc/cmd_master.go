@@ -114,6 +114,14 @@ var masterCommand = &cli.Command{
 		if err != nil {
 			return
 		}
+		// the dynamic metadata of a PQ source, which the master drops (see masterDynamicMetadataWarning)
+		warning, err := masterDynamicMetadataWarning(ctx, inputFilePath, videoStream, "the master", cmd.Bool(debugFlagName))
+		if err != nil {
+			return
+		}
+		if warning != "" {
+			fmt.Println(warning)
+		}
 		fmt.Printf("Creating a master of %s (%s)\n",
 			shellescape.Quote(filepath.Base(inputFilePath)),
 			cunits.ImportInBytes(float64(fileInfos.Size())),

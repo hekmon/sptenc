@@ -332,9 +332,10 @@ var concatCommand = &cli.Command{
 // concatSameDeclarations compares what a file declares with what the first file of the directory
 // declares, and returns why the two can not be concatenated, nil when they agree: the index of its
 // video stream among its streams, its video codec, its picture size, its pixel format, its color
-// range, matrix, primaries and transfer, and its frame rate. video and first are the first video
-// stream of each file, path and firstPath their paths. Nothing is decoded: only what the streams
-// declare is read.
+// range, matrix, primaries and transfer, the HDR metadata of files declaring the PQ transfer (the
+// mastering display, the content light level and a Dolby Vision configuration record, as their
+// streams declare them), and its frame rate. video and first are the first video stream of each
+// file, path and firstPath their paths. Nothing is decoded: only what the streams declare is read.
 //
 // # WHY EVERY FILE MUST DECLARE WHAT THE FIRST ONE DECLARES
 //
@@ -375,6 +376,22 @@ var concatCommand = &cli.Command{
 // "not declared" stays a value of its own: what a decoder assumes for an undeclared matrix is not
 // ffmpeg's rule alone.
 //
+// # WHY THE HDR METADATA OF PQ FILES ARE COMPARED, AS THEIR STREAMS DECLARE THEM
+//
+// The output's container declares the first file's mastering display, light level and Dolby Vision
+// configuration record, and a decoded frame takes its container's values where its bitstream holds
+// none (see ffmpeg.FirstFrameSideData). Measured on two PQ FFV1 files of 12 frames declaring a
+// mastering display and a light level in their Matroska colour, of 1000 and of 4000 cd/m², merged
+// by this command before it compared them: status 0, the output's stream declaring 1000, and its 24
+// frames decoded with 1000, the second file's 4000 lost (ffmpeg's master build of 2026-12,
+// N-130592). Two libx265 files holding 1000 and 4000 in their SEI alone, their streams declaring
+// none, came out with 12 frames of each, their SEI copied with their packets. So the stream is what
+// is compared, the declaration the copy writes over: a file whose values travel in its bitstream
+// keeps them whatever its container declares, and one holding them in its container alone loses
+// them unless its container declares the first file's. Reading each file's first frame would add a
+// decode per file and refuse files whose bitstream values differ, which the copy keeps. The record is
+// compared on its presence, as checkHDRSource and encode's warning read it, not on its fields.
+//
 // One rule on the whole pixel format, not on the bit depth alone: ffprobe gives no bit depth for
 // HEVC, and a rule on the depth alone would accept yuv422p10le among yuv420p10le, which corrupts
 // the output the same way. RGB against YUV needs no step of its own, as it has in a pre-split
@@ -407,6 +424,16 @@ func concatSameDeclarations(path, firstPath string, video, first *ffmpeg.FFProbe
 		firstColors = declaredColors(first)
 	)
 	sameRate, rateErr := core.SameFrameRate(video.RFrameRate, first.RFrameRate)
+	// the HDR metadata the streams declare, read for PQ files alone (see WHY THE HDR METADATA OF PQ
+	// FILES ARE COMPARED, AS THEIR STREAMS DECLARE THEM): an SDR file is compared as it always was
+	var hdr, firstHDR ffmpeg.HDRSideData
+	var hdrErr error
+	pq := firstColors.Transfer == "smpte2084"
+	if pq {
+		if firstHDR, hdrErr = ffmpeg.ReadHDRSideData(first.SideDataList); hdrErr == nil {
+			hdr, hdrErr = ffmpeg.ReadHDRSideData(video.SideDataList)
+		}
+	}
 	// how the value of a property reads in a sentence, an absent one included: "hevc video",
 	// "no video codec", "64x64 pictures", "the bt709 matrix", "no matrix"
 	codec := func(value ffmpeg.CodecName) string {
@@ -465,6 +492,24 @@ func concatSameDeclarations(path, firstPath string, video, first *ffmpeg.FFProbe
 	case colors.Transfer != firstColors.Transfer:
 		return fmt.Errorf("%s declares %s where %s declares %s: the files of a directory must all declare the same transfer",
 			name, declares("transfer", colors.Transfer), firstName, declares("transfer", firstColors.Transfer))
+	// every file declares the first one's transfer by now
+	case pq && hdrErr != nil:
+		return fmt.Errorf("can not compare the HDR metadata of %s with %s's: %w", name, firstName, hdrErr)
+	case pq && !hdr.MasteringDisplay.Equal(firstHDR.MasteringDisplay):
+		return fmt.Errorf("%s declares %s where %s declares %s: the files of a directory must all declare the same mastering display",
+			name, declaresMasteringDisplay(hdr.MasteringDisplay), firstName, declaresMasteringDisplay(firstHDR.MasteringDisplay))
+	case pq && !hdr.LightLevel.Equal(firstHDR.LightLevel):
+		return fmt.Errorf("%s declares %s where %s declares %s: the files of a directory must all declare the same content light level",
+			name, declaresLightLevel(hdr.LightLevel), firstName, declaresLightLevel(firstHDR.LightLevel))
+	case pq && (hdr.DolbyVision != nil) != (firstHDR.DolbyVision != nil):
+		record := func(data ffmpeg.HDRSideData) string {
+			if data.DolbyVision == nil {
+				return "no Dolby Vision configuration record"
+			}
+			return "a Dolby Vision configuration record"
+		}
+		return fmt.Errorf("%s declares %s where %s declares %s: the files of a directory must all declare one, or none",
+			name, record(hdr), firstName, record(firstHDR))
 	case rateErr != nil:
 		return fmt.Errorf("can not compare the frame rate of %s with %s's: %w", name, firstName, rateErr)
 	case !sameRate:

@@ -171,6 +171,19 @@ var splitCommand = &cli.Command{
 		if err != nil {
 			return
 		}
+		// The dynamic metadata of a PQ source, which the master the segments are cut from drops (see
+		// masterDynamicMetadataWarning): a list of the scenes writes nothing, and a master given is
+		// cut as it is
+		if !cmd.Bool(listScenesFlagName) && !cmd.Bool(masterFlagName) {
+			var warning string
+			if warning, err = masterDynamicMetadataWarning(ctx, inputFilePath, videoStream,
+				"the master its segments are cut from", cmd.Bool(debugFlagName)); err != nil {
+				return
+			}
+			if warning != "" {
+				fmt.Fprintln(bypass, warning)
+			}
+		}
 		duration := stats.Format.Duration
 		threshold := cmd.Float64(thresholdFlagName)
 		action := "Splitting"

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
@@ -112,6 +113,10 @@ type hdrSource struct {
 	// display and light level first, its stream's filling in, and its stream's Dolby Vision record
 	// (see ffmpeg.FrameThenStream).
 	sideData ffmpeg.HDRSideData
+	// original is the HDR side data of the original file of a pre-split directory of PQ segments,
+	// read for its dynamic metadata alone (see readOriginalDynamicMetadata); nothing for a file, and
+	// for a directory of SDR segments.
+	original ffmpeg.HDRSideData
 }
 
 // checkHDRSource decides what encode does with the video stream it is about to work on, named what
@@ -158,7 +163,9 @@ type hdrSource struct {
 //
 //   - Only the transfer the stream declares is read: a stream holding PQ or HLG pictures without
 //     declaring its transfer is not detected, and is encoded as an SDR one.
-//   - The original file of a pre-split directory is not read: it is not what is encoded.
+//   - The original file of a pre-split directory is not read here: it is not what is encoded. Its
+//     dynamic metadata are read for a directory of PQ segments, for a warning alone (see
+//     readOriginalDynamicMetadata).
 func checkHDRSource(ctx context.Context, stream *ffmpeg.FFProbeBinaryStream, what string, encoder ffmpeg.Encoder,
 	forced ffmpeg.VMAFModel, firstFrame func(context.Context) (ffmpeg.FFProbeFrame, error)) (source hdrSource, err error) {
 	if !isHDRTransfer(stream.ColorTransfer) {
@@ -302,22 +309,131 @@ func hdrStaticMetadataRefusal(what string, encoder ffmpeg.Encoder, data ffmpeg.H
 // side data are not read). Dolby Vision is told by the configuration record of the stream, else by
 // the RPU of the first frame; HDR10+ by its side data on either.
 func (source hdrSource) dynamicMetadataWarning(what string) string {
+	carried := dynamicMetadataCarried(source.sideData)
+	if carried == "" {
+		return ""
+	}
+	return fmt.Sprintf("WARNING: %s carries %s dynamic metadata, which sptenc does not carry: the output is HDR10, its base layer and static metadata",
+		what, carried)
+}
+
+// dynamicMetadataCarried says which dynamic metadata HDR side data carry, as the warnings name them:
+// "Dolby Vision (profile 7, compatibility 6)", told by a configuration record, else "Dolby Vision
+// (an RPU, no configuration record)", then "HDR10+", joined by "and"; empty when they carry none.
+func dynamicMetadataCarried(data ffmpeg.HDRSideData) string {
 	var carried []string
-	switch data := source.sideData; {
+	switch {
 	case data.DolbyVision != nil:
 		carried = append(carried, fmt.Sprintf("Dolby Vision (profile %d, compatibility %d)",
 			data.DolbyVision.Profile, data.DolbyVision.BLCompatibilityID))
 	case data.DolbyVisionRPU:
 		carried = append(carried, "Dolby Vision (an RPU, no configuration record)")
 	}
-	if source.sideData.HDR10Plus {
+	if data.HDR10Plus {
 		carried = append(carried, "HDR10+")
 	}
-	if len(carried) == 0 {
+	return strings.Join(carried, " and ")
+}
+
+// originalDynamicMetadataWarning returns the warning of the original file of a pre-split directory
+// of PQ segments (what names it) carrying dynamic metadata sptenc does not carry, Dolby Vision or
+// HDR10+, read from it (see readOriginalDynamicMetadata); empty when it carries neither.
+func (source hdrSource) originalDynamicMetadataWarning(what string) string {
+	carried := dynamicMetadataCarried(source.original)
+	if carried == "" {
 		return ""
 	}
-	return fmt.Sprintf("WARNING: %s carries %s dynamic metadata, which sptenc does not carry: the output is HDR10, its base layer and static metadata",
-		what, strings.Join(carried, " and "))
+	return fmt.Sprintf("WARNING: %s carries %s dynamic metadata, which sptenc does not carry: the output is HDR10, the pictures and static metadata of the segments",
+		what, carried)
+}
+
+// readOriginalDynamicMetadata reads the HDR side data of the original file of a pre-split directory
+// of PQ segments (path, probed as stats), its first keyframe's then its stream's (see
+// fileHDRSideData), for the Dolby Vision and HDR10+ dynamic metadata the output does not carry. What
+// can not be read is a warning printed to w, the read giving nothing: an original whose video is a
+// cover alone is not read. The error is the cancellation of the run alone (see countCancelled).
+//
+// # WHY THE ORIGINAL FILE, AND WHY A WARNING
+//
+// A directory made by split holds segments cut from an FFV1 master, which carries neither (see
+// masterDynamicMetadataWarning), and an upscaler's segments are new pictures: their first segment
+// says nothing of what the source carried, where encode of the source file warns of both and tags
+// them. The original file is probed already, for its frame rate and the remux; reading its first
+// keyframe is one more ffprobe start, for a directory of PQ segments alone. It may be another
+// version of the content, only there for its audio and subtitles: what it carries is said, under
+// its name, never refused.
+func readOriginalDynamicMetadata(ctx context.Context, w io.Writer, path string, stats ffmpeg.FFProbeStats, debug bool) (data ffmpeg.HDRSideData, err error) {
+	video := stats.VideoTrackSkippingCovers()
+	if video == nil {
+		return
+	}
+	if data, err = fileHDRSideData(ctx, path, video, debug); err != nil {
+		if countCancelled(ctx, err) {
+			return
+		}
+		fmt.Fprintf(w, "WARNING: the HDR metadata of the original file %s can not be read, whether it carries Dolby Vision or HDR10+ dynamic metadata is unknown: %s\n",
+			shellescape.Quote(filepath.Base(path)), err)
+		return ffmpeg.HDRSideData{}, nil
+	}
+	return
+}
+
+// masterDynamicMetadataWarning returns the warning of master and split for a source (path, its
+// video stream video) declaring the PQ transfer and carrying Dolby Vision or HDR10+ dynamic
+// metadata, which the master they write (written, "the master" or what split makes of it) does not
+// carry, read as encode reads a source (see fileHDRSideData); empty for one carrying neither. A
+// source declaring another transfer is not read: master and split make the calls they always made
+// for it. What can not be read is a warning of its own; the error is the cancellation of the run
+// alone (see countCancelled).
+//
+// # WHY THEY SAY IT
+//
+// The FFV1 master keeps neither, and nothing after it can bring them back: a libx265 clip given
+// HDR10+ (dhdr10-info) carries it on its 12 frames and its master on none, the master's stream
+// still declaring PQ (ffmpeg's master build of 2026-12, N-130592), and the master of an excerpt of
+// a Dolby Vision profile 7 UHD Blu-ray remux carries the mastering display and the light level on
+// its frames, no RPU, and no configuration record in its Matroska (same build). encode of the source
+// warns of what it drops and tags it, encode of a directory split made warns from the original file
+// it is given (see readOriginalDynamicMetadata): master and split, whose output is read by no other
+// step of sptenc that could tell, say it when they drop it. A warning: the static metadata go
+// through, and the base layer is what encode takes of such a source.
+func masterDynamicMetadataWarning(ctx context.Context, path string, video *ffmpeg.FFProbeBinaryStream, written string, debug bool) (string, error) {
+	if video.ColorTransfer != "smpte2084" {
+		return "", nil
+	}
+	name := shellescape.Quote(filepath.Base(path))
+	data, err := fileHDRSideData(ctx, path, video, debug)
+	if err != nil {
+		if countCancelled(ctx, err) {
+			return "", err
+		}
+		return fmt.Sprintf("WARNING: the HDR metadata of %s can not be read, whether it carries Dolby Vision or HDR10+ dynamic metadata, which %s does not carry, is unknown: %s",
+			name, written, err), nil
+	}
+	carried := dynamicMetadataCarried(data)
+	if carried == "" {
+		return "", nil
+	}
+	return fmt.Sprintf("WARNING: %s carries %s dynamic metadata, which %s does not carry", name, carried, written), nil
+}
+
+// fileHDRSideData reads the HDR side data of a file whose video stream is video, as checkHDRSource
+// reads a source's: its first keyframe's mastering display and light level first, its stream's
+// filling in, its stream's Dolby Vision configuration record (see ffmpeg.FrameThenStream).
+func fileHDRSideData(ctx context.Context, path string, video *ffmpeg.FFProbeBinaryStream, debug bool) (data ffmpeg.HDRSideData, err error) {
+	streamData, err := ffmpeg.ReadHDRSideData(video.SideDataList)
+	if err != nil {
+		return data, fmt.Errorf("its stream: %w", err)
+	}
+	frame, err := firstFrameSideData(path, debug)(ctx)
+	if err != nil {
+		return data, err
+	}
+	frameData, err := ffmpeg.ReadHDRSideData(frame.SideDataList)
+	if err != nil {
+		return data, fmt.Errorf("its first frame: %w", err)
+	}
+	return ffmpeg.FrameThenStream(frameData, streamData), nil
 }
 
 // vmafPQ returns what setupVMAF is told of the pictures of a PQ source (see vmafPQ): the banding
@@ -892,15 +1008,17 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // pictures, or all YUV ones: the kind of the first one is the kind of the directory. Every segment
 // must also hold its video stream at the index the first one holds its own at, and declare what the
 // first one declares, as the encode command requires of a pre-split directory: its video codec, its
-// picture size, its pixel format, its color range, matrix, primaries and transfer, and its frame
-// rate, which the search compares again with the original file's. None of them may hold no video
-// stream at all, or be interlaced.
+// picture size, its pixel format, its color range, matrix, primaries and transfer, the HDR metadata
+// of a directory of PQ segments (see segmentHDRMetadata), and its frame rate, which the search
+// compares again with the original file's. None of them may hold no video stream at all, or be
+// interlaced.
 //
 // The comparisons are one chain, so that a directory breaking two rules is refused on the first of
 // them: per segment, no video stream, the index of its video stream, the kind of pictures (RGB or
 // YUV), the codec, the picture size, the pixel format, the color range, the matrix, the primaries,
-// the transfer and the frame rate, the scan type being read of every segment, the first one
-// included. A comparison needing a value the first segment does not declare is off, as the codec's
+// the transfer, the mastering display, the content light level, Dolby Vision and HDR10+ (a
+// directory of PQ segments), and the frame rate, the scan type being read of every segment, the
+// first one included. A comparison needing a value the first segment does not declare is off, as the codec's
 // and the picture size's have always been: a first segment holding no video stream at all is refused
 // by checkSourceVideo, which runs after this, and the index comparison, which sits before the case
 // switching the others off, carries that guard itself.
@@ -998,6 +1116,32 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // refused. A segment holding no video stream reached the encoder, which failed on it, and in an RGB
 // directory it was refused as holding YUV pictures, naming the wrong reason. Nothing is decoded
 // here: a segment whose pictures do not match what it declares is not detected.
+//
+// # WHY THE HDR METADATA OF PQ SEGMENTS ARE COMPARED, FROM THEIR FIRST FRAME
+//
+// Each segment is encoded alone, and an encoder writes in its stream the mastering display and the
+// light level of the frames it is given (see hdrStaticEncoders): every encode carries its own
+// segment's, while the output's container declares the first encode's, and the end of the run
+// compares the output with the first segment alone (see verifyHDRMetadata). A segment declaring
+// other values would hold them in its part of the output with nothing said; one declaring none
+// among segments declaring some would have the encoders' refusal (see hdrStaticMetadataRefusal)
+// decided on the first segment's. The Dolby Vision and HDR10+ dynamic metadata are compared for the
+// warning and the tag of the run, read from the first segment (see hdrSource.dynamicMetadataWarning):
+// a segment carrying them where the first does not would lose them unsaid. Refused, as every other
+// difference of this chain, not reconciled: the segments of a directory are the scenes of one video.
+//
+// They are read as checkHDRSource reads the first segment, its first keyframe then its stream (see
+// segmentHDRMetadata), and not from the stream alone: the encoders take a frame's values, and a
+// segment holding them in its bitstream alone (an HEVC segment with its SEI) declares none in its
+// stream. That costs one ffprobe start decoding one frame per segment, for a directory of PQ
+// segments alone (an SDR directory makes no new call), and only once the comparisons before it have
+// passed: 12 ms per segment of 320x192 FFV1 (1.2 to 1.4 s for 100, where probing their streams took
+// 1.0 to 1.1 s), 0.10 s for one of 3840x2160 FFV1 and 0.035 s for one of 3840x2160 ProRes 422 HQ
+// (ffmpeg's master build of 2026-12, N-130592, a Ryzen 9 9950X3D under WSL2, files in the page
+// cache), next to the whole decode of every segment that counting their frames makes before the
+// search. Rejected: the stream alone, which the concat command compares (see concatSameDeclarations),
+// what a stream copy writes over being the container's declaration; here every segment is encoded,
+// and two HEVC segments holding other values in their SEI alone would be accepted.
 func probePreSplitSegments(ctx context.Context, segmentPaths []string, debug bool) (durations []time.Duration, fullChroma bool, err error) {
 	var (
 		stats       ffmpeg.FFProbeStats
@@ -1005,6 +1149,11 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, debug boo
 		first       *ffmpeg.FFProbeBinaryStream // the video stream of the first segment, nil when it has none
 		firstColors ffmpeg.Colors               // the colors the first segment declares
 	)
+	// the HDR metadata of the first segment of a PQ directory, read once, when the second segment
+	// reaches their comparison
+	firstHDR := sync.OnceValues(func() (ffmpeg.HDRSideData, error) {
+		return segmentHDRMetadata(ctx, segmentPaths[0], first, debug)
+	})
 	durations = make([]time.Duration, len(segmentPaths))
 	for i, path := range segmentPaths {
 		if stats, err = getStreamsInfos(ctx, path, debug); err != nil {
@@ -1024,7 +1173,18 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, debug boo
 				colors   ffmpeg.Colors // the colors the segment declares
 				sameRate bool          // its frame rate is the first segment's
 				rateErr  error         // or one of the two can not be read, which is refused as well
+				// the HDR metadata of the segment and of the first one, read by readHDR once the
+				// comparisons before theirs have passed: a segment refused for its pixel format is
+				// not decoded
+				hdr, firstHDRData ffmpeg.HDRSideData
 			)
+			readHDR := sync.OnceValue(func() (readErr error) {
+				if firstHDRData, readErr = firstHDR(); readErr != nil {
+					return
+				}
+				hdr, readErr = segmentHDRMetadata(ctx, path, video, debug)
+				return
+			})
 			if video != nil && first != nil {
 				colors = declaredColors(video)
 				sameRate, rateErr = core.SameFrameRate(video.RFrameRate, first.RFrameRate)
@@ -1085,6 +1245,12 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, debug boo
 			case colors.Transfer != firstColors.Transfer:
 				err = fmt.Errorf("segment %s declares %s where %s declares %s: the segments of a directory must all declare the same transfer",
 					name, declares("transfer", colors.Transfer), firstName, declares("transfer", firstColors.Transfer))
+			// the HDR metadata of PQ segments, every segment declaring the first one's transfer by
+			// now (see WHY THE HDR METADATA OF PQ SEGMENTS ARE COMPARED, FROM THEIR FIRST FRAME)
+			case firstColors.Transfer == "smpte2084" && readHDR() != nil:
+				err = readHDR()
+			case firstColors.Transfer == "smpte2084" && segmentHDRDifference(name, firstName, hdr, firstHDRData) != nil:
+				err = segmentHDRDifference(name, firstName, hdr, firstHDRData)
 			case rateErr != nil:
 				err = fmt.Errorf("can not compare the frame rate of segment %s with %s's: %w", name, firstName, rateErr)
 			case !sameRate:
@@ -1108,6 +1274,87 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, debug boo
 		durations[i] = stats.Format.Duration
 	}
 	return
+}
+
+// segmentHDRMetadata reads the HDR metadata of a segment of a pre-split directory, its video stream
+// video, as checkHDRSource reads a source's: its first keyframe's mastering display and light level
+// first, its stream's filling in, its stream's Dolby Vision configuration record (see
+// ffmpeg.FrameThenStream). Side data ffprobe gives in a form sptenc can not read are refused as
+// checkHDRSource refuses them (see hdrSideDataRefusal).
+func segmentHDRMetadata(ctx context.Context, path string, video *ffmpeg.FFProbeBinaryStream, debug bool) (data ffmpeg.HDRSideData, err error) {
+	name := "segment " + shellescape.Quote(filepath.Base(path))
+	streamData, err := ffmpeg.ReadHDRSideData(video.SideDataList)
+	if err != nil {
+		return data, hdrSideDataRefusal(name, "stream", err)
+	}
+	frame, err := firstFrameSideData(path, debug)(ctx)
+	if err != nil {
+		return data, fmt.Errorf("failed to read the HDR metadata of the first frame of %s: %w", name, err)
+	}
+	frameData, err := ffmpeg.ReadHDRSideData(frame.SideDataList)
+	if err != nil {
+		return data, hdrSideDataRefusal(name, "first frame", err)
+	}
+	return ffmpeg.FrameThenStream(frameData, streamData), nil
+}
+
+// segmentHDRDifference returns why a segment of a directory of PQ segments (name), whose HDR
+// metadata are hdr, can not be encoded with the first segment (firstName, first), nil when they
+// agree, comparing in this order: the mastering display (see ffmpeg.MasteringDisplay.Equal), the
+// content light level (see ffmpeg.LightLevel.Equal, 0 and 0 being none), Dolby Vision (a
+// configuration record or an RPU, as the warning of the run tells it) and HDR10+. See
+// probePreSplitSegments, WHY THE HDR METADATA OF PQ SEGMENTS ARE COMPARED, FROM THEIR FIRST FRAME.
+func segmentHDRDifference(name, firstName string, hdr, first ffmpeg.HDRSideData) error {
+	switch {
+	case !hdr.MasteringDisplay.Equal(first.MasteringDisplay):
+		return fmt.Errorf("segment %s declares %s where %s declares %s: the segments of a directory must all declare the same mastering display",
+			name, declaresMasteringDisplay(hdr.MasteringDisplay), firstName, declaresMasteringDisplay(first.MasteringDisplay))
+	case !hdr.LightLevel.Equal(first.LightLevel):
+		return fmt.Errorf("segment %s declares %s where %s declares %s: the segments of a directory must all declare the same content light level",
+			name, declaresLightLevel(hdr.LightLevel), firstName, declaresLightLevel(first.LightLevel))
+	case carriesDolbyVision(hdr) != carriesDolbyVision(first):
+		return fmt.Errorf("segment %s carries %s where %s carries %s: the segments of a directory must all carry the same dynamic metadata",
+			name, describeCarried("Dolby Vision", carriesDolbyVision(hdr)), firstName, describeCarried("Dolby Vision", carriesDolbyVision(first)))
+	case hdr.HDR10Plus != first.HDR10Plus:
+		return fmt.Errorf("segment %s carries %s where %s carries %s: the segments of a directory must all carry the same dynamic metadata",
+			name, describeCarried("HDR10+", hdr.HDR10Plus), firstName, describeCarried("HDR10+", first.HDR10Plus))
+	}
+	return nil
+}
+
+// declaresMasteringDisplay gives how a mastering display reads in a sentence: "the mastering
+// display R(0.68,0.32) … L(1000,0.005)", "no mastering display" when it declares nothing (see
+// ffmpeg.MasteringDisplay.None).
+func declaresMasteringDisplay(md *ffmpeg.MasteringDisplay) string {
+	if md.None() {
+		return "no mastering display"
+	}
+	return "the mastering display " + md.String()
+}
+
+// declaresLightLevel gives how a content light level reads in a sentence: "the content light level
+// MaxCLL 1000, MaxFALL 400 cd/m²", "no content light level" when it declares nothing, 0 and 0
+// included (see ffmpeg.LightLevel.None).
+func declaresLightLevel(ll *ffmpeg.LightLevel) string {
+	if ll.None() {
+		return "no content light level"
+	}
+	return "the content light level " + ll.String()
+}
+
+// carriesDolbyVision reports whether HDR side data carry Dolby Vision, as
+// hdrSource.dynamicMetadataWarning tells it: a configuration record, or an RPU.
+func carriesDolbyVision(data ffmpeg.HDRSideData) bool {
+	return data.DolbyVision != nil || data.DolbyVisionRPU
+}
+
+// describeCarried gives how dynamic metadata carried or not reads in a sentence: "Dolby Vision
+// dynamic metadata", "no Dolby Vision dynamic metadata".
+func describeCarried(kind string, carried bool) string {
+	if carried {
+		return kind + " dynamic metadata"
+	}
+	return "no " + kind + " dynamic metadata"
 }
 
 func getFileSize(path string) (size int64, err error) {
