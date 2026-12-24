@@ -81,6 +81,32 @@ func (stats *FFProbeStats) VideoTrack() (videoStream *FFProbeBinaryStream) {
 	return
 }
 
+// VideoTrackSkippingCovers returns the first video stream from the probe results that is not an
+// attached picture, or nil if none is found: the video ffmpeg's V stream specifier maps.
+//
+// # WHY NOT VideoTrack
+//
+// ffmpeg reads a cover as a video stream of one picture: an image attached to a Matroska file,
+// the covr atom of an MP4 file (the attached_pic disposition). VideoTrack returns it when it is
+// listed first, which every reader of a file whose first video stream is the one its command maps
+// (0:v:0) wants, a cover included. A reader of a file whose video is never decoded nor mapped, only
+// described, wants the video itself: the remux maps the new video file's videos without their
+// covers (1:V) and declares the colours and the delay of the first one, and reads the original's
+// colours, the start of its video and its frame rate; encode and concat read the original's frame
+// rate. ffmpeg lists a Matroska file's attachments after its tracks, but an MP4 file's covr atom
+// before its video when the file holds its udta box before its trak boxes: with VideoTrack, the
+// remux given such a new video declared the cover's range and matrix (pc, gbr) on the video it
+// copied, and given such an original computed the delay from the cover's start, the video of an
+// original starting 123 ms after its audio coming out 123 ms early (TestRemuxSwapVideoCoverFirst).
+func (stats *FFProbeStats) VideoTrackSkippingCovers() (videoStream *FFProbeBinaryStream) {
+	for _, stream := range stats.Streams {
+		if stream.CodecType == "video" && stream.Disposition.AttachedPic == 0 {
+			return stream
+		}
+	}
+	return nil
+}
+
 // AudioTrack returns the first audio stream from the probe results, or nil if none is found.
 func (stats *FFProbeStats) AudioTrack() (audioStream *FFProbeBinaryStream) {
 	for _, stream := range stats.Streams {
@@ -96,9 +122,16 @@ func (stats *FFProbeStats) AudioTrack() (audioStream *FFProbeBinaryStream) {
 // starts, to the microsecond ffprobe prints both with, and whether the probe tells: it does not
 // without a video stream, or when one of the two start times is missing (N/A). It is the gap
 // ffmpeg keeps when it brings a file to 0 by its earliest stream (see RemuxVideoOffset), and the
-// one the concat demuxer places a file with (see frameGridSnap).
+// one the concat demuxer places a file with (see frameGridSnap). The video is the first video
+// stream (VideoTrack), the one the concat maps; StreamStartInFile gives the gap of another.
 func (stats *FFProbeStats) VideoStartInFile() (gap time.Duration, known bool) {
-	video := stats.VideoTrack()
+	return stats.StreamStartInFile(stats.VideoTrack())
+}
+
+// StreamStartInFile returns how long after the start of its file a stream of a probed file
+// starts, as VideoStartInFile does for the first video stream, and whether the probe tells: it
+// does not for a nil stream.
+func (stats *FFProbeStats) StreamStartInFile(video *FFProbeBinaryStream) (gap time.Duration, known bool) {
 	if video == nil || stats.Format == nil {
 		return 0, false
 	}

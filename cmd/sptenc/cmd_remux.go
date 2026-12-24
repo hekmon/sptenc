@@ -25,6 +25,7 @@ var remuxCommand = &cli.Command{
 	Usage:    "Replace the video track of a file with a new one without re-encoding",
 	Description: "Takes the video stream from the new video file and copies the other streams\n" +
 		"(audio, subtitles, attachments) from the original file into a new .mkv output.\n" +
+		"Cover images are not copied, from either file: ffmpeg reads them as video streams.\n" +
 		"The new video starts where the original's did against those streams.\n" +
 		"The data streams of the original (a timecode track, for one), which Matroska can not\n" +
 		"hold, are left out, on a line naming them. Subtitles in a codec Matroska can not hold\n" +
@@ -113,7 +114,13 @@ var remuxCommand = &cli.Command{
 		if err != nil {
 			return ctx, fmt.Errorf("failed to probe new video file: %w", err)
 		}
-		if newStats.VideoTrack() == nil {
+		// its video, not a cover: the remux maps the video streams that are not attached pictures
+		// (see ffmpeg.RemuxSwapVideo), and a file holding a cover alone failed inside ffmpeg on a
+		// message naming neither
+		if newStats.VideoTrackSkippingCovers() == nil {
+			if newStats.VideoTrack() != nil {
+				return ctx, errors.New("new video file has no video stream but an attached picture (a cover)")
+			}
 			return ctx, errors.New("new video file has no video stream")
 		}
 		return ctx, nil

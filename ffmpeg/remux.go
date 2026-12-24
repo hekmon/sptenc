@@ -69,13 +69,14 @@ type RemuxSwapVideoConfig struct {
 
 // RemuxSwapVideo replaces the video stream of OriginalFile with the video from
 // NewVideoFile while copying the other streams Matroska holds (audio, subtitles,
-// attachments). The data streams of the original are left out, Matroska holding
-// none (see DataStreamsLeftOut), and its subtitles whose codec Matroska can not
-// hold are converted to SubRip or left out (see RemuxSubtitle). If EncodeToFLAC
-// is true, audio is re-encoded to FLAC with maximum compression; otherwise it is
-// copied as-is. The new video starts where the original's did against those
-// streams (see RemuxVideoOffset). When ffmpeg fails, the output it left is
-// removed.
+// attachments), but for the covers of either file, which ffmpeg reads as video
+// streams (see the stream mapping below). The data streams of the original are
+// left out, Matroska holding none (see DataStreamsLeftOut), and its subtitles
+// whose codec Matroska can not hold are converted to SubRip or left out (see
+// RemuxSubtitle). If EncodeToFLAC is true, audio is re-encoded to FLAC with
+// maximum compression; otherwise it is copied as-is. The new video starts where
+// the original's did against those streams (see RemuxVideoOffset). When ffmpeg
+// fails, the output it left is removed.
 func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error) {
 	// Validate inputs
 	if config.OriginalFile == "" {
@@ -116,7 +117,7 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 		RuntimeError: config.RuntimeError,
 	})
 	if originalErr == nil {
-		originalVideo = originalStats.VideoTrack()
+		originalVideo = originalStats.VideoTrackSkippingCovers()
 	} else if config.RuntimeError != nil {
 		config.RuntimeError(fmt.Errorf("failed to probe original file for color metadata and the start of its video: %w", originalErr))
 	}
@@ -126,7 +127,7 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 		RuntimeError: config.RuntimeError,
 	})
 	if newErr == nil {
-		newVideo = newStats.VideoTrack()
+		newVideo = newStats.VideoTrackSkippingCovers()
 	} else if config.RuntimeError != nil {
 		config.RuntimeError(fmt.Errorf("failed to probe the new video file for its color metadata and the start of its video: %w", newErr))
 	}
@@ -184,16 +185,32 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	args = append(args, "-i", config.OriginalFile)
 	args = append(args, "-i", config.NewVideoFile)
 	//// stream mapping: video from the encoded merge, everything else from the original
-	// The data streams of the original are left out (-0:d): ffmpeg's Matroska muxer takes audio,
-	// video, subtitle and attachment streams alone, and refused the timecode track (tmcd) of a MOV
-	// file and of an MP4 file, and a data stream of an MPEG-TS file, failing the remux before it
-	// wrote a packet (ffmpeg 9.0.2 and its master build of 2026-12, N-130592: "Only audio, video,
-	// and subtitles are supported for Matroska.", exit status 234 under encode), which encode
-	// reached after its whole search. The caller is told which (DataStreamsLeftOut).
+	// The video of the new video file, not the pictures attached to it (1:V, not 1:v): ffmpeg reads
+	// a cover (an image attached to a Matroska file, the covr atom of an MP4 file) as a video
+	// stream of one picture, and mapped with the video it came out as a video track of its own,
+	// in Matroska and in MP4 alike, every stream of the output starting 41 to
+	// 42 ms late, the frame of B-frames between the first decoding and presentation timestamps of
+	// the video (ffmpeg 9.0.2 and its master build of 2026-12, N-130592, a new video in mpeg4 with
+	// -bf 2 and no delay; with H.264 holding two frames of B-frames, 83 ms). The merged encodes
+	// carry no cover: the remux command alone can be given one. The original's own covers are
+	// left out too, by -0:v, as they were before: mapped back they come out as such a track and
+	// move the output the same way (ffmpeg writes no attached picture of a stream copy into
+	// Matroska as an attachment), so keeping them needs a step of its own. Its other
+	// attachments, fonts among them, are attachment streams and are kept. Every video stream of
+	// the new file that is not a cover, not its first alone (1:V, not 1:v:0): a file holding
+	// several kept them all before, and does still (TestRemuxSwapVideoKeepsEveryVideo). The
+	// colours declared and the delay are the first one's, read past the covers too
+	// (FFProbeStats.VideoTrackSkippingCovers), the stream the output holds first.
+	// The data streams of the original are left out too (-0:d): ffmpeg's Matroska muxer takes
+	// audio, video, subtitle and attachment streams alone, and refused the timecode track (tmcd) of
+	// a MOV file and of an MP4 file, and a data stream of an MPEG-TS file, failing the remux before
+	// it wrote a packet (ffmpeg 9.0.2 and its master build of 2026-12, N-130592: "Only audio,
+	// video, and subtitles are supported for Matroska.", exit status 234 under encode), which
+	// encode reached after its whole search. The caller is told which (DataStreamsLeftOut).
 	args = append(args,
-		"-map", "1:v", // video from encoded merge
+		"-map", "1:V", // video from encoded merge
 		"-map", "0", // all streams from original...
-		"-map", "-0:v", // ...except its video streams
+		"-map", "-0:v", // ...except its video streams, covers included (see above)
 		"-map", "-0:d", // ...and its data streams, which Matroska can not hold (see above)
 	)
 	args = append(args, subtitleMaps...) // ...and its subtitles no conversion keeps (see RemuxSubtitle)
@@ -356,7 +373,7 @@ func RemuxSubtitle(stream *FFProbeBinaryStream) RemuxSubtitleAction {
 // to follow -map 0), and the codecs (-c:s copy, then -c:s:<n> srt for each stream converted), with
 // the streams converted and those left out. The <n> of -c:s:<n> counts the subtitle streams of the
 // output, which are the original's in their order, those left out not counted: the video of the
-// output comes from the new video file alone (1:v). The later option wins over -c:s copy for the
+// output comes from the new video file alone (1:V). The later option wins over -c:s copy for the
 // stream it names (an ASS stream named so came out SubRip, its neighbours copied, both builds).
 // Given no streams, every subtitle is copied, as before the original could be probed.
 func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, toSubRip, leftOut []*FFProbeBinaryStream) {
@@ -442,6 +459,8 @@ func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, t
 //
 // # EDGE CASES
 //
+//   - A file whose cover ffmpeg lists before its video: the gap is the video's, read past the
+//     covers (FFProbeStats.VideoTrackSkippingCovers), the stream the remux maps.
 //   - A source whose audio starts after its video needs nothing: its video starts with its file,
 //     and the audio keeps its own gap, both being timestamps of the original (measured: the
 //     output of such a source was right before the delay existed).
@@ -459,11 +478,11 @@ func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, t
 //     written by 9.0.2 into Matroska from the MOV file by a stream copy, at 1/1000: 24 of 72
 //     frames 1 ms from the output's, before and after the delay moved to microseconds).
 func RemuxVideoOffset(original, newVideo FFProbeStats) time.Duration {
-	originalGap, known := original.VideoStartInFile()
+	originalGap, known := original.StreamStartInFile(original.VideoTrackSkippingCovers())
 	if !known {
 		return 0
 	}
-	newGap, known := newVideo.VideoStartInFile()
+	newGap, known := newVideo.StreamStartInFile(newVideo.VideoTrackSkippingCovers())
 	if !known {
 		return 0
 	}

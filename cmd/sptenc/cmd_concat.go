@@ -186,8 +186,12 @@ var concatCommand = &cli.Command{
 			if probeErr != nil {
 				return fmt.Errorf("failed to probe the original file: %w", probeErr)
 			}
-			originalVideoStream := originalStats.VideoTrack()
+			// its video, not a cover listed before it (see ffmpeg.FFProbeStats.VideoTrackSkippingCovers)
+			originalVideoStream := originalStats.VideoTrackSkippingCovers()
 			if originalVideoStream == nil {
+				if originalStats.VideoTrack() != nil {
+					return errors.New("no video stream found in the original file, only an attached picture (a cover)")
+				}
 				return errors.New("no video stream found in the original file")
 			}
 			originalFrameRate = originalVideoStream.RFrameRate

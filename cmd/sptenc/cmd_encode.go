@@ -455,8 +455,9 @@ var encodeCommand = &cli.Command{
 				if originalStats, err = probeOriginalFile(ctx, cmd.String(originalFileFlagName), cmd.Bool(debugFlagName)); err != nil {
 					return
 				}
-				if originalStats.VideoTrack() != nil {
-					originalFrameRate := originalStats.VideoTrack().RFrameRate
+				// its video, not a cover listed before it (see ffmpeg.FFProbeStats.VideoTrackSkippingCovers)
+				if originalVideoStream := originalStats.VideoTrackSkippingCovers(); originalVideoStream != nil {
+					originalFrameRate := originalVideoStream.RFrameRate
 					if same, _ := core.SameFrameRate(originalFrameRate, segmentVideoStream.RFrameRate); same {
 						sourceFrameRate = originalFrameRate
 					} else if cmd.Bool(debugFlagName) {

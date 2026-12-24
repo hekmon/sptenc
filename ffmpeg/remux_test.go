@@ -494,6 +494,12 @@ func TestRemuxSwapVideoOffset(t *testing.T) {
 	// the new video: the same frames, video only, from 0, as the merged encodes are
 	newVideo := filepath.Join(dir, "newvideo.mkv")
 	run("-i", base, "-map", "0:v:0", "-c", "copy", newVideo)
+	// the same, carrying a cover: ffmpeg reads an image attached to a Matroska file as a video
+	// stream of one picture, after the video
+	cover := filepath.Join(dir, "cover.png")
+	run("-f", "lavfi", "-i", "color=red:size=64x64", "-frames:v", "1", cover)
+	newVideoCover := filepath.Join(dir, "newvideocover.mkv")
+	run("-i", newVideo, "-map", "0", "-c", "copy", "-attach", cover, "-metadata:s:t", "mimetype=image/png", newVideoCover)
 	videoLate := filepath.Join(dir, "videolate.mkv")
 	run("-itsoffset", "0.123", "-i", base, "-i", base, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", videoLate)
 	movedWhole := filepath.Join(dir, "movedwhole.mkv")
@@ -540,6 +546,12 @@ func TestRemuxSwapVideoOffset(t *testing.T) {
 		{"audio after its video", audioLate, newVideo, "0.000000", "0.000000", nil},
 		{"video after its audio, the master as new video", videoLate, master, "0.123000", "0.000000", nil},
 		{"video after its audio, a previous output as new video", videoLate, previous, "0.123000", "0.000000", []string{newVideo}},
+		// The cover is not the new video: mapped with it, the output held it as a video track
+		// of its own, and without a delay every stream of the output started 41 ms (ffmpeg
+		// 9.0.2) or 42 ms (its master build of 2026-12) late, the frame the B-frames put between
+		// the first decoding and presentation timestamps of the video.
+		{"video with its audio, the new video carrying a cover", base, newVideoCover, "0.000000", "0.000000", nil},
+		{"video after its audio, the new video carrying a cover", videoLate, newVideoCover, "0.123000", "0.000000", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: tc.original})
@@ -572,6 +584,20 @@ func TestRemuxSwapVideoOffset(t *testing.T) {
 			// the delay given to the video of the output alone, and nothing for none
 			if strings.Contains(command, "-itsoffset") || strings.Contains(command, "-bsf:v") != (delay != 0) {
 				t.Errorf("a delay of %s remuxed with: %s", delay, command)
+			}
+			// the video of the output is the new video's, one stream
+			streams, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: output})
+			if err != nil {
+				t.Fatalf("probe: %s", err)
+			}
+			var videoCodecs []string
+			for _, stream := range streams.Streams {
+				if stream.CodecType == "video" {
+					videoCodecs = append(videoCodecs, string(stream.CodecName))
+				}
+			}
+			if want := []string{string(newStats.VideoTrack().CodecName)}; !slices.Equal(videoCodecs, want) {
+				t.Errorf("the output holds the video streams %v, want the new video's alone, %v", videoCodecs, want)
 			}
 			originalAudio, originalAudioTick := timestamps(tc.original, "a:0")
 			wantAudio := moved(originalAudio, back)
