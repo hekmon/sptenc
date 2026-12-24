@@ -860,8 +860,27 @@ const vmafErrorPrefix = "libvmaf ERROR"
 // vmafHDRNeeds is what the HDR models need of ffmpeg, said when its libvmaf can not run them (see
 // VMAFHDRModelError): libvmaf's master holds them since 2026-10-26 (in no tagged release, v3.2.1 the
 // latest read), ffmpeg's master passes the colours of the frames to libvmaf since 2026-10-27 (its
-// release branches read, up to 9.1, do not), and libvmaf converts their pictures with zimg.
-const vmafHDRNeeds = "HDR sources need an ffmpeg built from its master after 2026-10-27, whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR sources work with this ffmpeg"
+// release branches read, up to 9.1, do not), and libvmaf converts their pictures with zimg. It is
+// said of HDR and SDR pictures, sources or files (see vmafHDRPictures).
+func vmafHDRNeeds(pictures vmafHDRPictures) string {
+	return fmt.Sprintf("HDR %[1]s need an ffmpeg built from its master after 2026-10-27, whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR %[1]s work with this ffmpeg",
+		pictures.kind)
+}
+
+// vmafHDRPictures is what the probe of an HDR model stood for, in the sentence of
+// VMAFHDRModelError: a source an encode is made of, or a file the vmaf command compares with another,
+// which a message calling a source would name wrong.
+type vmafHDRPictures struct {
+	kind     string              // the pictures in the plural: "sources", "files"
+	declares func(string) string // the colours refused, as declared by them
+}
+
+// vmafHDRSource and vmafHDRFile are the pictures of VMAFHDRModelError and VMAFHDRFileError.
+var vmafHDRSource = vmafHDRPictures{kind: "sources", declares: func(refused string) string { return "this source's " + refused }}
+
+func vmafHDRFile(file string) vmafHDRPictures {
+	return vmafHDRPictures{kind: "files", declares: func(refused string) string { return "the " + refused + " " + file + " declares" }}
+}
 
 // vmafHDRError is what VMAFHDRModelError makes of a failed probe of an HDR model: its sentence, and
 // the probe's error, which it wraps.
@@ -889,7 +908,8 @@ var vmafColorProperties = map[string]string{"range": "range", "primaries": "prim
 //   - anything else: the first line libvmaf printed as an error (see vmafErrorPrefix), the first
 //     line of ffmpeg's error output when libvmaf printed none.
 //
-// The sentence does not name the model: the caller does. The error returned wraps the probe's.
+// The sentence does not name the model: the caller does. The error returned wraps the probe's. It
+// speaks of the pictures as a source's (VMAFHDRFileError speaks of a file's).
 //
 // # WHY NOT FFMPEG'S LAST LINE
 //
@@ -901,11 +921,23 @@ var vmafColorProperties = map[string]string{"range": "range", "primaries": "prim
 // cause ("problem during vmaf_use_features_from_model" for a model option libvmaf refuses, where the
 // last one is "Error : Invalid argument").
 func VMAFHDRModelError(tags VMAFColors, err error) error {
+	return vmafHDRModelError(vmafHDRSource, tags, err)
+}
+
+// VMAFHDRFileError is VMAFHDRModelError for the pictures of a file compared with another, named file
+// ("the reference", "the distorted video"), rather than of a source: "libvmaf does not take the
+// transfer (arib-std-b67) the distorted video declares", "HDR files need an ffmpeg …; SDR files work
+// with this ffmpeg".
+func VMAFHDRFileError(file string, tags VMAFColors, err error) error {
+	return vmafHDRModelError(vmafHDRFile(file), tags, err)
+}
+
+func vmafHDRModelError(pictures vmafHDRPictures, tags VMAFColors, err error) error {
 	var sentence string
 	var colorimetry *VMAFColorimetryError
 	switch {
 	case errors.Is(err, ErrVMAFModelUnavailable):
-		sentence = "this ffmpeg's libvmaf has no HDR model: " + vmafHDRNeeds
+		sentence = "this ffmpeg's libvmaf has no HDR model: " + vmafHDRNeeds(pictures)
 	case errors.Is(err, ErrVMAFWithoutZimg):
 		sentence = "this ffmpeg's libvmaf was built without zimg, which the HDR models need"
 	case errors.As(err, &colorimetry):
@@ -926,10 +958,10 @@ func VMAFHDRModelError(tags VMAFColors, err error) error {
 		switch {
 		case len(refused) > 0 && len(refused) == nbDeclared:
 			// nothing declared reached libvmaf
-			sentence = "this ffmpeg's libvmaf filter does not pass the frames' colours to libvmaf: " + vmafHDRNeeds
+			sentence = "this ffmpeg's libvmaf filter does not pass the frames' colours to libvmaf: " + vmafHDRNeeds(pictures)
 		case len(refused) > 0:
-			sentence = fmt.Sprintf("libvmaf does not take this source's %s, which the HDR model converts its pictures from",
-				strings.Join(refused, " and "))
+			sentence = fmt.Sprintf("libvmaf does not take %s, which the HDR model converts its pictures from",
+				pictures.declares(strings.Join(refused, " and ")))
 		default:
 			sentence = fmt.Sprintf("libvmaf can not run the HDR model on pictures declaring %+v: %s", tags, colorimetry.Line)
 		}

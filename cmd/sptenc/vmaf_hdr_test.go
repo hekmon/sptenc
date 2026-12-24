@@ -217,6 +217,12 @@ func TestSetupVMAFHDR(t *testing.T) {
 			strings.Count(err.Error(), string(ffmpeg.VMAFModelHDRFHD)) != 1 {
 			t.Errorf("an ffmpeg without the HDR models: want what they need, the model named once, got %v", err)
 		}
+		// vmaf, which compares two files: the reference named, what the HDR models need said of files
+		_, _, err = runSetupVMAFGate(t, context.Background(), ffmpeg.VMAFModelHDRFHD, vmafPQ{bandingPQ: true, colors: full}, false)
+		if want := "the VMAF model hdr_vmaf_v1.1.8_3d0h can not score the reference: this ffmpeg's libvmaf has no HDR model: HDR files need an ffmpeg"; err == nil ||
+			!errors.Is(err, ffmpeg.ErrVMAFModelUnavailable) || !strings.HasPrefix(err.Error(), want) || !strings.HasSuffix(err.Error(), "; SDR files work with this ffmpeg") {
+			t.Errorf("vmaf, an ffmpeg without the HDR models: want %q, what HDR and SDR files need, got %v", want, err)
+		}
 		return
 	}
 	if err != nil {
@@ -238,6 +244,13 @@ func TestSetupVMAFHDR(t *testing.T) {
 	if want := "the VMAF model hdr_vmaf_v1.1.8_3d0h can not score this source: libvmaf does not take this source's primaries (smpte431), which the HDR model converts its pictures from"; err == nil ||
 		!strings.HasPrefix(err.Error(), want) {
 		t.Errorf("want %q, got %v", want, err)
+	}
+	// vmaf, which compares two files: the colours probed are the reference's, and it is named
+	_, _, err = runSetupVMAFGate(t, context.Background(), ffmpeg.VMAFModelHDRFHD,
+		vmafPQ{bandingPQ: true, colors: ffmpeg.VMAFColors{Primaries: "smpte431", Transfer: "smpte2084", Matrix: "bt2020nc"}}, false)
+	if want := "the VMAF model hdr_vmaf_v1.1.8_3d0h can not score the reference: libvmaf does not take the primaries (smpte431) the reference declares, which the HDR model converts its pictures from"; err == nil ||
+		!strings.HasPrefix(err.Error(), want) {
+		t.Errorf("vmaf: want %q, got %v", want, err)
 	}
 }
 

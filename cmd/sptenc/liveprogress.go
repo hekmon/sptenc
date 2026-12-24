@@ -85,6 +85,13 @@ func liveProbeVideoCF(ctx context.Context, inputFilePath string, debug bool, dec
 	if err != nil {
 		return
 	}
+	return liveCountProbedVideo(ctx, inputFilePath, mediaInfos, debug, dec)
+}
+
+// liveCountProbedVideo is liveProbeVideoCF given the probe of the file (see getStreamsInfos),
+// which it does not run again.
+func liveCountProbedVideo(ctx context.Context, inputFilePath string, mediaInfos ffmpeg.FFProbeStats, debug bool, dec ffmpeg.HWDecoderConfig) (
+	videoInfos *ffmpeg.FFProbeBinaryStream, duration time.Duration, err error) {
 	duration = mediaInfos.Format.Duration
 	if videoInfos = mediaInfos.VideoTrackSkippingCovers(); videoInfos == nil {
 		err = errors.New("input file has no video stream" + onlyCovers(mediaInfos))
@@ -544,6 +551,12 @@ func countStreamsPackets(ctx context.Context, path string, debug bool) (stats ff
 }
 
 func probeStreams(ctx context.Context, path string, countPackets, debug bool) (stats ffmpeg.FFProbeStats, err error) {
+	return probeStreamsTo(ctx, liveprogress.Bypass(), path, countPackets, debug)
+}
+
+// probeStreamsTo is probeStreams printing what it prints (its command line with debug, its runtime
+// errors) on out.
+func probeStreamsTo(ctx context.Context, out io.Writer, path string, countPackets, debug bool) (stats ffmpeg.FFProbeStats, err error) {
 	return ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{
 		// Input
 		Path:         path,
@@ -551,11 +564,11 @@ func probeStreams(ctx context.Context, path string, countPackets, debug bool) (s
 		// Reporting
 		Debug: func(s string) {
 			if debug {
-				fmt.Fprintf(liveprogress.Bypass(), "DEBUG: %s\n", s)
+				fmt.Fprintf(out, "DEBUG: %s\n", s)
 			}
 		},
 		RuntimeError: func(err error) {
-			printRuntimeError(ctx, liveprogress.Bypass(), "", err)
+			printRuntimeError(ctx, out, "", err)
 		},
 	})
 }

@@ -453,7 +453,10 @@ const (
 // error output (a fake ffmpeg printing the whole outputs of the real ones and exiting with their
 // status): the model unknown to libvmaf, the colours not passed to libvmaf, a value libvmaf does not
 // take, libvmaf built without zimg, and anything else, by libvmaf's first error line, or ffmpeg's
-// first line when libvmaf printed none. The sentence names no model: the caller does.
+// first line when libvmaf printed none. The sentence names no model: the caller does. Said of the
+// pictures of a file the vmaf command compares (VMAFHDRFileError), the values refused are the ones
+// that file declares, and what the HDR models need is said of HDR and SDR files, where
+// VMAFHDRModelError says it of sources; the other sentences are the same.
 func TestVMAFHDRModelError(t *testing.T) {
 	smpte431 := VMAFColors{Range: "tv", Primaries: "smpte431", Transfer: "smpte2084", Matrix: "bt2020nc"}
 	for _, tc := range []struct {
@@ -462,21 +465,27 @@ func TestVMAFHDRModelError(t *testing.T) {
 		colors   VMAFColors
 		sentinel error
 		sentence string
+		file     string // said by VMAFHDRFileError of the distorted video, when it says other than sentence
 	}{
 		{"model unknown", hdrUnavailableOutput, VMAFHDRProbeColors, ErrVMAFModelUnavailable,
 			"this ffmpeg's libvmaf has no HDR model: HDR sources need an ffmpeg built from its master after 2026-10-27, " +
-				"whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR sources work with this ffmpeg"},
+				"whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR sources work with this ffmpeg",
+			"this ffmpeg's libvmaf has no HDR model: HDR files need an ffmpeg built from its master after 2026-10-27, " +
+				"whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR files work with this ffmpeg"},
 		{"colours not passed", hdrUntaggedOutput, VMAFHDRProbeColors, ErrVMAFColorimetry,
 			"this ffmpeg's libvmaf filter does not pass the frames' colours to libvmaf: HDR sources need an ffmpeg built from its master after 2026-10-27, " +
-				"whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR sources work with this ffmpeg"},
+				"whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR sources work with this ffmpeg",
+			"this ffmpeg's libvmaf filter does not pass the frames' colours to libvmaf: HDR files need an ffmpeg built from its master after 2026-10-27, " +
+				"whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR files work with this ffmpeg"},
 		{"primaries not taken", hdrPrimariesOutput, smpte431, ErrVMAFColorimetry,
-			"libvmaf does not take this source's primaries (smpte431), which the HDR model converts its pictures from"},
+			"libvmaf does not take this source's primaries (smpte431), which the HDR model converts its pictures from",
+			"libvmaf does not take the primaries (smpte431) the distorted video declares, which the HDR model converts its pictures from"},
 		{"without zimg", hdrWithoutZimgOutput, VMAFHDRProbeColors, ErrVMAFWithoutZimg,
-			"this ffmpeg's libvmaf was built without zimg, which the HDR models need"},
+			"this ffmpeg's libvmaf was built without zimg, which the HDR models need", ""},
 		{"a model option refused", hdrOptionOutput, VMAFHDRProbeColors, nil,
-			"libvmaf can not run the HDR model: [Parsed_libvmaf_3 @ 0x56e1c7c3c8c0] problem during vmaf_use_features_from_model"},
+			"libvmaf can not run the HDR model: [Parsed_libvmaf_3 @ 0x56e1c7c3c8c0] problem during vmaf_use_features_from_model", ""},
 		{"anything else", hdrOtherOutput, VMAFHDRProbeColors, nil,
-			"libvmaf can not run the HDR model: libvmaf ERROR an error of libvmaf's"},
+			"libvmaf can not run the HDR model: libvmaf ERROR an error of libvmaf's", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			useFakeFFmpeg(t, fakeFFmpegFail, "")
@@ -497,6 +506,13 @@ func TestVMAFHDRModelError(t *testing.T) {
 			}
 			if !errors.Is(explained, err) {
 				t.Errorf("the explanation does not wrap the probe's error: %v", explained)
+			}
+			file := tc.file
+			if file == "" {
+				file = tc.sentence
+			}
+			if explained := VMAFHDRFileError("the distorted video", tc.colors.probeTags(), err); explained.Error() != file || !errors.Is(explained, err) {
+				t.Errorf("said of a file: want\n%s\ngot\n%s, wrapping the probe's error: %t", file, explained, errors.Is(explained, err))
 			}
 		})
 	}

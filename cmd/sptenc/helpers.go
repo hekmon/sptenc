@@ -832,8 +832,13 @@ func setupVMAF(ctx context.Context, cmd *cli.Command, out io.Writer, model ffmpe
 		Colors:    setup.tags,
 		ReportDir: cmd.String(tmpDirFlagName),
 	}); err != nil {
-		if setup.hdr {
+		switch {
+		case setup.hdr && gate:
 			err = fmt.Errorf("the VMAF model %s can not score this source: %w", model, ffmpeg.VMAFHDRModelError(setup.tags, err))
+			return
+		case setup.hdr:
+			// the vmaf command, which compares two files: the colours probed are the reference's
+			err = fmt.Errorf("the VMAF model %s can not score the reference: %w", model, ffmpeg.VMAFHDRFileError("the reference", setup.tags, err))
 			return
 		}
 		err = fmt.Errorf("failed to tell whether the VMAF model %s feeds on CAMBI: %w", model, err)

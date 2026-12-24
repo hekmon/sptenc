@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -33,9 +34,10 @@ var vmafCommand = &cli.Command{
 		"MODEL\n" +
 		"The VMAF model is selected from the height of the reference (see MANUAL.md, Models):\n" +
 		"--" + vmafModelFlagName + " forces one. libvmaf 3.2.0 or newer is required (VMAF v1 models).\n" +
-		"Two files declaring the PQ transfer are scored with the HDR model of the reference's height,\n" +
-		"which needs an ffmpeg whose libvmaf carries the HDR models (see MANUAL.md, HDR sources): with\n" +
-		"another ffmpeg they are refused, an SDR model forced with --" + vmafModelFlagName + " scoring them all the same.\n\n" +
+		"Two files declaring the PQ transfer, or one declaring it and the other no transfer, are scored\n" +
+		"with the HDR model of the reference's height, which needs an ffmpeg whose libvmaf carries the HDR\n" +
+		"models (see MANUAL.md, HDR sources): with another ffmpeg they are refused, an SDR model forced\n" +
+		"with --" + vmafModelFlagName + " scoring them all the same.\n\n" +
 		"COLORS\n" +
 		"The distorted video is scored as it is decoded, and the reference is brought to the colors it\n" +
 		"declares, with ffmpeg's colorspace filter: its matrix, primaries and transfer where both files\n" +
@@ -190,16 +192,27 @@ var vmafCommand = &cli.Command{
 
 		// The family of the model, from what the files declare, read before anything is decoded: a
 		// run scoring with an HDR model is set up first, so that what refuses it comes before the frames
-		// are counted (see vmafHDRModelRun)
-		referenceDeclared, distortedDeclared := declaredVideo(ctx, referencePath, cmd.Bool(debugFlagName)),
-			declaredVideo(ctx, distortedPath, cmd.Bool(debugFlagName))
-		hdrModel, pq := vmafHDRModelRun(ctx, cmd, referenceDeclared, distortedDeclared)
+		// are counted (see vmafHDRModelRun). The probes are those the counts of the frames make, run
+		// once (see probedVMAFFile).
+		reference, err := probeVMAFFile(ctx, referencePath, cmd.Bool(debugFlagName))
+		if err != nil {
+			return err
+		}
+		var distorted *probedVMAFFile
+		if vmafReadsDistortedFirst(ctx, cmd, reference.video()) {
+			if distorted, err = probeVMAFFile(ctx, distortedPath, cmd.Bool(debugFlagName)); err != nil {
+				return err
+			}
+		}
+		hdrModel, pq := vmafHDRModelRun(ctx, cmd, reference.video(), distorted.video())
 		var (
 			setup  vmafSetup
 			colors vmafColors
 		)
 		if hdrModel {
-			if setup, colors, err = setupVMAFHDRModel(ctx, cmd, bypass, referenceDeclared, distortedDeclared, pq); err != nil {
+			reference.say(bypass)
+			distorted.say(bypass)
+			if setup, colors, err = setupVMAFHDRModel(ctx, cmd, bypass, reference.video(), distorted.video(), pq); err != nil {
 				return err
 			}
 		}
@@ -207,7 +220,7 @@ var vmafCommand = &cli.Command{
 		// Probe reference file for stream info and frame count (incompatible decoders are ignored)
 		fmt.Fprintln(bypass, "Counting the frames of the reference file...")
 		start := time.Now()
-		videoStream, _, err := liveProbeVideoCF(ctx, referencePath, cmd.Bool(debugFlagName), decoderCfg)
+		videoStream, _, err := reference.count(ctx, bypass, cmd.Bool(debugFlagName), decoderCfg)
 		if err != nil {
 			return fmt.Errorf("failed to probe reference file: %w", err)
 		}
@@ -234,7 +247,12 @@ var vmafCommand = &cli.Command{
 		// Probe distorted file and validate compatibility
 		fmt.Fprintln(bypass, "Counting the frames of the distorted file...")
 		start = time.Now()
-		distVideoStream, _, err := liveProbeVideoCF(ctx, distortedPath, cmd.Bool(debugFlagName), decoderCfg)
+		var distVideoStream *ffmpeg.FFProbeBinaryStream
+		if distorted != nil {
+			distVideoStream, _, err = distorted.count(ctx, bypass, cmd.Bool(debugFlagName), decoderCfg)
+		} else {
+			distVideoStream, _, err = liveProbeVideoCF(ctx, distortedPath, cmd.Bool(debugFlagName), decoderCfg)
+		}
 		if err != nil {
 			return fmt.Errorf("failed to probe distorted file: %w", err)
 		}
@@ -334,22 +352,88 @@ var vmafCommand = &cli.Command{
 	},
 }
 
-// declaredVideo returns the video stream of a file as ffprobe reads it, without decoding it (the
-// stream the frames of the file are counted on, see liveProbeVideoCF), nil when it can not be read:
-// the count of its frames then fails as it did before this was read.
-func declaredVideo(ctx context.Context, path string, debug bool) *ffmpeg.FFProbeBinaryStream {
-	stats, err := getStreamsInfos(ctx, path, debug)
-	if err != nil {
+// probedVMAFFile is a file of the vmaf command as ffprobe read it before anything is decoded (see
+// probeVMAFFile), kept for the count of its frames.
+//
+// # WHY THE COUNT TAKES THE PROBE
+//
+// Whether the run scores with an HDR model is read from what the files declare before their frames
+// are counted (see vmafHDRModelRun), and the count of the frames probes its file first (see
+// liveProbeVideoCF): probed apart, an SDR run, which is most of them, ran ffprobe twice on each
+// file, its command line printed twice with debug. The count takes the probe instead, and what the
+// probe printed is printed where the count printed it, after the line announcing the count: an SDR
+// run runs and prints what it did before the transfers were read. A run scoring with an HDR model
+// prints it when it decides so, before its set-up, which comes before the counts.
+type probedVMAFFile struct {
+	path  string
+	stats ffmpeg.FFProbeStats
+	err   error        // the probe's failure, returned by the count of the frames, where it was
+	said  bytes.Buffer // what the probe printed (see probeStreamsTo), not printed yet
+}
+
+// probeVMAFFile probes a file of the vmaf command (see probedVMAFFile). A failure of the probe is
+// kept for the count of its frames, which returned it before the files were probed first, but for a
+// cancellation, returned: the run stops there, printing nothing more and starting nothing more.
+func probeVMAFFile(ctx context.Context, path string, debug bool) (*probedVMAFFile, error) {
+	probed := &probedVMAFFile{path: path}
+	probed.stats, probed.err = probeStreamsTo(ctx, &probed.said, path, false, debug)
+	if countCancelled(ctx, probed.err) {
+		return nil, probed.err
+	}
+	return probed, nil
+}
+
+// video returns the video stream of the file (the stream its frames are counted on, see
+// liveProbeVideoCF), nil when it was not probed or can not be read: the count of its frames then
+// fails as it did before this was read.
+func (probed *probedVMAFFile) video() *ffmpeg.FFProbeBinaryStream {
+	if probed == nil || probed.err != nil {
 		return nil
 	}
-	return stats.VideoTrackSkippingCovers()
+	return probed.stats.VideoTrackSkippingCovers()
+}
+
+// say prints what the probe printed and was not yet printed.
+func (probed *probedVMAFFile) say(out io.Writer) {
+	if probed != nil {
+		_, _ = probed.said.WriteTo(out)
+	}
+}
+
+// count counts the frames of the file (see liveProbeVideoCF) on its probe, run once: what the probe
+// printed first, then its failure or the count.
+func (probed *probedVMAFFile) count(ctx context.Context, out io.Writer, debug bool, dec ffmpeg.HWDecoderConfig) (
+	*ffmpeg.FFProbeBinaryStream, time.Duration, error) {
+	probed.say(out)
+	if probed.err != nil {
+		return nil, 0, probed.err
+	}
+	return liveCountProbedVideo(ctx, probed.path, probed.stats, debug, dec)
+}
+
+// vmafReadsDistortedFirst tells whether the vmaf command reads what the distorted video declares
+// before the frames are counted, given what the reference declares (nil: not read): when the run
+// may score with an HDR model or read the banding with the PQ transfer (see vmafHDRModelRun), which
+// takes the distorted video's transfer, that is when an HDR model is forced, or the reference
+// declares the PQ transfer or none. Otherwise the distorted video is probed when its frames are
+// counted, as before the transfers were read: a run failing on the reference does not probe it.
+func vmafReadsDistortedFirst(ctx context.Context, cmd *cli.Command, reference *ffmpeg.FFProbeBinaryStream) bool {
+	if reference == nil {
+		return false
+	}
+	if forced := cmd.String(vmafModelFlagName); forced != "" && vmafModelIsHDR(ctx, ffmpeg.VMAFModel(forced)) {
+		return true
+	}
+	transfer := declaredColors(reference).Transfer
+	return transfer == "smpte2084" || transfer == ""
 }
 
 // vmafHDRModelRun tells whether the vmaf command scores with an HDR model, from what the files
 // declare (nil: not read): the model forced with the model flag when sptenc knows it to be one or
 // checkLibVMAF classified it so (see vmafModelIsHDR), the HDR model of the reference's height when
-// no model is forced and both files declare the PQ transfer (pq). A file whose video can not be read
-// makes no HDR run: the count of its frames refuses it first.
+// no model is forced and both files are PQ ones (pq): both declare the PQ transfer, or one declares
+// it and the other none. A file whose video can not be read makes no HDR run: the count of its frames
+// refuses it first.
 //
 // # WHY BOTH FILES
 //
@@ -358,23 +442,50 @@ func declaredVideo(ctx context.Context, path string, debug bool) *ffmpeg.FFProbe
 // scored with an SDR model as before, with the warning of HDR pictures (see hdrWarning): vmaf gates
 // nothing, and comparing two files is what it is asked. A model forced on the other family is
 // warned of, not refused, for the same reason (see planVMAFColors).
+//
+// # WHY A TRANSFER ONE FILE DOES NOT DECLARE IS THE OTHER'S
+//
+// A run with an HDR model relabels a file declaring no primaries, transfer or matrix with the other
+// file's, and says so (see forHDRModel), as a run with an SDR model compares such a file as if it
+// declared the same (see planVMAFColors). Requiring both files to declare the PQ transfer made a PQ
+// reference against a distorted video declaring none the one case outside that rule: scored with an
+// SDR model, warned of as HDR pictures, and told it was compared "as if it declared the same",
+// which declaring the same would have scored with the HDR model. It is the other file's either way,
+// the reference's as much as the distorted video's.
 func vmafHDRModelRun(ctx context.Context, cmd *cli.Command, reference, distorted *ffmpeg.FFProbeBinaryStream) (hdrModel, pq bool) {
 	if reference == nil || distorted == nil {
 		return false, false
 	}
-	pq = reference.ColorTransfer == "smpte2084" && distorted.ColorTransfer == "smpte2084"
+	pq = pqFiles(declaredColors(reference).Transfer, declaredColors(distorted).Transfer)
 	if forced := cmd.String(vmafModelFlagName); forced != "" {
 		return vmafModelIsHDR(ctx, ffmpeg.VMAFModel(forced)), pq
 	}
 	return pq, pq
 }
 
+// pqFiles tells whether two files declaring the transfers given (empty: none, see declaredColors)
+// are scored as PQ ones by the vmaf command: one declares the PQ transfer, and the other declares it
+// too or declares none, which a run with an HDR model takes from the first (see vmafHDRModelRun).
+func pqFiles(referenceTransfer, distortedTransfer string) bool {
+	pqOrNone := func(transfer string) bool { return transfer == "smpte2084" || transfer == "" }
+	return (referenceTransfer == "smpte2084" || distortedTransfer == "smpte2084") && pqOrNone(referenceTransfer) && pqOrNone(distortedTransfer)
+}
+
 // setupVMAFHDRModel sets up a vmaf run scoring with an HDR model (see vmafHDRModelRun), before any
 // frame is counted: the model, the colors each file is relabelled with (see planVMAFColors), then
 // the model probed on pictures declaring the reference's colors (see setupVMAF) and on pictures
 // declaring the distorted video's (see probeDistortedColors). An ffmpeg whose libvmaf has no HDR
-// model is refused with what the HDR models need and, when the model was not forced, the way out of
-// forcing an SDR one, which the run then warns does not score HDR pictures meaningfully.
+// model is refused with what the HDR models need and the way out of forcing an SDR one, which the
+// run then warns does not score HDR pictures meaningfully. Once the probe has told whether the run
+// measures the banding, a run whose files are not both PQ ones says that the banding is not
+// meaningful either (see vmafColors.sayBandingNotPQ).
+//
+// # WHY THE WAY OUT IS NOT KEPT FROM A FORCED MODEL
+//
+// Only a model the libvmaf of ffmpeg knows reaches this: a forced model it does not know, HDR or
+// not, is refused before the command's action, with what the HDR models need for an HDR one (see
+// checkLibVMAF), and the model of a run whose model is not forced is chosen here. A condition keeping
+// the way out from a forced model guarded a case no run reaches, and no test could hold it.
 func setupVMAFHDRModel(ctx context.Context, cmd *cli.Command, out io.Writer, reference, distorted *ffmpeg.FFProbeBinaryStream,
 	pq bool) (setup vmafSetup, colors vmafColors, err error) {
 	model := resolveVMAFModel(cmd, out, reference, pq)
@@ -382,12 +493,15 @@ func setupVMAFHDRModel(ctx context.Context, cmd *cli.Command, out io.Writer, ref
 		return
 	}
 	if setup, err = setupVMAF(ctx, cmd, out, model, reference, false, vmafPQ{bandingPQ: pq, colors: colors.referenceTags}); err != nil {
-		if errors.Is(err, ffmpeg.ErrVMAFModelUnavailable) && cmd.String(vmafModelFlagName) == "" {
+		if errors.Is(err, ffmpeg.ErrVMAFModelUnavailable) {
 			sdr := ffmpeg.SelectVMAFModel(reference.Height, false)
 			err = fmt.Errorf("%w\nThe files can be scored with an SDR model all the same, whose scores on HDR pictures are not meaningful: --%s %s",
 				err, vmafModelFlagName, sdr)
 		}
 		return
+	}
+	if setup.reportBanding && !setup.bandingPQ {
+		colors.sayBandingNotPQ()
 	}
 	err = probeDistortedColors(ctx, cmd, setup, colors, reference)
 	return
@@ -417,7 +531,8 @@ func probeDistortedColors(ctx context.Context, cmd *cli.Command, setup vmafSetup
 		Colors:     colors.distortedTags,
 		ReportDir:  cmd.String(tmpDirFlagName),
 	}); err != nil {
-		return fmt.Errorf("the VMAF model %s can not score the distorted video: %w", setup.model, ffmpeg.VMAFHDRModelError(colors.distortedTags, err))
+		return fmt.Errorf("the VMAF model %s can not score the distorted video: %w", setup.model,
+			ffmpeg.VMAFHDRFileError("the distorted video", colors.distortedTags, err))
 	}
 	return nil
 }
