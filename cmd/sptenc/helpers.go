@@ -1337,10 +1337,19 @@ func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *f
 // # WHY EVERY KEYFRAME
 //
 // The segments are encoded one by one and an encoder can keep the metadata in some and lose it in
-// others: hevc_nvenc wrote it as zeros on the first picture of its short segments alone (see
-// hdrStaticMetadataRefusal), which a reading of the first keyframe, the first segment's, does not
-// see. The colours are read from the first keyframe alone: every segment is encoded with the same
-// arguments from pictures declaring the same colours.
+// others: hevc_nvenc wrote it as zeros on the keyframes it encoded in the last 28 frames of a
+// segment, every keyframe of a segment of 28 frames or fewer (see hdrStaticMetadataRefusal), which a
+// reading of the first keyframe, the first segment's, does not see. The colours are read from the
+// first keyframe alone: every segment is encoded with the same arguments from pictures declaring the
+// same colours.
+//
+// # WHY A CANCELLATION IS RETURNED
+//
+// It returns an error only when ctx is cancelled during a read, printing nothing then, as
+// verifyColorMetadata: a read killed by the cancellation is no failure of the output to report, and
+// encode returns the cancellation, which main reports as an interruption with status 1. The reading
+// of every keyframe copies the whole output, the step of the end of a run a Ctrl+C is the likeliest
+// to land in on a long film. Any other failure is a warning, the output being written.
 //
 // # WHY THE VALUES ARE SAID AS THEY ARE READ
 //
@@ -1350,9 +1359,9 @@ func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *f
 // and 0, where the source declared both (see hdrStaticMetadataRefusal); "none" says the place holds
 // no entry at all.
 func verifyHDRMetadata(ctx context.Context, outputPath string, hdr hdrSource, sourceStream *ffmpeg.FFProbeBinaryStream,
-	rgbMatrix ffmpeg.YUVMatrix, tempDir string, debug bool) {
+	rgbMatrix ffmpeg.YUVMatrix, tempDir string, debug bool) error {
 	if !hdr.pq {
-		return
+		return nil
 	}
 	bypass := liveprogress.Bypass()
 	printDebug := func(s string) {
@@ -1362,13 +1371,16 @@ func verifyHDRMetadata(ctx context.Context, outputPath string, hdr hdrSource, so
 	}
 	outputStats, err := getStreamsInfos(ctx, outputPath, debug)
 	if err != nil {
+		if countCancelled(ctx, err) {
+			return err
+		}
 		fmt.Fprintf(bypass, "WARNING: could not verify the output's HDR metadata: %s\n", err)
-		return
+		return nil
 	}
 	outStream := outputStats.VideoTrackSkippingCovers()
 	if outStream == nil {
 		fmt.Fprintf(bypass, "WARNING: output file has no video stream, can not verify its HDR metadata\n")
-		return
+		return nil
 	}
 	if container, err := ffmpeg.ReadHDRSideData(outStream.SideDataList); err != nil {
 		fmt.Fprintf(bypass, "WARNING: could not read the HDR metadata of the output's container: %s\n", err)
@@ -1378,8 +1390,11 @@ func verifyHDRMetadata(ctx context.Context, outputPath string, hdr hdrSource, so
 		}
 	}
 	keyframes, err := ffmpeg.KeyframesHDRSideData(ctx, ffmpeg.KeyframesHDRSideDataConfig{Path: outputPath,
-		Codec: outStream.CodecName, Debug: printDebug})
+		Codec: outStream.CodecName, Debug: printDebug,
+		RuntimeError: func(err error) { printRuntimeError(ctx, bypass, "", err) }})
 	switch {
+	case countCancelled(ctx, err):
+		return err
 	case err != nil:
 		fmt.Fprintf(bypass, "WARNING: could not read the HDR metadata of the output's keyframes: %s\n", err)
 	case len(keyframes) == 0:
@@ -1392,8 +1407,11 @@ func verifyHDRMetadata(ctx context.Context, outputPath string, hdr hdrSource, so
 	frame, err := ffmpeg.BitstreamSideData(ctx, ffmpeg.BitstreamSideDataConfig{Path: outputPath, Codec: outStream.CodecName,
 		TempDir: tempDir, Debug: printDebug})
 	if err != nil {
+		if countCancelled(ctx, err) {
+			return err
+		}
 		fmt.Fprintf(bypass, "WARNING: could not read the colours of the output's bitstream: %s\n", err)
-		return
+		return nil
 	}
 	pq := hdr.vmafPQ(sourceStream, rgbMatrix).colors
 	bitstreamColors := declaredColors(&ffmpeg.FFProbeBinaryStream{ColorSpace: frame.ColorSpace,
@@ -1402,6 +1420,7 @@ func verifyHDRMetadata(ctx context.Context, outputPath string, hdr hdrSource, so
 		bitstreamColors) {
 		fmt.Fprintln(bypass, warning)
 	}
+	return nil
 }
 
 // keyframesStaticMetadataWarnings returns the warnings of verifyHDRMetadata for the bitstream of the
@@ -1479,9 +1498,13 @@ func hdrStaticMetadataWarnings(place string, source, output ffmpeg.HDRSideData) 
 
 // describeMasteringDisplay gives a mastering display as a warning of verifyHDRMetadata says it:
 // "none" when there is no entry, "no value: zeros or values out of range" for an entry holding
-// neither chromaticities nor luminances (ffmpeg's decoder drops the values of a mastering display
-// SEI that are out of range, zeros among them), its values otherwise (see
-// ffmpeg.MasteringDisplay.String).
+// neither chromaticities nor luminances, its values otherwise (see ffmpeg.MasteringDisplay.String:
+// an entry holding one group of the two gives that group alone). An entry of no value is what
+// ffmpeg's HEVC decoder makes of a mastering display SEI whose chromaticities and luminances are
+// each out of the ranges it accepts, a message of zeros among them, and the reading of the
+// keyframes reads that SEI as it does (see ffmpeg.KeyframesHDRSideData): the two causes are told
+// apart by neither. An AV1 metadata OBU of zeros is read as a display of zeros, as ffmpeg's AV1
+// decoders read it, and said so.
 func describeMasteringDisplay(md *ffmpeg.MasteringDisplay) string {
 	switch {
 	case md == nil:

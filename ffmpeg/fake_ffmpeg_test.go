@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hekmon/processpriority"
 )
 
 // The fakes of ffmpeg are the test binary started again, as FFMPEGBinary, with fakeFFmpegEnv naming
@@ -44,6 +46,10 @@ const (
 	// otherwise, writes on its standard output the progress of fakePassesFrames frames, numbered
 	// from 1, as -progress does, and exits with status 0.
 	fakeFFmpegPasses = "passes"
+	// fakeFFmpegPriority waits, 5 s at most, for its process to be at ProcessPriority, then prints
+	// the priority it is at (processpriority.ProcessPriority.String) on its standard output and
+	// exits with status 0.
+	fakeFFmpegPriority = "priority"
 )
 
 // The files of fakeFFmpegPasses in its directory, and the frames it reports.
@@ -162,6 +168,20 @@ func runFakeFFmpeg(fake, path string, args []string) int {
 			return 2
 		}
 		return 234
+	case fakeFFmpegPriority:
+		var priority processpriority.ProcessPriority
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			var err error
+			if priority, _, err = processpriority.Get(os.Getpid()); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
+			if priority == ProcessPriority || time.Now().After(deadline) {
+				break
+			}
+		}
+		fmt.Print(priority.String())
+		return 0
 	}
 	fmt.Fprintf(os.Stderr, "no fake ffmpeg named %q\n", fake)
 	return 2

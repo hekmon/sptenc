@@ -769,7 +769,9 @@ var encodeCommand = &cli.Command{
 		if inputInfos.IsDir() {
 			rgbMatrix = segmentsRGBToYUV
 		}
-		verifyHDRMetadata(ctx, outputPath, hdr, videoStream, rgbMatrix, workingDir, cmd.Bool(debugFlagName))
+		if err = verifyHDRMetadata(ctx, outputPath, hdr, videoStream, rgbMatrix, workingDir, cmd.Bool(debugFlagName)); err != nil {
+			return
+		}
 
 		// Done
 		fmt.Fprintf(bypass, "Complete split encoding took %s\n", time.Since(globalStart).Round(time.Second))

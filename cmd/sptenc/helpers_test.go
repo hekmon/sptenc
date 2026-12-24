@@ -543,7 +543,9 @@ func TestVerifyHDRMetadata(t *testing.T) {
 		previous := liveterm.Output
 		liveterm.Output = &out
 		tempDir = t.TempDir()
-		verifyHDRMetadata(ctx, clip, hdr, source, "", tempDir, debug)
+		if err := verifyHDRMetadata(ctx, clip, hdr, source, "", tempDir, debug); err != nil {
+			t.Errorf("want no error, the output being written, got %s", err)
+		}
 		liveterm.Output = previous
 		for line := range strings.SplitSeq(strings.TrimSpace(out.String()), "\n") {
 			if line != "" {
@@ -668,8 +670,11 @@ func TestVerifyHDRMetadataEveryKeyframe(t *testing.T) {
 	var out bytes.Buffer
 	previous := liveterm.Output
 	liveterm.Output = &out
-	verifyHDRMetadata(ctx, output, hdrSource{pq: true, sideData: testFileHDRSideData(t, ctx, clip)}, stats.VideoTrack(), "", t.TempDir(), false)
+	err = verifyHDRMetadata(ctx, output, hdrSource{pq: true, sideData: testFileHDRSideData(t, ctx, clip)}, stats.VideoTrack(), "", t.TempDir(), false)
 	liveterm.Output = previous
+	if err != nil {
+		t.Errorf("want no error, the output being written, got %s", err)
+	}
 	var lines []string
 	for line := range strings.SplitSeq(strings.TrimSpace(out.String()), "\n") {
 		if line != "" {
@@ -681,6 +686,107 @@ func TestVerifyHDRMetadataEveryKeyframe(t *testing.T) {
 		"WARNING: output content light level in its bitstream (none) does not match the source (MaxCLL 1000, MaxFALL 400 cd/m²) on 1 of 3 keyframes, at 500ms",
 	}; !slices.Equal(lines, want) {
 		t.Errorf("want the lines %q, got %q", want, lines)
+	}
+}
+
+// verifyHDRMetadataLines runs verifyHDRMetadata on output for a PQ source of sideData and the PQ
+// triple, and returns the lines it printed and its error.
+func verifyHDRMetadataLines(t *testing.T, ctx context.Context, output string, sideData ffmpeg.HDRSideData) (lines []string, err error) {
+	t.Helper()
+	var out bytes.Buffer
+	previous := liveterm.Output
+	liveterm.Output = &out
+	defer func() { liveterm.Output = previous }()
+	err = verifyHDRMetadata(ctx, output, hdrSource{pq: true, sideData: sideData}, hdrTestStream(t, "{"+hdrTestPQColors+"}"), "", t.TempDir(), false)
+	for line := range strings.SplitSeq(strings.TrimSpace(out.String()), "\n") {
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return
+}
+
+// TestVerifyHDRMetadataReadFailures runs the end check of the HDR metadata on outputs whose
+// bitstream can not be read: an FFV1 file (testClipHDR10), whose codec the reading of the keyframes
+// and the copy of the first packet both refuse, and a libx265 encode none of whose packets is
+// flagged as a keyframe (noise=drop=key on a stream copy), against the values of the FFV1 file and
+// of the encode it was copied from. Each read that fails is a warning naming what could not be read and why, and the
+// check returns no error, the output being written. Skipped without ffmpeg, ffprobe or libx265.
+func TestVerifyHDRMetadataReadFailures(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	clip := testClipHDR10(t, ctx, dir, "ffv1.mkv")
+	lines, err := verifyHDRMetadataLines(t, ctx, clip, testFileHDRSideData(t, ctx, clip))
+	if err != nil {
+		t.Errorf("FFV1: want no error, the output being written, got %s", err)
+	}
+	if want := []string{
+		`WARNING: could not read the HDR metadata of the output's keyframes: no reading of the keyframes of the codec "ffv1": HEVC and AV1 only`,
+		`WARNING: could not read the colours of the output's bitstream: no raw elementary stream for the codec "ffv1": HEVC and AV1 only`,
+	}; !slices.Equal(lines, want) {
+		t.Errorf("FFV1: want the lines %q, got %q", want, lines)
+	}
+	if encoders, err := ffmpeg.GetEncoders(ctx); err != nil || !encoders.Has(string(ffmpeg.HEVCEncoderLibx265)) {
+		t.Skipf("%s not available (%v)", ffmpeg.HEVCEncoderLibx265, err)
+	}
+	encode, noKey := filepath.Join(dir, "encode.mkv"), filepath.Join(dir, "nokey.mkv")
+	for _, args := range [][]string{
+		{"-i", clip, "-c:v", "libx265", "-x265-params", "log-level=error", encode},
+		{"-i", encode, "-c", "copy", "-bsf:v", "noise=drop=key", noKey},
+	} {
+		if output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, append([]string{"-loglevel", "error", "-nostdin", "-y"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg %s: %s\n%s", strings.Join(args, " "), err, output)
+		}
+	}
+	lines, err = verifyHDRMetadataLines(t, ctx, noKey, testFileHDRSideData(t, ctx, encode))
+	if err != nil {
+		t.Errorf("no keyframe: want no error, the output being written, got %s", err)
+	}
+	// the first packet copied is no keyframe either, which its decode reports
+	if len(lines) != 2 || lines[0] != "WARNING: could not read the HDR metadata of the output's keyframes: no packet is flagged as one" ||
+		!strings.HasPrefix(lines[1], "WARNING: could not read the colours of the output's bitstream: ") ||
+		!strings.HasSuffix(lines[1], " gave no keyframe") {
+		t.Errorf("no keyframe: want the warnings that no packet is flagged as one and that the bitstream's colours could not be read, got %q", lines)
+	}
+}
+
+// TestVerifyHDRMetadataCancel cancels the end check of the HDR metadata while it reads the output
+// (see cancelWhileHeld): while ffprobe probes it, and while ffmpeg copies its keyframes, a libx265
+// encode of a PQ clip. Either way the check returns the cancellation, which encode returns for main
+// to report as an interruption, and prints nothing, not the warning of a read that failed. Skipped
+// without ffmpeg, ffprobe or libx265.
+func TestVerifyHDRMetadataCancel(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	clip := testClipHDR10(t, ctx, dir, "source.mkv")
+	if encoders, err := ffmpeg.GetEncoders(ctx); err != nil || !encoders.Has(string(ffmpeg.HEVCEncoderLibx265)) {
+		t.Skipf("%s not available (%v)", ffmpeg.HEVCEncoderLibx265, err)
+	}
+	output := filepath.Join(dir, "output.mkv")
+	if out, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-i", clip,
+		"-c:v", "libx265", "-x265-params", "log-level=error", output).CombinedOutput(); err != nil {
+		t.Fatalf("failed to encode %s: %s\n%s", output, err, out)
+	}
+	sideData := testFileHDRSideData(t, ctx, output)
+	for name, binary := range map[string]*string{
+		"the probe of the output":      &ffmpeg.FFProbeBinary,
+		"the reading of its keyframes": &ffmpeg.FFMPEGBinary,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var (
+				lines    []string
+				checkErr error
+			)
+			cancelWhileHeld(t, binary, func(ctx context.Context) {
+				lines, checkErr = verifyHDRMetadataLines(t, ctx, output, sideData)
+			})
+			if checkErr == nil {
+				t.Error("want the cancellation, got no error")
+			}
+			if len(lines) != 0 {
+				t.Errorf("want nothing printed, got %q", lines)
+			}
+		})
 	}
 }
 

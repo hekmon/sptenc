@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hekmon/processpriority"
 	"github.com/hekmon/sptenc/childprocess"
 )
 
@@ -606,16 +607,17 @@ type KeyframesHDRSideDataConfig struct {
 	// only, the codecs of sptenc's encodes.
 	Codec CodecName
 	// Reporting
-	Debug func(msg string)
+	Debug        func(msg string)
+	RuntimeError func(err error) // non fatal errors: a priority that could not be lowered
 }
 
 // KeyframesHDRSideData returns, for every keyframe of the video of a file (V:0, as
 // FirstFrameSideData; a keyframe being a packet its container flags as one), in decode order, the
 // mastering display and the light level its own bitstream declares: the mastering display colour
 // volume (payload type 137) and content light level (144) SEI messages of an HEVC access unit, the
-// HDR_MDCV (2) and HDR_CLL (1) metadata OBUs of an AV1 temporal unit. A message of zeros reads as an
-// entry holding no value (see MasteringDisplay.None, LightLevel.None), as ffmpeg's decoder reads
-// it. Nothing is decoded: ffmpeg copies the stream, drops the packets that are not keyframes
+// HDR_MDCV (2) and HDR_CLL (1) metadata OBUs of an AV1 temporal unit, each read as ffmpeg's decoder
+// of the codec reads it (see hevcMasteringDisplay and av1MasteringDisplay): the reading of the
+// source it is compared with is ffmpeg's (see ReadHDRSideData). Nothing is decoded: ffmpeg copies the stream, drops the packets that are not keyframes
 // (noise), gives each keyframe left a delimiter of its own (an access unit delimiter, a temporal
 // delimiter) and keeps the delimiters and the SEI messages or metadata OBUs alone (filter_units),
 // and the raw stream it writes is read here; ffprobe lists the times of the packets.
@@ -624,9 +626,9 @@ type KeyframesHDRSideDataConfig struct {
 //
 // Each segment of an encode is encoded on its own, and an encoder can carry the metadata into some
 // segments and not into others: hevc_nvenc wrote a mastering display and a light level of zeros on
-// the first picture of its segments of 28 frames or fewer (see the comment of
-// hdrStaticMetadataRefusal in cmd/sptenc), and a reading of the first keyframe alone sees the first
-// segment.
+// the keyframes it encoded in the last 28 frames of a segment, every keyframe of a segment of 28
+// frames or fewer (see the comment of hdrStaticMetadataRefusal in cmd/sptenc), and a reading of the
+// first keyframe alone sees the first segment.
 //
 // # WHY THE BITSTREAM, AND NOT DECODED FRAMES
 //
@@ -679,7 +681,7 @@ func KeyframesHDRSideData(ctx context.Context, config KeyframesHDRSideDataConfig
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("List the keyframes: %s", getPrintableCMDLine(FFProbeBinary, probeArgs)))
 	}
-	packets, err := runCapture(ctx, FFProbeBinary, probeArgs)
+	packets, err := runCapture(ctx, FFProbeBinary, probeArgs, config.RuntimeError)
 	if err != nil {
 		return
 	}
@@ -697,7 +699,7 @@ func KeyframesHDRSideData(ctx context.Context, config KeyframesHDRSideDataConfig
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Read every keyframe's mastering display and light level: %s", getPrintableCMDLine(FFMPEGBinary, args)))
 	}
-	stream, err := runCapture(ctx, FFMPEGBinary, args)
+	stream, err := runCapture(ctx, FFMPEGBinary, args, config.RuntimeError)
 	if err != nil {
 		return
 	}
@@ -743,14 +745,20 @@ func pairKeyframes(path string, times []string, data []HDRSideData) (keyframes [
 	return
 }
 
-// runCapture runs a program to its end and returns its standard output.
-func runCapture(ctx context.Context, program string, args []string) ([]byte, error) {
+// runCapture runs a program to its end at ProcessPriority and returns its standard output. Both of
+// its runs read every packet of a file (see KeyframesHDRSideData), a long run on a film: they ask
+// for the level of the package's other long runs. runtimeError, when not nil, is told of a priority
+// that could not be lowered, the run going on.
+func runCapture(ctx context.Context, program string, args []string, runtimeError func(err error)) ([]byte, error) {
 	cmd := childprocess.CommandContext(ctx, program, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("error starting %s: %w\n%s", program, err, getPrintableCMDLine(program, args))
+	}
+	if err := processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && runtimeError != nil {
+		runtimeError(fmt.Errorf("Failed to lower %s process priority: %w", program, err))
 	}
 	if err := cmd.Wait(); err != nil {
 		return nil, fmt.Errorf("error during %s execution: %w\n%s\n%s", program, err, stderr.String(), getPrintableCMDLine(program, args))
@@ -858,15 +866,7 @@ func readHEVCSEI(rbsp []byte, data *HDRSideData) error {
 			if size < 24 {
 				return fmt.Errorf("a mastering display colour volume SEI message of %d bytes", size)
 			}
-			// display_primaries in the order of HEVC's SEI, green, blue then red (the order ffmpeg's
-			// decoder reads them in), then the white point, the maximum and the minimum luminances
-			u16 := func(i int) int64 { return int64(binary.BigEndian.Uint16(payload[i:])) }
-			chromaticity := func(i int) Chromaticity {
-				return Chromaticity{X: big.NewRat(u16(i), 50000), Y: big.NewRat(u16(i+2), 50000)}
-			}
-			maxLum, minLum := int64(binary.BigEndian.Uint32(payload[16:])), int64(binary.BigEndian.Uint32(payload[20:]))
-			data.MasteringDisplay = masteringDisplayFrom(chromaticity(8), chromaticity(0), chromaticity(4), chromaticity(12),
-				big.NewRat(minLum, 10000), big.NewRat(maxLum, 10000))
+			data.MasteringDisplay = hevcMasteringDisplay(payload)
 		case 144:
 			if size < 4 {
 				return fmt.Errorf("a content light level SEI message of %d bytes", size)
@@ -877,23 +877,50 @@ func readHEVCSEI(rbsp []byte, data *HDRSideData) error {
 	return nil
 }
 
-// masteringDisplayFrom makes a mastering display of the values of a bitstream: the chromaticities
-// declared unless all eight are 0, the luminances unless both are, a message of zeros declaring
-// neither (see MasteringDisplay.None), as ffmpeg's decoder reads a message of zeros.
-func masteringDisplayFrom(red, green, blue, white Chromaticity, minLum, maxLum *big.Rat) *MasteringDisplay {
-	display := &MasteringDisplay{}
-	for _, c := range []Chromaticity{red, green, blue, white} {
-		if c.X.Sign() != 0 || c.Y.Sign() != 0 {
-			display.HasPrimaries = true
-		}
+// hevcMasteringDisplay reads the payload of a mastering display colour volume SEI message (24
+// bytes at least) as ffmpeg's HEVC decoder does (libavcodec/h2645_sei.c, ff_h2645_sei_to_frame):
+// the chromaticities declared only when each of the eight lies in its range, an x from 5 to 37000
+// and a y from 5 to 42000 in units of 1/50000, the luminances only when the maximum lies from 50000
+// to 100000000 and the minimum at 50000 at most and below the maximum, in units of 1/10000 cd/m². A
+// message of zeros so declares neither (see MasteringDisplay.None).
+//
+// # WHY FFMPEG'S RANGES
+//
+// The source is read by ffmpeg's decoder (ffprobe), which drops the values out of those ranges:
+// libx265 given a red x of 40000, or a maximum luminance of 40000 (4 cd/m²), or a minimum of 60000,
+// wrote them in its SEI, and ffprobe read the first frame without its chromaticities, or without
+// its luminances, with ffmpeg 9.0.2 and its master build of 2026-12 (N-130592), as the source tree
+// of September 2026 read here has it; a minimum of 0 is kept, as there. The same message read with
+// its values here would differ from the source's reading of it. ffmpeg's strict mode, which also
+// drops a minimum of 0, is not sptenc's.
+func hevcMasteringDisplay(payload []byte) *MasteringDisplay {
+	u16 := func(i int) int64 { return int64(binary.BigEndian.Uint16(payload[i:])) }
+	inRange := func(v, low, high int64) bool { return v >= low && v <= high }
+	display := &MasteringDisplay{HasPrimaries: true}
+	// display_primaries in the order of HEVC's SEI, green, blue then red (the order ffmpeg's decoder
+	// reads them in), then the white point, the maximum and the minimum luminances
+	chromaticity := func(i int) Chromaticity {
+		display.HasPrimaries = display.HasPrimaries && inRange(u16(i), 5, 37000) && inRange(u16(i+2), 5, 42000)
+		return Chromaticity{X: big.NewRat(u16(i), 50000), Y: big.NewRat(u16(i+2), 50000)}
 	}
+	red, green, blue, white := chromaticity(8), chromaticity(0), chromaticity(4), chromaticity(12)
 	if display.HasPrimaries {
 		display.Red, display.Green, display.Blue, display.WhitePoint = red, green, blue, white
 	}
-	if minLum.Sign() != 0 || maxLum.Sign() != 0 {
-		display.HasLuminance, display.MinLuminance, display.MaxLuminance = true, minLum, maxLum
+	maxLum, minLum := int64(binary.BigEndian.Uint32(payload[16:])), int64(binary.BigEndian.Uint32(payload[20:]))
+	if inRange(maxLum, 50000, 100000000) && minLum <= 50000 && minLum < maxLum {
+		display.HasLuminance, display.MinLuminance, display.MaxLuminance = true, big.NewRat(minLum, 10000), big.NewRat(maxLum, 10000)
 	}
 	return display
+}
+
+// av1MasteringDisplay makes the mastering display of an HDR_MDCV metadata OBU as ffmpeg's AV1
+// decoders do (libavcodec/av1dec.c, export_metadata; libdav1d.c): every value declared, zeros
+// included, no range checked, so that an OBU of zeros reads as a display of zeros, as ffmpeg reads
+// it (from its source tree of September 2026; no such OBU from an encoder was seen).
+func av1MasteringDisplay(red, green, blue, white Chromaticity, minLum, maxLum *big.Rat) *MasteringDisplay {
+	return &MasteringDisplay{HasPrimaries: true, Red: red, Green: green, Blue: blue, WhitePoint: white,
+		HasLuminance: true, MinLuminance: minLum, MaxLuminance: maxLum}
 }
 
 // av1KeyframesHDR reads a raw AV1 stream of temporal delimiters and metadata OBUs, each with its
@@ -977,7 +1004,7 @@ func readAV1Metadata(payload []byte, data *HDRSideData) error {
 		chromaticity := func(i int) Chromaticity {
 			return Chromaticity{X: big.NewRat(u16(i), 65536), Y: big.NewRat(u16(i+2), 65536)}
 		}
-		data.MasteringDisplay = masteringDisplayFrom(chromaticity(0), chromaticity(4), chromaticity(8), chromaticity(12),
+		data.MasteringDisplay = av1MasteringDisplay(chromaticity(0), chromaticity(4), chromaticity(8), chromaticity(12),
 			big.NewRat(int64(binary.BigEndian.Uint32(p[20:])), 16384), big.NewRat(int64(binary.BigEndian.Uint32(p[16:])), 256))
 	}
 	return nil

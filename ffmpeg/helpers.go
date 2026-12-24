@@ -26,10 +26,11 @@ const (
 var (
 	// ProcessPriority is asked for every long run of the ffmpeg package (the encodes of hevc.go and
 	// av1.go, the master, its cut, the merge, the frame counts, the frames of the scene detection,
-	// the VMAF passes, the remux): the idle level, the one of every long run sptenc starts (the
-	// network of the scene detection and mkvpropedit's statistics run included), so that the machine
-	// stays responsive. The short calls ask for nothing and run at sptenc's own level: ffprobe, the
-	// version checks, the listings of the encoders and filters, the preflight probes of VMAF. A
+	// the VMAF passes, the remux, the reading of every keyframe of an output for its HDR metadata,
+	// its ffprobe listing of the packets included): the idle level, the one of every long run sptenc
+	// starts (the network of the scene detection and mkvpropedit's statistics run included), so that
+	// the machine stays responsive. The short calls ask for nothing and run at sptenc's own level:
+	// ffprobe's reports of the streams, the version checks, the listings of the encoders and filters, the preflight probes of VMAF. A
 	// process at that level asking for a higher one is refused without privileges: sptenc run under
 	// nice 19 would see every call fail if it asked for nice 5, where asking for 19 is no rise.
 	ProcessPriority = processpriority.Idle
