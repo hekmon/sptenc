@@ -757,6 +757,14 @@ var encodeCommand = &cli.Command{
 			cmd.Bool(debugFlagName)); err != nil {
 			return
 		}
+		// The mastering display, the light level and the colours of the output of a PQ source, in
+		// its container and in its bitstream, against the source's (see verifyHDRMetadata): nothing
+		// is read for an SDR source
+		rgbMatrix := sourceRGBToYUV
+		if inputInfos.IsDir() {
+			rgbMatrix = segmentsRGBToYUV
+		}
+		verifyHDRMetadata(ctx, outputPath, hdr, videoStream, rgbMatrix, workingDir, cmd.Bool(debugFlagName))
 
 		// Done
 		fmt.Fprintf(bypass, "Complete split encoding took %s\n", time.Since(globalStart).Round(time.Second))

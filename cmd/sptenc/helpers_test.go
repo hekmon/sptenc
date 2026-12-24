@@ -405,6 +405,166 @@ func TestVerifyColorMetadata(t *testing.T) {
 	}
 }
 
+// TestHDRStaticMetadataWarnings holds the comparisons of the mastering display and the light level
+// an output declares in one place with the source's, on literal side data: none when they agree,
+// the same values in the SEI's form (34000/50000) and in ffmpeg's (17/25) included, and a light
+// level of 0 and 0 against none either way; one warning per kind that differs, naming the place and
+// both values, a field of either kind, a place declaring none, and an entry of no value or a light
+// level of zeros said as such; and the source's values taken kind by kind, its mastering display
+// from its first frame and its light level from its stream (see ffmpeg.FrameThenStream), each
+// compared on its own.
+func TestHDRStaticMetadataWarnings(t *testing.T) {
+	data := func(sideData ...string) ffmpeg.HDRSideData {
+		t.Helper()
+		frame := hdrTestFrame(t, fmt.Sprintf(`{"stream_index": 0, "key_frame": 1, "side_data_list": [%s]}`, strings.Join(sideData, ", ")))
+		read, err := ffmpeg.ReadHDRSideData(frame.SideDataList)
+		if err != nil {
+			t.Fatalf("read %v: %s", sideData, err)
+		}
+		return read
+	}
+	const (
+		masteringSEI     = `{"side_data_type": "Mastering display metadata", "red_x": "34000/50000", "red_y": "16000/50000", "green_x": "13250/50000", "green_y": "34500/50000", "blue_x": "7500/50000", "blue_y": "3000/50000", "white_point_x": "15635/50000", "white_point_y": "16450/50000", "min_luminance": "50/10000", "max_luminance": "10000000/10000"}`
+		masteringRedX    = `{"side_data_type": "Mastering display metadata", "red_x": "34050/50000", "red_y": "16000/50000", "green_x": "13250/50000", "green_y": "34500/50000", "blue_x": "7500/50000", "blue_y": "3000/50000", "white_point_x": "15635/50000", "white_point_y": "16450/50000", "min_luminance": "50/10000", "max_luminance": "10000000/10000"}`
+		masteringNoValue = `{"side_data_type": "Mastering display metadata"}`
+		lightLevelOther  = `{"side_data_type": "Content light level metadata", "max_content": 1000, "max_average": 401}`
+		display          = "R(0.68,0.32) G(0.265,0.69) B(0.15,0.06) WP(0.3127,0.329) L(1000,0.005)"
+		light            = "MaxCLL 1000, MaxFALL 400 cd/m²"
+	)
+	hdr10 := data(hdrTestMastering, hdrTestLightLevel)
+	kindByKind := ffmpeg.FrameThenStream(data(hdrTestMastering), data(hdrTestLightLevel))
+	for _, tc := range []struct {
+		name           string
+		place          string
+		source, output ffmpeg.HDRSideData
+		warnings       []string
+	}{
+		{"equal", "container", hdr10, data(hdrTestMastering, hdrTestLightLevel), nil},
+		{"equal, the SEI's form", "bitstream", hdr10, data(masteringSEI, hdrTestLightLevel), nil},
+		{"neither declares any", "bitstream", data(), data(), nil},
+		{"0/0 against none", "container", data(hdrTestLightLevel0), data(), nil},
+		{"none against 0/0", "bitstream", data(), data(hdrTestLightLevel0), nil},
+		{"one field of the mastering display different", "container", hdr10, data(masteringRedX, hdrTestLightLevel), []string{
+			"WARNING: output mastering display in its container (R(0.681,0.32) G(0.265,0.69) B(0.15,0.06) WP(0.3127,0.329) L(1000,0.005)) does not match the source (" + display + ")"}},
+		{"one field of the light level different", "bitstream", hdr10, data(hdrTestMastering, lightLevelOther), []string{
+			"WARNING: output content light level in its bitstream (MaxCLL 1000, MaxFALL 401 cd/m²) does not match the source (" + light + ")"}},
+		{"bitstream none", "bitstream", hdr10, data(), []string{
+			"WARNING: output mastering display in its bitstream (none) does not match the source (" + display + ")",
+			"WARNING: output content light level in its bitstream (none) does not match the source (" + light + ")"}},
+		{"zeros", "bitstream", hdr10, data(masteringNoValue, hdrTestLightLevel0), []string{
+			"WARNING: output mastering display in its bitstream (no value: zeros or values out of range) does not match the source (" + display + ")",
+			"WARNING: output content light level in its bitstream (MaxCLL 0, MaxFALL 0 cd/m²) does not match the source (" + light + ")"}},
+		{"the source declaring none", "container", data(), hdr10, []string{
+			"WARNING: output mastering display in its container (" + display + ") does not match the source (none)",
+			"WARNING: output content light level in its container (" + light + ") does not match the source (none)"}},
+		{"kind by kind, equal", "container", kindByKind, hdr10, nil},
+		{"kind by kind, the light level missing", "container", kindByKind, data(hdrTestMastering), []string{
+			"WARNING: output content light level in its container (none) does not match the source (" + light + ")"}},
+		{"kind by kind, the mastering display missing", "bitstream", kindByKind, data(hdrTestLightLevel), []string{
+			"WARNING: output mastering display in its bitstream (none) does not match the source (" + display + ")"}},
+	} {
+		if got := hdrStaticMetadataWarnings(tc.place, tc.source, tc.output); !slices.Equal(got, tc.warnings) {
+			t.Errorf("%s: want the warnings %q, got %q", tc.name, tc.warnings, got)
+		}
+	}
+}
+
+// TestBitstreamColorsWarnings holds the comparison of the matrix, the transfer and the primaries a
+// bitstream declares with the source's: none when they agree, BT.601's two labels of one matrix
+// included, one warning per property that differs, a property the bitstream declares none of
+// included.
+func TestBitstreamColorsWarnings(t *testing.T) {
+	hdr10 := ffmpeg.Colors{Matrix: "bt2020nc", Primaries: "bt2020", Transfer: "smpte2084"}
+	for _, tc := range []struct {
+		name              string
+		source, bitstream ffmpeg.Colors
+		warnings          []string
+	}{
+		{"equal", hdr10, hdr10, nil},
+		{"BT.601's two labels", ffmpeg.Colors{Matrix: "smpte170m", Primaries: "bt2020", Transfer: "smpte2084"},
+			ffmpeg.Colors{Matrix: "bt470bg", Primaries: "bt2020", Transfer: "smpte2084"}, nil},
+		{"none declared", hdr10, ffmpeg.Colors{}, []string{
+			"WARNING: output colorspace in its bitstream (none) does not match the source (bt2020nc)",
+			"WARNING: output color_trc in its bitstream (none) does not match the source (smpte2084)",
+			"WARNING: output color_primaries in its bitstream (none) does not match the source (bt2020)"}},
+		{"another transfer", hdr10, ffmpeg.Colors{Matrix: "bt2020nc", Primaries: "bt2020", Transfer: "bt709"}, []string{
+			"WARNING: output color_trc in its bitstream (bt709) does not match the source (smpte2084)"}},
+	} {
+		if got := bitstreamColorsWarnings(tc.source, tc.bitstream); !slices.Equal(got, tc.warnings) {
+			t.Errorf("%s: want the warnings %q, got %q", tc.name, tc.warnings, got)
+		}
+	}
+}
+
+// TestVerifyHDRMetadata runs the end check of the HDR metadata of an output on a file made at test
+// time, declaring the PQ triple in its bitstream and a mastering display and a light level in its
+// Matroska container alone: a libx265 encode of a PQ clip given no HDR SEI, given both by
+// mkvpropedit, as an encoder writing them in the container alone would. Against a source declaring
+// the same values, it warns that the bitstream declares none of either, one line each, and nothing
+// of the container nor of the bitstream's colours; the directory the first packet is copied into is
+// left empty. For an SDR source it reads nothing and prints nothing, --debug given. Skipped without
+// ffmpeg, ffprobe, libx265 or mkvpropedit.
+func TestVerifyHDRMetadata(t *testing.T) {
+	ctx := context.Background()
+	for _, bin := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary, "mkvpropedit"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	if encoders, err := ffmpeg.GetEncoders(ctx); err != nil || !encoders.Has(string(ffmpeg.HEVCEncoderLibx265)) {
+		t.Skipf("%s not available (%v)", ffmpeg.HEVCEncoderLibx265, err)
+	}
+	clip := filepath.Join(t.TempDir(), "container.mkv")
+	if output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i",
+		"testsrc2=size=320x192:rate=24:duration=0.5,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv,format=yuv420p10le",
+		"-c:v", "libx265", "-x265-params", "log-level=error", clip).CombinedOutput(); err != nil {
+		t.Fatalf("failed to encode %s: %s\n%s", clip, err, output)
+	}
+	if output, err := exec.CommandContext(ctx, "mkvpropedit", clip, "--edit", "track:v1",
+		"--set", "max-content-light=1000", "--set", "max-frame-light=400",
+		"--set", "chromaticity-coordinates-red-x=0.68", "--set", "chromaticity-coordinates-red-y=0.32",
+		"--set", "chromaticity-coordinates-green-x=0.265", "--set", "chromaticity-coordinates-green-y=0.69",
+		"--set", "chromaticity-coordinates-blue-x=0.15", "--set", "chromaticity-coordinates-blue-y=0.06",
+		"--set", "white-coordinates-x=0.3127", "--set", "white-coordinates-y=0.329",
+		"--set", "max-luminance=1000", "--set", "min-luminance=0.005").CombinedOutput(); err != nil {
+		t.Fatalf("mkvpropedit: %s\n%s", err, output)
+	}
+	frame := hdrTestFrame(t, fmt.Sprintf(`{"stream_index": 0, "key_frame": 1, "side_data_list": [%s, %s]}`, hdrTestMastering, hdrTestLightLevel))
+	sideData, err := ffmpeg.ReadHDRSideData(frame.SideDataList)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := hdrTestStream(t, "{"+hdrTestPQColors+"}")
+	run := func(hdr hdrSource, debug bool) (lines []string, tempDir string) {
+		t.Helper()
+		var out bytes.Buffer
+		previous := liveterm.Output
+		liveterm.Output = &out
+		tempDir = t.TempDir()
+		verifyHDRMetadata(ctx, clip, hdr, source, "", tempDir, debug)
+		liveterm.Output = previous
+		for line := range strings.SplitSeq(strings.TrimSpace(out.String()), "\n") {
+			if line != "" {
+				lines = append(lines, line)
+			}
+		}
+		return
+	}
+	lines, tempDir := run(hdrSource{pq: true, sideData: sideData}, false)
+	if want := []string{
+		"WARNING: output mastering display in its bitstream (none) does not match the source (R(0.68,0.32) G(0.265,0.69) B(0.15,0.06) WP(0.3127,0.329) L(1000,0.005))",
+		"WARNING: output content light level in its bitstream (none) does not match the source (MaxCLL 1000, MaxFALL 400 cd/m²)",
+	}; !slices.Equal(lines, want) {
+		t.Errorf("PQ: want the lines %q, got %q", want, lines)
+	}
+	if left, err := os.ReadDir(tempDir); err != nil || len(left) != 0 {
+		t.Errorf("PQ: want the directory of the first packet left empty, got %d files (%v)", len(left), err)
+	}
+	if lines, _ := run(hdrSource{}, true); len(lines) != 0 {
+		t.Errorf("SDR: want nothing read nor printed, got %q", lines)
+	}
+}
+
 // TestRemuxSaysTheOriginalColors runs the remux command for real onto an original declaring the
 // limited range, BT.2020's matrix and primaries and PQ's transfer: given a new video declaring
 // none of the four, the output declares the original's and the command says so, one line each;
@@ -778,14 +938,15 @@ func finalVMAFLines(log string) (lines []string) {
 // libvmaf runs the HDR models, a clip declaring the PQ transfer, BT.2020's primaries and matrix, a
 // mastering display and a light level is encoded whole: status 0, the HDR model of its height
 // selected and tagged, the output keeping the source's mastering display and light level, no pass
-// measuring an HDR model's score and the banding at once, and the final VMAF measuring the banding
-// read with the PQ transfer in a pass of its own. Without them (ffmpeg 9.0.2), that clip is refused
+// measuring an HDR model's score and the banding at once, the final VMAF measuring the banding read
+// with the PQ transfer in a pass of its own, and the end check of the HDR metadata reading the
+// output's bitstream and saying nothing. Without them (ffmpeg 9.0.2), that clip is refused
 // with what the HDR models need, before its scenes are detected and its master written. On either
 // build, refused before anything is written, naming the file: a clip declaring HLG's transfer, and
 // the PQ clip with an SDR model forced, a v1 one and a v0 one; with the HDR models, a clip declaring
 // BT.709's transfer with an HDR model forced. Each refusal leaves the temporary directory of the
 // run gone with nothing said of it, and no output. The BT.709 clip, nothing forced, completes
-// without a word of HDR.
+// without a word of HDR, nothing of its HDR side data read, at the start nor at the end.
 func TestEncodeRefusesHDR(t *testing.T) {
 	encodeTools(t)
 	hdr := hdrModelsRun(t)
@@ -894,11 +1055,26 @@ func TestEncodeRefusesHDR(t *testing.T) {
 			t.Errorf("PQ: want the output keeping the mastering display %s and the light level %s, got %s and %s",
 				source.MasteringDisplay, source.LightLevel, got.MasteringDisplay, got.LightLevel)
 		}
+		// the end check of the HDR metadata read the output's bitstream, and found nothing to say
+		if !strings.Contains(log, "Copy the first packet to a raw stream") {
+			t.Errorf("PQ: want the output's bitstream read by the end check, got\n%s", log)
+		}
+		for line := range strings.SplitSeq(log, "\n") {
+			if strings.Contains(line, "WARNING: output") || strings.Contains(line, "HDR metadata") {
+				t.Errorf("PQ: want nothing said of the output's metadata, got %q", line)
+			}
+		}
 	}
 	// the control
 	log, work, err := run(sdr)
 	if err != nil {
 		t.Fatalf("the clip declaring BT.709's transfer: want the run completed, got %s\n%s", err, log)
+	}
+	// nothing of its HDR side data is read, at the start (checkHDRSource) nor at the end (verifyHDRMetadata)
+	for _, read := range []string{"Read the first keyframe's side data", "Copy the first packet to a raw stream"} {
+		if strings.Contains(log, read) {
+			t.Errorf("the clip declaring BT.709's transfer: want no %q, got\n%s", read, log)
+		}
 	}
 	// "HDR" alone is in the name of the test, which the paths of the log hold
 	if strings.Contains(log, " HDR") || strings.Contains(log, "hdr_vmaf") || strings.Contains(log, "(PQ)") || !strings.Contains(log, "Detecting scenes") {

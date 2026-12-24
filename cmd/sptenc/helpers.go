@@ -1308,6 +1308,145 @@ func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *f
 	return nil
 }
 
+// verifyHDRMetadata checks the HDR metadata of the output of a PQ encode, and warns via
+// liveprogress.Bypass of every difference with the source's, one line each naming what differs and
+// where: the mastering display and the light level the output declares in its container (the side
+// data of its video stream) and in its bitstream (see ffmpeg.BitstreamSideData), and the matrix, the
+// transfer and the primaries its bitstream declares. Nothing is printed when they agree. The source
+// is what checkHDRSource read of it (hdr: its first keyframe's mastering display and light level,
+// its stream's filling in, see ffmpeg.FrameThenStream), the first segment for a pre-split directory,
+// and its colours those the passes of the run take (see hdrSource.vmafPQ: rgbMatrix is the matrix
+// of the conversion of an RGB source). tempDir is where the first packet of the output is copied.
+// For an SDR source (hdr.pq false) nothing is read and nothing is printed.
+//
+// # WHY THE CONTAINER AND THE BITSTREAM APART
+//
+// Copied to a raw stream, the video of the output keeps what its bitstream declares and nothing of
+// its Matroska container, and a decoded frame of the output shows the container's values where its
+// bitstream holds none (see ffmpeg.BitstreamSideData): read from a decoded frame, an av1_nvenc
+// encode, which writes them in the container alone, would pass. The container is read from
+// the side data of the stream alone, the bitstream from a raw copy of its first keyframe, and each
+// is compared with the source.
+//
+// # WHY THE VALUES ARE SAID AS THEY ARE READ
+//
+// A mastering display and a light level of zeros count as none (see ffmpeg.MasteringDisplay.None
+// and ffmpeg.LightLevel.None), but a warning says which one it read: hevc_nvenc wrote a mastering
+// display SEI of zeros, which ffprobe reads as an entry holding no value, and a light level SEI of 0
+// and 0, where the source declared both (see hdrStaticMetadataRefusal); "none" says the place holds
+// no entry at all.
+func verifyHDRMetadata(ctx context.Context, outputPath string, hdr hdrSource, sourceStream *ffmpeg.FFProbeBinaryStream,
+	rgbMatrix ffmpeg.YUVMatrix, tempDir string, debug bool) {
+	if !hdr.pq {
+		return
+	}
+	bypass := liveprogress.Bypass()
+	outputStats, err := getStreamsInfos(ctx, outputPath, debug)
+	if err != nil {
+		fmt.Fprintf(bypass, "WARNING: could not verify the output's HDR metadata: %s\n", err)
+		return
+	}
+	outStream := outputStats.VideoTrackSkippingCovers()
+	if outStream == nil {
+		fmt.Fprintf(bypass, "WARNING: output file has no video stream, can not verify its HDR metadata\n")
+		return
+	}
+	if container, err := ffmpeg.ReadHDRSideData(outStream.SideDataList); err != nil {
+		fmt.Fprintf(bypass, "WARNING: could not read the HDR metadata of the output's container: %s\n", err)
+	} else {
+		for _, warning := range hdrStaticMetadataWarnings("container", hdr.sideData, container) {
+			fmt.Fprintln(bypass, warning)
+		}
+	}
+	frame, err := ffmpeg.BitstreamSideData(ctx, ffmpeg.BitstreamSideDataConfig{
+		Path:    outputPath,
+		Codec:   outStream.CodecName,
+		TempDir: tempDir,
+		Debug: func(s string) {
+			if debug {
+				fmt.Fprintf(bypass, "DEBUG: %s\n", s)
+			}
+		},
+	})
+	if err != nil {
+		fmt.Fprintf(bypass, "WARNING: could not read the HDR metadata of the output's bitstream: %s\n", err)
+		return
+	}
+	if bitstream, err := ffmpeg.ReadHDRSideData(frame.SideDataList); err != nil {
+		fmt.Fprintf(bypass, "WARNING: could not read the HDR metadata of the output's bitstream: %s\n", err)
+	} else {
+		for _, warning := range hdrStaticMetadataWarnings("bitstream", hdr.sideData, bitstream) {
+			fmt.Fprintln(bypass, warning)
+		}
+	}
+	pq := hdr.vmafPQ(sourceStream, rgbMatrix).colors
+	bitstreamColors := declaredColors(&ffmpeg.FFProbeBinaryStream{ColorSpace: frame.ColorSpace,
+		ColorPrimaries: frame.ColorPrimaries, ColorTransfer: frame.ColorTransfer})
+	for _, warning := range bitstreamColorsWarnings(ffmpeg.Colors{Matrix: pq.Matrix, Primaries: pq.Primaries, Transfer: pq.Transfer},
+		bitstreamColors) {
+		fmt.Fprintln(bypass, warning)
+	}
+}
+
+// hdrStaticMetadataWarnings returns the warnings of verifyHDRMetadata for one place of the output
+// (place: "container" or "bitstream"), whose HDR side data is output, against the source's: one for
+// the mastering display, one for the light level, each when they differ (see
+// ffmpeg.MasteringDisplay.Equal and ffmpeg.LightLevel.Equal, which take a value of zeros for none).
+func hdrStaticMetadataWarnings(place string, source, output ffmpeg.HDRSideData) (warnings []string) {
+	if !output.MasteringDisplay.Equal(source.MasteringDisplay) {
+		warnings = append(warnings, fmt.Sprintf("WARNING: output mastering display in its %s (%s) does not match the source (%s)",
+			place, describeMasteringDisplay(output.MasteringDisplay), describeMasteringDisplay(source.MasteringDisplay)))
+	}
+	if !output.LightLevel.Equal(source.LightLevel) {
+		warnings = append(warnings, fmt.Sprintf("WARNING: output content light level in its %s (%s) does not match the source (%s)",
+			place, output.LightLevel, source.LightLevel))
+	}
+	return
+}
+
+// describeMasteringDisplay gives a mastering display as a warning of verifyHDRMetadata says it:
+// "none" when there is no entry, "no value: zeros or values out of range" for an entry holding
+// neither chromaticities nor luminances (ffmpeg's decoder drops the values of a mastering display
+// SEI that are out of range, zeros among them), its values otherwise (see
+// ffmpeg.MasteringDisplay.String).
+func describeMasteringDisplay(md *ffmpeg.MasteringDisplay) string {
+	switch {
+	case md == nil:
+		return "none"
+	case md.None():
+		return "no value: zeros or values out of range"
+	default:
+		return md.String()
+	}
+}
+
+// bitstreamColorsWarnings returns the warnings of verifyHDRMetadata for the matrix, the transfer
+// and the primaries the bitstream of the output declares (bitstream, "" for none), against the
+// source's (source), one per difference, under the names of verifyColorMetadata's lines.
+func bitstreamColorsWarnings(source, bitstream ffmpeg.Colors) (warnings []string) {
+	value := func(v string) string {
+		if v == "" {
+			return "none"
+		}
+		return v
+	}
+	for _, property := range []struct {
+		name         string
+		source, read string
+		same         func(a, b string) bool
+	}{
+		{"colorspace", source.Matrix, bitstream.Matrix, sameMatrix},
+		{"color_trc", source.Transfer, bitstream.Transfer, sameValue},
+		{"color_primaries", source.Primaries, bitstream.Primaries, sameValue},
+	} {
+		if !property.same(property.read, property.source) {
+			warnings = append(warnings, fmt.Sprintf("WARNING: output %s in its bitstream (%s) does not match the source (%s)",
+				property.name, value(property.read), value(property.source)))
+		}
+	}
+	return
+}
+
 /*
  * The frames of a pre-split directory against the original file
  */

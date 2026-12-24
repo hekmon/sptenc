@@ -65,10 +65,11 @@ func TestEncodePreSplitPixelFormat(t *testing.T) {
 // other one, and its transfer, before the frames of the segments are counted, any master or encode
 // is written or the stats cache is opened, the temporary directory of the run gone with nothing said
 // of it, and no output. Segments declaring the PQ transfer and BT.2020's primaries and matrix are
-// encoded with the HDR model of their height where libvmaf runs the HDR models, and refused with
-// what those need before their frames are counted otherwise (ffmpeg 9.0.2). Segments declaring
-// BT.709's transfer with an original file declaring PQ complete as any SDR directory: the original
-// file is not what is encoded.
+// encoded with the HDR model of their height where libvmaf runs the HDR models, the end check of the
+// HDR metadata reading the output's bitstream and saying nothing, and refused with what those
+// need before their frames are counted otherwise (ffmpeg 9.0.2). Segments declaring BT.709's
+// transfer with an original file declaring PQ complete as any SDR directory: the original file is
+// not what is encoded.
 func TestEncodePreSplitRefusesHDR(t *testing.T) {
 	encodeTools(t)
 	hdr := hdrModelsRun(t)
@@ -138,6 +139,16 @@ func TestEncodePreSplitRefusesHDR(t *testing.T) {
 		if video := stats.VideoTrack(); video == nil || video.Tags["SPTENC_VMAF_MODEL"] != string(ffmpeg.VMAFModelHDRFHD) ||
 			video.ColorTransfer != "smpte2084" {
 			t.Errorf("PQ: expected the output declaring PQ and tagged with %s, got %+v", ffmpeg.VMAFModelHDRFHD, video)
+		}
+		// the end check of the HDR metadata read the output's bitstream, against the first
+		// segment's, and found nothing to say
+		if !strings.Contains(log, "Copy the first packet to a raw stream") {
+			t.Errorf("PQ: expected the output's bitstream read by the end check, got\n%s", log)
+		}
+		for line := range strings.SplitSeq(log, "\n") {
+			if strings.Contains(line, "WARNING: output") || strings.Contains(line, "HDR metadata") {
+				t.Errorf("PQ: expected nothing said of the output's metadata, got %q", line)
+			}
 		}
 	}
 	// the original file declaring PQ, the segments BT.709's transfer: not refused
