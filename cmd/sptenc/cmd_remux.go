@@ -30,6 +30,7 @@ var remuxCommand = &cli.Command{
 		"which holds its pictures, and the original's video's only for what the new video\n" +
 		"does not declare (the matrix only between two RGB or two YUV videos); each value\n" +
 		"taken from the original is said on a line of its own.\n\n" +
+		"An interrupted run leaves no output file.\n\n" +
 		"This is the post-processing step used by the encode pipeline to graft an encoded video\n" +
 		"back onto its source container.",
 	Flags: []cli.Flag{
@@ -151,7 +152,9 @@ var remuxCommand = &cli.Command{
 			shellescape.Quote(outputPath),
 		)
 
-		// Remux
+		// Remux, the output removed when the run is interrupted from here on: ffmpeg is killed while
+		// writing it (see removeInterruptedOutput)
+		defer func() { removeInterruptedOutput(ctx, err, outputPath) }()
 		start := time.Now()
 		if err = liveRemuxSwapVideo(ctx, originalPath, newVideoPath, outputPath,
 			encodeToFlac, nil, origStats.Format.Duration, "the new video", cmd.Bool(debugFlagName)); err != nil {

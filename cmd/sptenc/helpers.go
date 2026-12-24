@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"math/big"
 	"os"
@@ -786,6 +787,24 @@ func validateOutputPath(outputPath string) error {
 		return fmt.Errorf("failed to remove the write test file: %w", err)
 	}
 	return nil
+}
+
+// removeInterruptedOutput removes outputFile when a run that started writing it returns err with its
+// context cancelled: the run is reported as interrupted (reportRunEnd), and an interrupted run leaves
+// no output file, as one interrupted before it writes the output does. What the file holds by then is
+// not the output asked for: the remux of an encode without its statistics tags, or a file ffmpeg or
+// mkvpropedit was killed while writing. validateOutputPath refused an existing outputFile, so the
+// file removed is the run's own. A run failing on its own keeps it, for inspection, and so does a
+// run returning nil, even when the signal came after its last step: it ends with status 0. A failure
+// to remove it is printed, the run's status unchanged.
+func removeInterruptedOutput(ctx context.Context, err error, outputFile string) {
+	if err == nil || ctx.Err() == nil {
+		return
+	}
+	if removeErr := os.Remove(outputFile); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+		fmt.Fprintf(liveprogress.Bypass(), "Failed to remove the output of the interrupted run %s: %s\n",
+			shellescape.Quote(outputFile), removeErr)
+	}
 }
 
 // hasAudioTracks returns true if there is at least one audio stream in the given stats.
