@@ -358,6 +358,9 @@ var encodeCommand = &cli.Command{
 			hdr               hdrSource           // what checkHDRSource found of the source (the first segment of a directory)
 			sceneCuts         *metadata.SceneCuts // how a file was cut, for its tags: none for a directory, nothing was detected
 			originalStats     ffmpeg.FFProbeStats // the original file of a directory, for the comparison of its frames (checkSegmentsFrames)
+			// the first frame of the first segment of a directory, read once for the comparison of
+			// the segments' HDR metadata (probePreSplitSegments) and for checkHDRSource
+			firstSegmentFrame func(context.Context) (ffmpeg.FFProbeFrame, error)
 		)
 		if !inputInfos.IsDir() {
 			fmt.Fprintf(bypass, "\nStarting split encoding of %s (%s) with %s.\n",
@@ -418,7 +421,7 @@ var encodeCommand = &cli.Command{
 			sceneCuts = newSceneCuts(threshold)
 			// The master, written cut into its segments: see createMasterSegments
 			if sourceTotalFrames, err = createMasterSegments(ctx, inputPath, workingDir, scenes,
-				cmd.Bool(debugFlagName), decoderCfg, sourceRGBToYUV); err != nil {
+				cmd.Bool(debugFlagName), decoderCfg, sourceRGBToYUV, ""); err != nil {
 				return fmt.Errorf("failed to create the master segments: %w", err)
 			}
 			// Build segment paths directly from known naming convention rather than
@@ -487,7 +490,8 @@ var encodeCommand = &cli.Command{
 			// probePreSplitSegments)
 			fmt.Fprintln(bypass, "Calculating total duration of segments...")
 			var fullChroma bool
-			if segmentsDurations, fullChroma, err = probePreSplitSegments(ctx, segmentsPaths, cmd.Bool(debugFlagName)); err != nil {
+			firstSegmentFrame = readOnce(firstFrameSideData(segmentsPaths[0], cmd.Bool(debugFlagName)))
+			if segmentsDurations, fullChroma, err = probePreSplitSegments(ctx, segmentsPaths, firstSegmentFrame, cmd.Bool(debugFlagName)); err != nil {
 				return
 			}
 			for _, duration := range segmentsDurations {
@@ -516,7 +520,7 @@ var encodeCommand = &cli.Command{
 			segmentsName = fmt.Sprintf("segment %s, and with it every segment of %s,",
 				shellescape.Quote(filepath.Base(segmentsPaths[0])), shellescape.Quote(filepath.Base(inputPath)))
 			if hdr, err = checkHDRSource(ctx, videoStream, segmentsName, ffmpeg.Encoder(cmd.String(encoderFlagName)),
-				ffmpeg.VMAFModel(cmd.String(vmafModelFlagName)), firstFrameSideData(segmentsPaths[0], cmd.Bool(debugFlagName))); err != nil {
+				ffmpeg.VMAFModel(cmd.String(vmafModelFlagName)), firstSegmentFrame); err != nil {
 				return
 			}
 		}

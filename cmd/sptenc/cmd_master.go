@@ -114,13 +114,11 @@ var masterCommand = &cli.Command{
 		if err != nil {
 			return
 		}
-		// the dynamic metadata of a PQ source, which the master drops (see masterDynamicMetadataWarning)
+		// the dynamic metadata of a PQ source, which the master drops (see masterDynamicMetadataWarning):
+		// said once the frames are counted, the last step that can refuse the source
 		warning, err := masterDynamicMetadataWarning(ctx, inputFilePath, videoStream, "the master", cmd.Bool(debugFlagName))
 		if err != nil {
 			return
-		}
-		if warning != "" {
-			fmt.Println(warning)
 		}
 		fmt.Printf("Creating a master of %s (%s)\n",
 			shellescape.Quote(filepath.Base(inputFilePath)),
@@ -140,7 +138,7 @@ var masterCommand = &cli.Command{
 		}
 		// create master
 		var outputFile string
-		outputFile, _, _, err = createMaster(ctx, inputFilePath, outputFilePath, cmd.Bool(debugFlagName), decoderCfg, rgbToYUV)
+		outputFile, _, _, err = createMaster(ctx, inputFilePath, outputFilePath, cmd.Bool(debugFlagName), decoderCfg, rgbToYUV, warning)
 		if err == nil {
 			fmt.Fprintf(liveprogress.Bypass(), "Master saved to: %s\n", shellescape.Quote(outputFile))
 		}
@@ -150,11 +148,17 @@ var masterCommand = &cli.Command{
 
 // createMaster counts the frames of the source then encodes its video stream to a lossless
 // FFV1 master, both with the hardware decoder of decoderCfg (software decode when none). An RGB
-// source is converted to YUV with the matrix rgbToYUV (see sourceYUVMatrix).
+// source is converted to YUV with the matrix rgbToYUV (see sourceYUVMatrix). dropped, when not
+// empty, is printed once the frames are counted and before the master is written: the warning of
+// what the master does not carry (see masterDynamicMetadataWarning), said once nothing can refuse
+// the source any more, a variable frame rate being refused by the count.
 func createMaster(ctx context.Context, inputFilePath, outputFile string, debug bool, decoderCfg ffmpeg.HWDecoderConfig,
-	rgbToYUV ffmpeg.YUVMatrix) (outputFileResult string, totalFrames int, duration time.Duration, err error) {
+	rgbToYUV ffmpeg.YUVMatrix, dropped string) (outputFileResult string, totalFrames int, duration time.Duration, err error) {
 	if totalFrames, duration, err = countMasterFrames(ctx, inputFilePath, debug, decoderCfg); err != nil {
 		return
+	}
+	if dropped != "" {
+		fmt.Fprintln(liveprogress.Bypass(), dropped)
 	}
 	// ffv1 encode
 	fmt.Fprintln(liveprogress.Bypass(), "Creating a ffv1 lossless intra frames master...")
@@ -191,7 +195,8 @@ func createMaster(ctx context.Context, inputFilePath, outputFile string, debug b
 // FFV1 master already cut at the scenes, into outputDir: the very segments createMaster then
 // Segment give, same packets and same timestamps (see ffmpeg.TestFFV1VideoMasterSegments),
 // without the master ever being on disk whole. Both with the hardware decoder of decoderCfg, and
-// an RGB source converted to YUV with the matrix rgbToYUV (see sourceYUVMatrix).
+// an RGB source converted to YUV with the matrix rgbToYUV (see sourceYUVMatrix). dropped is printed
+// once the frames are counted, as createMaster prints it.
 //
 // # WHY THIS EXISTS
 //
@@ -222,9 +227,12 @@ func createMaster(ctx context.Context, inputFilePath, outputFile string, debug b
 //     writes (seen at 24000/1001 and 60000/1001 fps): the frames and their timestamps are the
 //     same, and nothing but the progress bars reads that duration.
 func createMasterSegments(ctx context.Context, inputFilePath, outputDir string, scenes []ffmpeg.Scene, debug bool,
-	decoderCfg ffmpeg.HWDecoderConfig, rgbToYUV ffmpeg.YUVMatrix) (totalFrames int, err error) {
+	decoderCfg ffmpeg.HWDecoderConfig, rgbToYUV ffmpeg.YUVMatrix, dropped string) (totalFrames int, err error) {
 	if totalFrames, _, err = countMasterFrames(ctx, inputFilePath, debug, decoderCfg); err != nil {
 		return
+	}
+	if dropped != "" {
+		fmt.Fprintln(liveprogress.Bypass(), dropped)
 	}
 	fmt.Fprintln(liveprogress.Bypass(), "Creating the ffv1 lossless intra frames master, cut into its segments...")
 	start := time.Now()

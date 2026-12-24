@@ -31,14 +31,15 @@ var concatCommand = &cli.Command{
 		"copied. Take the audio from the original media file with the " + remuxCommand.Name + " command, after this one.\n" +
 		"Their packets are copied as they are, so every file must declare what the first one declares: its\n" +
 		"video codec, its picture size, its pixel format, its color range, matrix, primaries and transfer,\n" +
-		"and its frame rate. A file declaring anything else is refused, naming both files and what each of\n" +
-		"them declares, and nothing is written: a stream copy converts nothing, so there is no right\n" +
-		"output to make of files that differ, and the command that converts is encode. An interlaced file,\n" +
-		"a file holding no video stream, and a file whose video stream does not sit at the same index among\n" +
-		"its streams as the first file's, are refused as well: the concat demuxer matches the streams of\n" +
-		"its files by index. Only what each file declares is read and no frame is decoded here: a file\n" +
-		"whose pictures do not match its declarations, and a property changing inside a file, are not\n" +
-		"detected.\n\n" +
+		"for files declaring the PQ transfer the mastering display and content light level each decodes\n" +
+		"with and its Dolby Vision configuration record, and its frame rate. A file declaring anything else\n" +
+		"is refused, naming both files and what each of them declares, and nothing is written: a stream\n" +
+		"copy converts nothing, so there is no right output to make of files that differ, and the command\n" +
+		"that converts is encode. An interlaced file, a file holding no video stream, and a file whose\n" +
+		"video stream does not sit at the same index among its streams as the first file's, are refused as\n" +
+		"well: the concat demuxer matches the streams of its files by index. Only what each file declares\n" +
+		"is read, and the first frame of a PQ file: a file whose pictures do not match its declarations,\n" +
+		"and a property changing inside a file, are not detected.\n\n" +
 		"ORIGINAL FILE\n" +
 		"--" + originalFileFlagName + " is optional, and without it the difference is minimal: give it the file the\n" +
 		"segments were cut from if you want their timestamps exactly on its frames. Matroska stores the\n" +
@@ -209,6 +210,9 @@ var concatCommand = &cli.Command{
 			firstVideoStream  *ffmpeg.FFProbeBinaryStream // the video stream of the first file
 			otherStreams      bool                        // a file holds a stream that will not be copied
 		)
+		// the first frame of a PQ file, read once per file whatever the number of comparisons it
+		// takes part in (see concatSameDeclarations)
+		firstFrames := concatFirstFrames(cmd.Bool(debugFlagName))
 		fmt.Fprintln(bypass, "Counting the frames of each file...")
 		for i, path := range segmentsPaths {
 			if fileInfo, err = os.Stat(path); err != nil {
@@ -255,7 +259,7 @@ var concatCommand = &cli.Command{
 			// concatSameDeclarations)
 			if i == 0 {
 				firstVideoStream = videoStream
-			} else if err = concatSameDeclarations(path, segmentsPaths[0], videoStream, firstVideoStream); err != nil {
+			} else if err = concatSameDeclarations(ctx, path, segmentsPaths[0], videoStream, firstVideoStream, firstFrames); err != nil {
 				return
 			}
 			// The scan type of every file, the first one included: one wording covers every
@@ -333,9 +337,11 @@ var concatCommand = &cli.Command{
 // declares, and returns why the two can not be concatenated, nil when they agree: the index of its
 // video stream among its streams, its video codec, its picture size, its pixel format, its color
 // range, matrix, primaries and transfer, the HDR metadata of files declaring the PQ transfer (the
-// mastering display, the content light level and a Dolby Vision configuration record, as their
-// streams declare them), and its frame rate. video and first are the first video stream of each
-// file, path and firstPath their paths. Nothing is decoded: only what the streams declare is read.
+// mastering display and the content light level each file decodes with, and a Dolby Vision
+// configuration record), and its frame rate. video and first are the first video stream of each
+// file, path and firstPath their paths. Nothing is decoded but the first frame of a PQ file, given by
+// firstFrame (see concatFirstFrames), once the comparisons before the HDR metadata have passed: an
+// SDR file is compared on what its stream declares alone.
 //
 // # WHY EVERY FILE MUST DECLARE WHAT THE FIRST ONE DECLARES
 //
@@ -376,21 +382,38 @@ var concatCommand = &cli.Command{
 // "not declared" stays a value of its own: what a decoder assumes for an undeclared matrix is not
 // ffmpeg's rule alone.
 //
-// # WHY THE HDR METADATA OF PQ FILES ARE COMPARED, AS THEIR STREAMS DECLARE THEM
+// # WHY THE HDR METADATA OF PQ FILES ARE COMPARED, AS EACH FILE DECODES THEM
 //
 // The output's container declares the first file's mastering display, light level and Dolby Vision
 // configuration record, and a decoded frame takes its container's values where its bitstream holds
-// none (see ffmpeg.FirstFrameSideData). Measured on two PQ FFV1 files of 12 frames declaring a
-// mastering display and a light level in their Matroska colour, of 1000 and of 4000 cd/m², merged
-// by this command before it compared them: status 0, the output's stream declaring 1000, and its 24
-// frames decoded with 1000, the second file's 4000 lost (ffmpeg's master build of 2026-12,
-// N-130592). Two libx265 files holding 1000 and 4000 in their SEI alone, their streams declaring
-// none, came out with 12 frames of each, their SEI copied with their packets. So the stream is what
-// is compared, the declaration the copy writes over: a file whose values travel in its bitstream
-// keeps them whatever its container declares, and one holding them in its container alone loses
-// them unless its container declares the first file's. Reading each file's first frame would add a
-// decode per file and refuse files whose bitstream values differ, which the copy keeps. The record is
-// compared on its presence, as checkHDRSource and encode's warning read it, not on its fields.
+// none (see ffmpeg.FirstFrameSideData), while values held in the bitstream (an HEVC SEI) travel with
+// their packets. Measured on 64x64 PQ files of 12 frames (ffmpeg's master build of 2026-12,
+// N-130592), merged by this command when it compared what their streams declare alone:
+//   - Two FFV1 files declaring a mastering display and a light level in their Matroska colour, of
+//     1000 and of 4000 cd/m²: status 0, the output's stream declaring 1000 and its 24 frames decoded
+//     with 1000, the second file's 4000 lost.
+//   - Two libx265 files holding 1000 and 4000 in their SEI alone, their streams declaring none:
+//     status 0, 12 frames of each under a stream declaring none.
+//   - A libx265 file holding 1000 in its SEI alone, then one holding none anywhere: status 0, and the
+//     24 frames of the output decoded with 1000, the second file's frames, which decode with none
+//     alone, taking the first file's SEI across the join (ffmpeg's HEVC decoder).
+//   - A libx265 file given 1000 as an input option, its stream declaring 1000 and its first frame
+//     decoding with 1000, then one holding 1000 in its SEI alone: refused, the second file's stream
+//     declaring none, where the merge, compared as below, writes 24 frames decoding with 1000 under
+//     a container declaring 1000, every frame as its file decodes it alone.
+//
+// So what is compared is what each file decodes as, its first keyframe's values then its stream's
+// (see ffmpeg.FrameThenStream), as the pre-split chain compares its segments (see
+// probePreSplitSegments): files that decode alike keep their values in the merge, the first file's
+// container being true of all of them. The refusal says where each file holds the value it decodes
+// with, on its first frame or in its stream. That costs one ffprobe start decoding one frame per PQ
+// file, the first file's read once: 0.03 s for a libx265 file of 48 frames of 3840x2160 (the same
+// build, a Ryzen 9 9950X3D under WSL2, the file in the page cache).
+//
+// The configuration record is compared on its profile and the compatibility of its base layer: the
+// output carries the first file's record, which describes the whole stream (a profile 7 record
+// describes an enhancement layer that a profile 8 file does not have). An RPU and HDR10+ are not
+// compared: they travel with the packets of each frame.
 //
 // One rule on the whole pixel format, not on the bit depth alone: ffprobe gives no bit depth for
 // HEVC, and a rule on the depth alone would accept yuv422p10le among yuv420p10le, which corrupts
@@ -411,12 +434,13 @@ var concatCommand = &cli.Command{
 //   - A frame rate that can not be read is refused, as a difference is: nothing can be said of
 //     the file's duration either.
 //   - Two files declaring the same properties can still hold parameter sets (SPS/PPS) that
-//     disagree, and nothing here would show it: no packet is read.
+//     disagree, and nothing here would show it: no packet is read but the first frame of a PQ file.
 //   - A file holding more than one video stream is compared on its first that is not a cover,
 //     which is the one the output holds, the mapping taking the stream at its index (see
 //     ffmpeg.ConcatConfig.VideoStreamIndex): its other video streams, its covers included, are left
 //     behind like its audio, and the line naming the streams that are not copied says so.
-func concatSameDeclarations(path, firstPath string, video, first *ffmpeg.FFProbeBinaryStream) error {
+func concatSameDeclarations(ctx context.Context, path, firstPath string, video, first *ffmpeg.FFProbeBinaryStream,
+	firstFrame func(ctx context.Context, path string) (ffmpeg.FFProbeFrame, error)) error {
 	var (
 		name        = shellescape.Quote(filepath.Base(path))
 		firstName   = shellescape.Quote(filepath.Base(firstPath))
@@ -424,16 +448,6 @@ func concatSameDeclarations(path, firstPath string, video, first *ffmpeg.FFProbe
 		firstColors = declaredColors(first)
 	)
 	sameRate, rateErr := core.SameFrameRate(video.RFrameRate, first.RFrameRate)
-	// the HDR metadata the streams declare, read for PQ files alone (see WHY THE HDR METADATA OF PQ
-	// FILES ARE COMPARED, AS THEIR STREAMS DECLARE THEM): an SDR file is compared as it always was
-	var hdr, firstHDR ffmpeg.HDRSideData
-	var hdrErr error
-	pq := firstColors.Transfer == "smpte2084"
-	if pq {
-		if firstHDR, hdrErr = ffmpeg.ReadHDRSideData(first.SideDataList); hdrErr == nil {
-			hdr, hdrErr = ffmpeg.ReadHDRSideData(video.SideDataList)
-		}
-	}
 	// how the value of a property reads in a sentence, an absent one included: "hevc video",
 	// "no video codec", "64x64 pictures", "the bt709 matrix", "no matrix"
 	codec := func(value ffmpeg.CodecName) string {
@@ -492,24 +506,15 @@ func concatSameDeclarations(path, firstPath string, video, first *ffmpeg.FFProbe
 	case colors.Transfer != firstColors.Transfer:
 		return fmt.Errorf("%s declares %s where %s declares %s: the files of a directory must all declare the same transfer",
 			name, declares("transfer", colors.Transfer), firstName, declares("transfer", firstColors.Transfer))
-	// every file declares the first one's transfer by now
-	case pq && hdrErr != nil:
-		return fmt.Errorf("can not compare the HDR metadata of %s with %s's: %w", name, firstName, hdrErr)
-	case pq && !hdr.MasteringDisplay.Equal(firstHDR.MasteringDisplay):
-		return fmt.Errorf("%s declares %s where %s declares %s: the files of a directory must all declare the same mastering display",
-			name, declaresMasteringDisplay(hdr.MasteringDisplay), firstName, declaresMasteringDisplay(firstHDR.MasteringDisplay))
-	case pq && !hdr.LightLevel.Equal(firstHDR.LightLevel):
-		return fmt.Errorf("%s declares %s where %s declares %s: the files of a directory must all declare the same content light level",
-			name, declaresLightLevel(hdr.LightLevel), firstName, declaresLightLevel(firstHDR.LightLevel))
-	case pq && (hdr.DolbyVision != nil) != (firstHDR.DolbyVision != nil):
-		record := func(data ffmpeg.HDRSideData) string {
-			if data.DolbyVision == nil {
-				return "no Dolby Vision configuration record"
-			}
-			return "a Dolby Vision configuration record"
+	// every file declares the first one's transfer by now: the HDR metadata of PQ files (see WHY THE
+	// HDR METADATA OF PQ FILES ARE COMPARED, AS EACH FILE DECODES THEM), an SDR file being compared
+	// as it always was
+	case firstColors.Transfer == "smpte2084":
+		if err := concatHDRDifference(ctx, path, firstPath, video, first, firstFrame); err != nil {
+			return err
 		}
-		return fmt.Errorf("%s declares %s where %s declares %s: the files of a directory must all declare one, or none",
-			name, record(hdr), firstName, record(firstHDR))
+	}
+	switch {
 	case rateErr != nil:
 		return fmt.Errorf("can not compare the frame rate of %s with %s's: %w", name, firstName, rateErr)
 	case !sameRate:
@@ -517,6 +522,103 @@ func concatSameDeclarations(path, firstPath string, video, first *ffmpeg.FFProbe
 			name, video.RFrameRate, firstName, first.RFrameRate)
 	}
 	return nil
+}
+
+// concatHDRDifference returns why a PQ file (path, its video stream video) can not be concatenated
+// with the first file (firstPath, first), nil when they decode with the same HDR metadata: the
+// mastering display and the content light level each decodes with, its first frame's then its
+// stream's (see fileHDR), and the Dolby Vision configuration record its stream declares, on its
+// presence, its profile and the compatibility of its base layer. The first frame of each file is
+// given by firstFrame. See concatSameDeclarations, WHY THE HDR METADATA OF PQ FILES ARE COMPARED, AS
+// EACH FILE DECODES THEM. A read ended by the cancellation of the run returns its error as it is,
+// not as a file whose metadata can not be read (see countCancelled).
+func concatHDRDifference(ctx context.Context, path, firstPath string, video, first *ffmpeg.FFProbeBinaryStream,
+	firstFrame func(ctx context.Context, path string) (ffmpeg.FFProbeFrame, error)) error {
+	name, firstName := shellescape.Quote(filepath.Base(path)), shellescape.Quote(filepath.Base(firstPath))
+	read := func(path, name string, video *ffmpeg.FFProbeBinaryStream) (fileHDR, error) {
+		file, err := readFileHDR(ctx, video, func(ctx context.Context) (ffmpeg.FFProbeFrame, error) {
+			return firstFrame(ctx, path)
+		})
+		if err != nil && !countCancelled(ctx, err) {
+			err = fmt.Errorf("can not read the HDR metadata of %s, which is compared with the other files': %w", name, err)
+		}
+		return file, err
+	}
+	firstFile, err := read(firstPath, firstName, first)
+	if err != nil {
+		return err
+	}
+	file, err := read(path, name, video)
+	if err != nil {
+		return err
+	}
+	decoded, firstDecoded := file.decoded(), firstFile.decoded()
+	switch {
+	case !decoded.MasteringDisplay.Equal(firstDecoded.MasteringDisplay):
+		return fmt.Errorf("%s holds %s where %s holds %s: the files of a directory must all decode with the same mastering display",
+			name, heldMasteringDisplay(file), firstName, heldMasteringDisplay(firstFile))
+	case !decoded.LightLevel.Equal(firstDecoded.LightLevel):
+		return fmt.Errorf("%s holds %s where %s holds %s: the files of a directory must all decode with the same content light level",
+			name, heldLightLevel(file), firstName, heldLightLevel(firstFile))
+	case (decoded.DolbyVision != nil) != (firstDecoded.DolbyVision != nil) || !sameDolbyVisionRecord(decoded.DolbyVision, firstDecoded.DolbyVision):
+		record := func(record *ffmpeg.DolbyVisionRecord) string {
+			if record == nil {
+				return "no Dolby Vision configuration record"
+			}
+			return fmt.Sprintf("a Dolby Vision configuration record of profile %d, compatibility %d", record.Profile, record.BLCompatibilityID)
+		}
+		return fmt.Errorf("%s declares %s where %s declares %s: the files of a directory must all declare the same Dolby Vision profile and compatibility, or no record",
+			name, record(decoded.DolbyVision), firstName, record(firstDecoded.DolbyVision))
+	}
+	return nil
+}
+
+// heldMasteringDisplay gives how the mastering display a file decodes with reads in a sentence, with
+// where the file holds it (see heldWhere): "the mastering display R(0.68,0.32) … L(1000,0.005) (on
+// its first frame, its stream declaring none)".
+func heldMasteringDisplay(file fileHDR) string {
+	frame, stream := file.frame.MasteringDisplay, file.stream.MasteringDisplay
+	return declaresMasteringDisplay(file.decoded().MasteringDisplay) + " " + heldWhere(frame.None(), stream.None(), frame.Equal(stream))
+}
+
+// heldLightLevel gives how the content light level a file decodes with reads in a sentence, with
+// where the file holds it (see heldWhere).
+func heldLightLevel(file fileHDR) string {
+	frame, stream := file.frame.LightLevel, file.stream.LightLevel
+	return declaresLightLevel(file.decoded().LightLevel) + " " + heldWhere(frame.None(), stream.None(), frame.Equal(stream))
+}
+
+// heldWhere says where a file holds the value of one kind it decodes with: on its first frame
+// (frameNone false), in its stream (streamNone false), both holding the same value (same) or not.
+// The first frame's value is the one it decodes with (see ffmpeg.FrameThenStream).
+func heldWhere(frameNone, streamNone, same bool) string {
+	switch {
+	case frameNone && streamNone:
+		return "(neither on its first frame nor in its stream)"
+	case frameNone:
+		return "(in its stream, its first frame holding none)"
+	case streamNone:
+		return "(on its first frame, its stream declaring none)"
+	case same:
+		return "(on its first frame and in its stream)"
+	}
+	return "(on its first frame, its stream declaring another)"
+}
+
+// concatFirstFrames returns the reader of the first frame of the files of a concat run (see
+// firstFrameSideData), its command line printed with debug: each file is read once, the first file
+// being compared with every other one. Not safe for concurrent use: the files are compared one
+// after the other.
+func concatFirstFrames(debug bool) func(ctx context.Context, path string) (ffmpeg.FFProbeFrame, error) {
+	readers := map[string]func(context.Context) (ffmpeg.FFProbeFrame, error){}
+	return func(ctx context.Context, path string) (ffmpeg.FFProbeFrame, error) {
+		read, found := readers[path]
+		if !found {
+			read = readOnce(firstFrameSideData(path, debug))
+			readers[path] = read
+		}
+		return read(ctx)
+	}
 }
 
 // concatSnapFrameRate returns the frame rate the video timestamps of files concatenated in

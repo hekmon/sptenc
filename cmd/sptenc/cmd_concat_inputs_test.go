@@ -19,6 +19,16 @@ import (
 // testsrc2 at 24 fps, the picture size and the frame rate being the source's.
 const concatSource = "testsrc2=size=64x64:rate=24/1:duration=0.5"
 
+// sameDeclarations is concatSameDeclarations given files that declare no PQ transfer: a file whose
+// first frame is read fails the test, an SDR file being compared on what its stream declares alone.
+func sameDeclarations(t *testing.T, path, firstPath string, video, first *ffmpeg.FFProbeBinaryStream) error {
+	t.Helper()
+	return concatSameDeclarations(t.Context(), path, firstPath, video, first, func(_ context.Context, read string) (ffmpeg.FFProbeFrame, error) {
+		t.Errorf("the first frame of %s was read, comparing files that declare no PQ transfer", read)
+		return ffmpeg.FFProbeFrame{}, fmt.Errorf("the first frame of %s was read", read)
+	})
+}
+
 // concatSourceOf is concatSource of another picture size and frame rate.
 func concatSourceOf(width, height int, rate string) string {
 	return "testsrc2=size=" + strconv.Itoa(width) + "x" + strconv.Itoa(height) + ":rate=" + rate + ":duration=0.5"
@@ -213,22 +223,22 @@ func TestConcatVideoCodec(t *testing.T) {
 	if ffv1.CodecName != "ffv1" || mpeg4.CodecName != "mpeg4" {
 		t.Fatalf("the files declare %q and %q, want ffv1 and mpeg4", ffv1.CodecName, mpeg4.CodecName)
 	}
-	if err := concatSameDeclarations(mpeg4Path, mpeg4Path, mpeg4, mpeg4); err != nil {
+	if err := sameDeclarations(t, mpeg4Path, mpeg4Path, mpeg4, mpeg4); err != nil {
 		t.Errorf("two files of one codec: %s", err)
 	}
 	refusal := "seg_02.mkv holds mpeg4 video where seg_01.mkv holds ffv1 video: the files of a directory must all hold the same video codec"
-	if err := concatSameDeclarations(mpeg4Path, ffv1Path, mpeg4, ffv1); err == nil || !strings.Contains(err.Error(), refusal) {
+	if err := sameDeclarations(t, mpeg4Path, ffv1Path, mpeg4, ffv1); err == nil || !strings.Contains(err.Error(), refusal) {
 		t.Errorf("want %q, got %v", refusal, err)
 	}
 	declaring := func(codec ffmpeg.CodecName) *ffmpeg.FFProbeBinaryStream {
 		return &ffmpeg.FFProbeBinaryStream{CodecName: codec, Width: 64, Height: 64, PixFmt: "yuv420p",
 			ColorRange: "tv", RFrameRate: "24/1"}
 	}
-	if err := concatSameDeclarations("b.mkv", "a.mkv", declaring("mpeg4"), declaring("")); err != nil {
+	if err := sameDeclarations(t, "b.mkv", "a.mkv", declaring("mpeg4"), declaring("")); err != nil {
 		t.Errorf("the first file declaring no codec: %s", err)
 	}
 	refusal = "b.mkv holds no video codec where a.mkv holds ffv1 video"
-	if err := concatSameDeclarations("b.mkv", "a.mkv", declaring(""), declaring("ffv1")); err == nil || !strings.Contains(err.Error(), refusal) {
+	if err := sameDeclarations(t, "b.mkv", "a.mkv", declaring(""), declaring("ffv1")); err == nil || !strings.Contains(err.Error(), refusal) {
 		t.Errorf("want %q, got %v", refusal, err)
 	}
 }
@@ -251,7 +261,7 @@ func TestConcatPictureSize(t *testing.T) {
 	squarePath, square := sized("seg_01.mkv", 64, 64)
 	shorterPath, shorter := sized("seg_02.mkv", 64, 48)
 	narrowerPath, narrower := sized("seg_03.mkv", 48, 64)
-	if err := concatSameDeclarations(squarePath, squarePath, square, square); err != nil {
+	if err := sameDeclarations(t, squarePath, squarePath, square, square); err != nil {
 		t.Errorf("two files of one size: %s", err)
 	}
 	for _, tc := range []struct {
@@ -262,7 +272,7 @@ func TestConcatPictureSize(t *testing.T) {
 		{shorterPath, shorter, "seg_02.mkv holds 64x48 pictures where seg_01.mkv holds 64x64 pictures: the files of a directory must all have the same picture size"},
 		{narrowerPath, narrower, "seg_03.mkv holds 48x64 pictures where seg_01.mkv holds 64x64 pictures: the files of a directory must all have the same picture size"},
 	} {
-		if err := concatSameDeclarations(tc.path, squarePath, tc.video, square); err == nil || !strings.Contains(err.Error(), tc.refusal) {
+		if err := sameDeclarations(t, tc.path, squarePath, tc.video, square); err == nil || !strings.Contains(err.Error(), tc.refusal) {
 			t.Errorf("want %q, got %v", tc.refusal, err)
 		}
 	}
@@ -270,11 +280,11 @@ func TestConcatPictureSize(t *testing.T) {
 		return &ffmpeg.FFProbeBinaryStream{CodecName: "ffv1", Width: width, Height: height, PixFmt: "yuv420p",
 			ColorRange: "tv", RFrameRate: "24/1"}
 	}
-	if err := concatSameDeclarations("b.mkv", "a.mkv", declaring(64, 64), declaring(0, 0)); err != nil {
+	if err := sameDeclarations(t, "b.mkv", "a.mkv", declaring(64, 64), declaring(0, 0)); err != nil {
 		t.Errorf("the first file declaring no picture size: %s", err)
 	}
 	refusal := "b.mkv holds no picture size where a.mkv holds 64x64 pictures"
-	if err := concatSameDeclarations("b.mkv", "a.mkv", declaring(0, 64), declaring(64, 64)); err == nil || !strings.Contains(err.Error(), refusal) {
+	if err := sameDeclarations(t, "b.mkv", "a.mkv", declaring(0, 64), declaring(64, 64)); err == nil || !strings.Contains(err.Error(), refusal) {
 		t.Errorf("want %q, got %v", refusal, err)
 	}
 }
@@ -297,7 +307,7 @@ func TestConcatPixelFormat(t *testing.T) {
 	eightBitPath, eightBit := format("seg_02.mkv", "yuv420p")
 	fullChromaPath, fullChroma := format("seg_03.mkv", "yuv444p10le")
 	rgbPath, rgb := format("seg_04.mkv", "gbrp10le")
-	if err := concatSameDeclarations(tenBitPath, tenBitPath, tenBit, tenBit); err != nil {
+	if err := sameDeclarations(t, tenBitPath, tenBitPath, tenBit, tenBit); err != nil {
 		t.Errorf("two files of one pixel format: %s", err)
 	}
 	for _, tc := range []struct {
@@ -309,7 +319,7 @@ func TestConcatPixelFormat(t *testing.T) {
 		{fullChromaPath, fullChroma, "seg_03.mkv holds yuv444p10le pictures where seg_01.mkv holds yuv420p10le pictures: the files of a directory must all hold the same pixel format"},
 		{rgbPath, rgb, "seg_04.mkv holds gbrp10le pictures where seg_01.mkv holds yuv420p10le pictures: the files of a directory must all hold the same pixel format"},
 	} {
-		if err := concatSameDeclarations(tc.path, tenBitPath, tc.video, tenBit); err == nil || !strings.Contains(err.Error(), tc.refusal) {
+		if err := sameDeclarations(t, tc.path, tenBitPath, tc.video, tenBit); err == nil || !strings.Contains(err.Error(), tc.refusal) {
 			t.Errorf("want %q, got %v", tc.refusal, err)
 		}
 	}
@@ -317,11 +327,11 @@ func TestConcatPixelFormat(t *testing.T) {
 		return &ffmpeg.FFProbeBinaryStream{CodecName: "ffv1", Width: 64, Height: 64, PixFmt: pixFmt,
 			ColorRange: "tv", RFrameRate: "24/1"}
 	}
-	if err := concatSameDeclarations("b.mkv", "a.mkv", declaring("yuv420p"), declaring("")); err != nil {
+	if err := sameDeclarations(t, "b.mkv", "a.mkv", declaring("yuv420p"), declaring("")); err != nil {
 		t.Errorf("the first file declaring no pixel format: %s", err)
 	}
 	refusal := "b.mkv holds no pixel format where a.mkv holds yuv420p pictures"
-	if err := concatSameDeclarations("b.mkv", "a.mkv", declaring(""), declaring("yuv420p")); err == nil || !strings.Contains(err.Error(), refusal) {
+	if err := sameDeclarations(t, "b.mkv", "a.mkv", declaring(""), declaring("yuv420p")); err == nil || !strings.Contains(err.Error(), refusal) {
 		t.Errorf("want %q, got %v", refusal, err)
 	}
 }
@@ -350,7 +360,7 @@ func TestConcatColorRange(t *testing.T) {
 		if files[0] == limitedMPEG4Path {
 			video, first = limitedMPEG4, noRange
 		}
-		if err := concatSameDeclarations(files[0], files[1], video, first); err != nil {
+		if err := sameDeclarations(t, files[0], files[1], video, first); err != nil {
 			t.Errorf("%s against %s: %s", filepath.Base(files[0]), filepath.Base(files[1]), err)
 		}
 	}
@@ -363,7 +373,7 @@ func TestConcatColorRange(t *testing.T) {
 		{fullMPEG4Path, noRangePath, fullMPEG4, noRange, "seg_04.mkv declares the pc color range where seg_03.mp4 declares no color range: the files of a directory must all declare the same color range, a file declaring none being read as limited (tv)", ""},
 		{noRangePath, fullMPEG4Path, noRange, fullMPEG4, "seg_03.mp4 declares no color range where seg_04.mkv declares the pc color range: the files of a directory must all declare the same color range, a file declaring none being read as limited (tv)", ""},
 	} {
-		err := concatSameDeclarations(tc.path, tc.firstPath, tc.video, tc.first)
+		err := sameDeclarations(t, tc.path, tc.firstPath, tc.video, tc.first)
 		if err == nil || !strings.Contains(err.Error(), tc.refusal) {
 			t.Errorf("want %q, got %v", tc.refusal, err)
 			continue
@@ -432,7 +442,7 @@ func TestConcatColorDescription(t *testing.T) {
 		{{reservedPath, reserved}, {undeclaredPath, undeclared}},
 		{{undeclaredPath, undeclared}, {reservedPath, reserved}},
 	} {
-		if err := concatSameDeclarations(pair[0].path, pair[1].path, pair[0].video, pair[1].video); err != nil {
+		if err := sameDeclarations(t, pair[0].path, pair[1].path, pair[0].video, pair[1].video); err != nil {
 			t.Errorf("%s against %s: %s", filepath.Base(pair[0].path), filepath.Base(pair[1].path), err)
 		}
 	}
@@ -455,7 +465,7 @@ func TestConcatColorDescription(t *testing.T) {
 			{{reservedAV1Path, reservedAV1}, {undeclaredAV1Path, undeclaredAV1}},
 			{{undeclaredAV1Path, undeclaredAV1}, {reservedAV1Path, reservedAV1}},
 		} {
-			if err := concatSameDeclarations(pair[0].path, pair[1].path, pair[0].video, pair[1].video); err != nil {
+			if err := sameDeclarations(t, pair[0].path, pair[1].path, pair[0].video, pair[1].video); err != nil {
 				t.Errorf("%s against %s: %s", filepath.Base(pair[0].path), filepath.Base(pair[1].path), err)
 			}
 		}
@@ -471,7 +481,7 @@ func TestConcatColorDescription(t *testing.T) {
 		{primariesPath, plainPath, primaries, plain, "seg_05.mkv declares smpte170m primaries where seg_01.mkv declares no primaries: the files of a directory must all declare the same primaries"},
 		{transferPath, plainPath, transfer, plain, "seg_06.mkv declares the smpte170m transfer where seg_01.mkv declares no transfer: the files of a directory must all declare the same transfer"},
 	} {
-		if err := concatSameDeclarations(tc.path, tc.firstPath, tc.video, tc.first); err == nil || !strings.Contains(err.Error(), tc.refusal) {
+		if err := sameDeclarations(t, tc.path, tc.firstPath, tc.video, tc.first); err == nil || !strings.Contains(err.Error(), tc.refusal) {
 			t.Errorf("want %q, got %v", tc.refusal, err)
 		}
 	}
@@ -503,18 +513,18 @@ func TestConcatFrameRate(t *testing.T) {
 		t.Fatalf("the files declare %q, %q, %q and %q, want 24/1, 25/1, 60000/1001 and 19001/317",
 			at24.RFrameRate, at25.RFrameRate, exact.RFrameRate, rounded.RFrameRate)
 	}
-	if err := concatSameDeclarations(roundedPath, exactPath, rounded, exact); err != nil {
+	if err := sameDeclarations(t, roundedPath, exactPath, rounded, exact); err != nil {
 		t.Errorf("Matroska's approximation against the exact rate: %s", err)
 	}
 	refusal := "seg_02.mkv is at 25/1 fps where seg_01.mkv is at 24/1 fps: the files of a directory must all be at the same frame rate"
-	if err := concatSameDeclarations(at25Path, at24Path, at25, at24); err == nil || !strings.Contains(err.Error(), refusal) {
+	if err := sameDeclarations(t, at25Path, at24Path, at25, at24); err == nil || !strings.Contains(err.Error(), refusal) {
 		t.Errorf("want %q, got %v", refusal, err)
 	}
 	// a rate that can not be read, which no file written here declares
 	unreadable := &ffmpeg.FFProbeBinaryStream{CodecName: "ffv1", Width: 64, Height: 64, PixFmt: "yuv420p",
 		ColorRange: "tv", RFrameRate: "0/0"}
 	refusal = "can not compare the frame rate of b.mkv with a.mkv's"
-	if err := concatSameDeclarations("b.mkv", "a.mkv", unreadable, at24); err == nil || !strings.Contains(err.Error(), refusal) {
+	if err := sameDeclarations(t, "b.mkv", "a.mkv", unreadable, at24); err == nil || !strings.Contains(err.Error(), refusal) {
 		t.Errorf("want %q, got %v", refusal, err)
 	}
 	// The tolerance of core.SameFrameRate is relative to its second argument, so a pair whose
@@ -530,11 +540,11 @@ func TestConcatFrameRate(t *testing.T) {
 		slower = "24/1"
 		faster = "2400240012/100000000"
 	)
-	if err := concatSameDeclarations("b.mkv", "a.mkv", straddling(slower), straddling(faster)); err != nil {
+	if err := sameDeclarations(t, "b.mkv", "a.mkv", straddling(slower), straddling(faster)); err != nil {
 		t.Errorf("%s among files at %s: %s", slower, faster, err)
 	}
 	refusal = "b.mkv is at " + faster + " fps where a.mkv is at " + slower + " fps: the files of a directory must all be at the same frame rate"
-	if err := concatSameDeclarations("b.mkv", "a.mkv", straddling(faster), straddling(slower)); err == nil || !strings.Contains(err.Error(), refusal) {
+	if err := sameDeclarations(t, "b.mkv", "a.mkv", straddling(faster), straddling(slower)); err == nil || !strings.Contains(err.Error(), refusal) {
 		t.Errorf("want %q, got %v", refusal, err)
 	}
 	// Two rates 8.3e-5 away from 24 fps, on either side: each is the original file's rate up to the
@@ -676,7 +686,7 @@ func TestConcatRefusalOrder(t *testing.T) {
 	// first file is refused on the index
 	elsewhere := breaking(1)
 	elsewhere.Index = first.Index + 1
-	if err := concatSameDeclarations("b.mkv", "a.mkv", elsewhere, first); err == nil ||
+	if err := sameDeclarations(t, "b.mkv", "a.mkv", elsewhere, first); err == nil ||
 		!strings.Contains(err.Error(), "must all hold their video at the same index") {
 		t.Errorf("want the index of the video stream refused first, got %v", err)
 	}
@@ -684,7 +694,7 @@ func TestConcatRefusalOrder(t *testing.T) {
 		"the same video codec", "the same picture size", "the same pixel format", "the same color range",
 		"the same matrix", "the same primaries", "the same transfer", "the same frame rate",
 	} {
-		err := concatSameDeclarations("b.mkv", "a.mkv", breaking(step+1), first)
+		err := sameDeclarations(t, "b.mkv", "a.mkv", breaking(step+1), first)
 		if err == nil {
 			t.Errorf("step %d: the file was expected to be refused", step+1)
 			continue

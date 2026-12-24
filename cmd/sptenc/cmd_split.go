@@ -173,15 +173,13 @@ var splitCommand = &cli.Command{
 		}
 		// The dynamic metadata of a PQ source, which the master the segments are cut from drops (see
 		// masterDynamicMetadataWarning): a list of the scenes writes nothing, and a master given is
-		// cut as it is
+		// cut as it is. Said once the frames are counted (see createMasterSegments): the detection
+		// and the count can still refuse the source
+		var dropped string
 		if !cmd.Bool(listScenesFlagName) && !cmd.Bool(masterFlagName) {
-			var warning string
-			if warning, err = masterDynamicMetadataWarning(ctx, inputFilePath, videoStream,
+			if dropped, err = masterDynamicMetadataWarning(ctx, inputFilePath, videoStream,
 				"the master its segments are cut from", cmd.Bool(debugFlagName)); err != nil {
 				return
-			}
-			if warning != "" {
-				fmt.Fprintln(bypass, warning)
 			}
 		}
 		duration := stats.Format.Duration
@@ -235,7 +233,8 @@ var splitCommand = &cli.Command{
 		outputDir := cmd.StringArg("outputdir")
 		if !cmd.Bool(masterFlagName) {
 			// The master, written cut into its segments: see createMasterSegments
-			if _, err = createMasterSegments(ctx, inputFilePath, outputDir, scenes, cmd.Bool(debugFlagName), decoderCfg, rgbToYUV); err != nil {
+			if _, err = createMasterSegments(ctx, inputFilePath, outputDir, scenes, cmd.Bool(debugFlagName), decoderCfg, rgbToYUV,
+				dropped); err != nil {
 				return fmt.Errorf("failed to create the master segments: %w", err)
 			}
 			return

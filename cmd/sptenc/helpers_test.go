@@ -2066,6 +2066,12 @@ func TestPlanVMAFColors(t *testing.T) {
 	}
 }
 
+// probeSegments is probePreSplitSegments as encode calls it: the first segment's first frame read
+// once (see readOnce).
+func probeSegments(ctx context.Context, segments []string) ([]time.Duration, bool, error) {
+	return probePreSplitSegments(ctx, segments, readOnce(firstFrameSideData(segments[0], false)), false)
+}
+
 // TestProbePreSplitSegments probes real segments: the durations of a directory whose segments agree,
 // and a directory mixing RGB and YUV segments, video codecs or pixel formats refused, whichever
 // comes first. A pixel format is compared whole: 8-bit among 10-bit, 4:4:4 among 4:2:0 and two RGB
@@ -2085,7 +2091,7 @@ func TestProbePreSplitSegments(t *testing.T) {
 		segments   []string
 		fullChroma bool
 	}{{[]string{yuv1, yuv1Again}, false}, {[]string{rgb1, rgb1Again}, false}, {[]string{full, fullAgain}, true}} {
-		durations, fullChroma, err := probePreSplitSegments(ctx, tc.segments, false)
+		durations, fullChroma, err := probeSegments(ctx, tc.segments)
 		if err != nil {
 			t.Fatalf("%v: %s", tc.segments, err)
 		}
@@ -2104,7 +2110,7 @@ func TestProbePreSplitSegments(t *testing.T) {
 		{[]string{yuv1, full}, "segment seg_05.mkv holds yuv444p10le pictures where seg_01.mkv holds yuv420p10le ones: the segments of a directory must all hold the same pixel format"},
 		{[]string{rgb1, rgb2}, "segment seg_04.mkv holds gbrp16le pictures where seg_03.mkv holds gbrp10le ones: the segments of a directory must all hold the same pixel format"},
 	} {
-		if _, _, err := probePreSplitSegments(ctx, tc.segments, false); err == nil || !strings.Contains(err.Error(), tc.refusal) {
+		if _, _, err := probeSegments(ctx, tc.segments); err == nil || !strings.Contains(err.Error(), tc.refusal) {
 			t.Errorf("want %q, got %v", tc.refusal, err)
 		}
 	}
@@ -2271,7 +2277,7 @@ func TestProbePreSplitSegmentsVideoStreamIndex(t *testing.T) {
 		t.Fatalf("the video streams of the segments sit at index %d and %d, want 0 and 1", videoFirstIndex, audioFirstIndex)
 	}
 	for _, segments := range [][]string{{videoFirst, videoFirstAgain}, {audioFirst, audioFirstAgain, audioFirstThird}} {
-		if _, _, err := probePreSplitSegments(ctx, segments, false); err != nil {
+		if _, _, err := probeSegments(ctx, segments); err != nil {
 			t.Errorf("%v: %s", segments, err)
 		}
 	}
@@ -2285,7 +2291,7 @@ func TestProbePreSplitSegmentsVideoStreamIndex(t *testing.T) {
 		{[]string{audioFirst, videoFirst, audioFirstAgain},
 			"segment seg_01.mkv holds its video as stream 0 where seg_03.mkv holds its video as stream 1" + why},
 	} {
-		if _, _, err := probePreSplitSegments(ctx, tc.segments, false); err == nil || !strings.Contains(err.Error(), tc.refusal) {
+		if _, _, err := probeSegments(ctx, tc.segments); err == nil || !strings.Contains(err.Error(), tc.refusal) {
 			t.Errorf("want %q, got %v", tc.refusal, err)
 		}
 	}
@@ -2319,7 +2325,7 @@ func TestProbePreSplitSegmentsRefusalOrder(t *testing.T) {
 		{segments: []string{yuv, rgb}, absent: "RGB, or all YUV",
 			refusal: "segment seg_03.mkv holds its video as stream 1 where seg_01.mkv holds its video as stream 0"},
 	} {
-		_, _, err := probePreSplitSegments(ctx, tc.segments, false)
+		_, _, err := probeSegments(ctx, tc.segments)
 		if err == nil || !strings.Contains(err.Error(), tc.refusal) {
 			t.Errorf("want %q, got %v", tc.refusal, err)
 			continue
@@ -2377,7 +2383,7 @@ func TestProbePreSplitSegmentsColors(t *testing.T) {
 	)
 	for _, segments := range [][]string{{plain, plainAgain}, {smpte170m, bt470bg}, {limited, noRange},
 		{undeclared, reserved}, {reserved, undeclared}} {
-		if _, _, err := probePreSplitSegments(ctx, segments, false); err != nil {
+		if _, _, err := probeSegments(ctx, segments); err != nil {
 			t.Errorf("%v: %s", segments, err)
 		}
 	}
@@ -2397,7 +2403,7 @@ func TestProbePreSplitSegmentsColors(t *testing.T) {
 			}
 		}
 		for _, segments := range [][]string{{undeclaredAV1, reservedAV1}, {reservedAV1, undeclaredAV1}} {
-			if _, _, err := probePreSplitSegments(ctx, segments, false); err != nil {
+			if _, _, err := probeSegments(ctx, segments); err != nil {
 				t.Errorf("%v: %s", segments, err)
 			}
 		}
@@ -2415,7 +2421,7 @@ func TestProbePreSplitSegmentsColors(t *testing.T) {
 		{segments: []string{plain, primaries}, refusal: "segment seg_07.mkv declares smpte170m primaries where seg_01.mkv declares no primaries: the segments of a directory must all declare the same primaries"},
 		{segments: []string{plain, transfer}, refusal: "segment seg_08.mkv declares the smpte170m transfer where seg_01.mkv declares no transfer: the segments of a directory must all declare the same transfer"},
 	} {
-		_, _, err := probePreSplitSegments(ctx, tc.segments, false)
+		_, _, err := probeSegments(ctx, tc.segments)
 		if err == nil || !strings.Contains(err.Error(), tc.refusal) {
 			t.Errorf("want %q, got %v", tc.refusal, err)
 			continue
@@ -2436,12 +2442,12 @@ func TestProbePreSplitSegmentsInterlaced(t *testing.T) {
 	progressive := testSegmentDeclaring(t, ctx, dir, "seg_01.mkv", source, "-pix_fmt", "yuv420p", "-c:v", "ffv1")
 	interlaced := testSegmentDeclaring(t, ctx, dir, "seg_02.mkv", source, "-vf", "setparams=field_mode=tff",
 		"-flags", "+ilme+ildct", "-pix_fmt", "yuv420p", "-c:v", "ffv1")
-	if _, _, err := probePreSplitSegments(ctx, []string{progressive, progressive}, false); err != nil {
+	if _, _, err := probeSegments(ctx, []string{progressive, progressive}); err != nil {
 		t.Fatalf("progressive segments: %s", err)
 	}
 	refusal := "segment seg_02.mkv: interlaced content is not supported (field order: tb)"
 	for _, segments := range [][]string{{progressive, interlaced}, {interlaced, progressive}} {
-		if _, _, err := probePreSplitSegments(ctx, segments, false); err == nil || !strings.Contains(err.Error(), refusal) {
+		if _, _, err := probeSegments(ctx, segments); err == nil || !strings.Contains(err.Error(), refusal) {
 			t.Errorf("%v: want %q, got %v", segments, refusal, err)
 		}
 	}
@@ -2465,12 +2471,12 @@ func TestProbePreSplitSegmentsFrameRate(t *testing.T) {
 	rounded := testSegmentDeclaring(t, ctx, dir, "seg_05.mp4", "testsrc2=size=64x64:rate=19001/317:duration=0.5",
 		"-pix_fmt", "yuv420p", "-c:v", "mpeg4")
 	for _, segments := range [][]string{{at24, at24Again}, {exact, rounded}} {
-		if _, _, err := probePreSplitSegments(ctx, segments, false); err != nil {
+		if _, _, err := probeSegments(ctx, segments); err != nil {
 			t.Errorf("%v: %s", segments, err)
 		}
 	}
 	refusal := "segment seg_03.mkv is at 25/1 fps where seg_01.mkv is at 24/1 fps: the segments of a directory must all be at the same frame rate"
-	if _, _, err := probePreSplitSegments(ctx, []string{at24, at24Again, at25}, false); err == nil || !strings.Contains(err.Error(), refusal) {
+	if _, _, err := probeSegments(ctx, []string{at24, at24Again, at25}); err == nil || !strings.Contains(err.Error(), refusal) {
 		t.Errorf("want %q, got %v", refusal, err)
 	}
 }
@@ -2488,12 +2494,12 @@ func TestProbePreSplitSegmentsNoVideoStream(t *testing.T) {
 	audio := testSegmentDeclaring(t, ctx, dir, "seg_03.mkv", "sine=frequency=440:duration=0.5", "-c:a", "flac")
 	refusal := "segment seg_03.mkv holds no video stream: every segment of a directory must hold one"
 	for _, segments := range [][]string{{yuv, audio}, {rgb, audio}} {
-		if _, _, err := probePreSplitSegments(ctx, segments, false); err == nil || !strings.Contains(err.Error(), refusal) {
+		if _, _, err := probeSegments(ctx, segments); err == nil || !strings.Contains(err.Error(), refusal) {
 			t.Errorf("%v: want %q, got %v", segments, refusal, err)
 		}
 	}
 	// the first segment holding no video stream, a directory this probe goes through to its end
-	if _, _, err := probePreSplitSegments(ctx, []string{audio, yuv}, false); err != nil {
+	if _, _, err := probeSegments(ctx, []string{audio, yuv}); err != nil {
 		t.Errorf("the first segment holding no video stream: %s", err)
 	}
 }
@@ -2507,7 +2513,7 @@ func TestProbePreSplitSegmentsPictureSize(t *testing.T) {
 	a, b, c := testSegmentSized(t, ctx, dir, "seg_01.mkv", 64, 64), testSegmentSized(t, ctx, dir, "seg_02.mkv", 64, 64),
 		testSegmentSized(t, ctx, dir, "seg_03.mkv", 64, 64)
 	shorter, narrower := testSegmentSized(t, ctx, dir, "seg_04.mkv", 64, 48), testSegmentSized(t, ctx, dir, "seg_05.mkv", 48, 64)
-	if _, _, err := probePreSplitSegments(ctx, []string{a, b, c}, false); err != nil {
+	if _, _, err := probeSegments(ctx, []string{a, b, c}); err != nil {
 		t.Fatalf("three segments of one size: %s", err)
 	}
 	for _, tc := range []struct {
@@ -2517,7 +2523,7 @@ func TestProbePreSplitSegmentsPictureSize(t *testing.T) {
 		{[]string{a, shorter, c}, "segment seg_04.mkv holds 64x48 pictures where seg_01.mkv holds 64x64 ones: the segments of a directory must all have the same picture size"},
 		{[]string{a, b, narrower}, "segment seg_05.mkv holds 48x64 pictures where seg_01.mkv holds 64x64 ones: the segments of a directory must all have the same picture size"},
 	} {
-		if _, _, err := probePreSplitSegments(ctx, tc.segments, false); err == nil || !strings.Contains(err.Error(), tc.refusal) {
+		if _, _, err := probeSegments(ctx, tc.segments); err == nil || !strings.Contains(err.Error(), tc.refusal) {
 			t.Errorf("want %q, got %v", tc.refusal, err)
 		}
 	}
