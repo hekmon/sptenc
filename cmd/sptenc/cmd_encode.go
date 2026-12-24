@@ -659,11 +659,16 @@ var encodeCommand = &cli.Command{
 		// Determine whether to auto-convert audio to FLAC.
 		// sourceStats was probed from either the input file (single file) or the first segment (directory).
 		// Probe originalFile directly to get the correct audio stream info in both cases.
-		var encodeToFlac bool
-		if originalStats, err := getStreamsInfos(ctx, originalFile, cmd.Bool(debugFlagName)); err == nil {
-			encodeToFlac = AllAudioTracksPCM(originalStats)
+		// The same probe gives the covers added back after the remux.
+		var (
+			encodeToFlac bool
+			coversSource *ffmpeg.FFProbeStats
+		)
+		if stats, err := getStreamsInfos(ctx, originalFile, cmd.Bool(debugFlagName)); err == nil {
+			encodeToFlac = AllAudioTracksPCM(stats)
+			coversSource = &stats
 		} else {
-			fmt.Fprintf(bypass, "WARNING: failed to probe original file for audio, skipping FLAC check: %s\n", err)
+			fmt.Fprintf(bypass, "WARNING: failed to probe original file for audio and covers, skipping FLAC check and leaving its covers out: %s\n", err)
 		}
 		if encodeToFlac {
 			fmt.Fprintf(bypass, "\tAll audio tracks are PCM, encoding to FLAC during video remuxing.\n")
@@ -687,6 +692,15 @@ var encodeCommand = &cli.Command{
 		}
 		duration = time.Since(start)
 		fmt.Fprintf(bypass, "\tRemuxed to final file %s in %s\n", shellescape.Quote(outputPath), duration.Round(time.Second))
+		// the covers of the original, which the remux leaves out (see addOriginalCovers), before the
+		// size of the output is read and its statistics are written
+		if coversSource != nil {
+			// the working directory is not kept for a cover left out, the warning naming it and why:
+			// it can hold the masters of the source, tens of GiB an hour of video
+			if _, err = addOriginalCovers(ctx, coversSource, originalFile, outputPath, workingDir, cmd.Bool(debugFlagName)); err != nil {
+				return
+			}
+		}
 		finalFileSize, err := getFileSize(outputPath)
 		if err != nil {
 			fmt.Fprintf(bypass, "WARNING: failed to get final file size: %s\n", err)

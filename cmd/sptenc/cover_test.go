@@ -44,9 +44,7 @@ func mp4Boxes(t *testing.T, data []byte) (boxes [][2]int) {
 }
 
 // coverFirstMP4 writes to dst, an MP4 file, the streams of src and a PNG cover as its attached
-// picture, the udta box holding the cover moved to the front of the moov box: ffprobe then lists
-// the cover before the video. The moov box keeps its size, so no offset into the file changes. It
-// fails the test unless ffprobe lists an attached picture first in dst.
+// picture, the cover listed before the video (see udtaFirstMP4).
 func coverFirstMP4(t *testing.T, ctx context.Context, src, dst string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -59,7 +57,16 @@ func coverFirstMP4(t *testing.T, ctx context.Context, src, dst string) {
 			t.Fatalf("failed to make %s: %s\n%s", args[len(args)-1], err, output)
 		}
 	}
-	data, err := os.ReadFile(coverLast)
+	udtaFirstMP4(t, ctx, coverLast, dst)
+}
+
+// udtaFirstMP4 writes to dst the MP4 file src, its covers in its udta box, with that box moved to
+// the front of its moov box: ffprobe then lists its covers before its video. The moov box keeps its
+// size, so no offset into the file changes. It fails the test unless ffprobe lists an attached
+// picture first in dst.
+func udtaFirstMP4(t *testing.T, ctx context.Context, src, dst string) {
+	t.Helper()
+	data, err := os.ReadFile(src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,14 +172,23 @@ func TestEncodePreSplitOriginalCoverFirst(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to probe the output: %s", err)
 	}
-	var videos []string
+	var videos, covers []string
 	for _, stream := range stats.Streams {
-		if stream.CodecType == "video" {
+		if stream.CodecType != "video" {
+			continue
+		}
+		if stream.Disposition.AttachedPic == 0 {
 			videos = append(videos, string(stream.CodecName)+" "+stream.ColorRange)
+		} else {
+			covers = append(covers, string(stream.CodecName)+" "+stream.Tags["filename"]+" "+stream.Tags["mimetype"])
 		}
 	}
 	if len(videos) != 1 || videos[0] != "hevc tv" {
 		t.Errorf("expected the output to hold the encoded video alone, limited range, got %q", videos)
+	}
+	// the original's cover, attached again after the remux (see addOriginalCovers)
+	if len(covers) != 1 || covers[0] != "png cover.png image/png" {
+		t.Errorf("expected the original's cover attached to the output, got %q", covers)
 	}
 }
 
@@ -264,8 +280,8 @@ func TestSourceCoverFirstSplit(t *testing.T) {
 // TestSourceCoverFirstEncode runs encode for real with libx265 on a source whose cover ffmpeg lists
 // before its video, the network replaced by brightnessScorer: the output holds the source's video,
 // its frames on the source's video timestamps to the millisecond, and its packets are those of the
-// encode of the same file without the cover. With 0:v:0, encode refused it as of a variable frame
-// rate.
+// encode of the same file without the cover; the cover is attached to it again
+// (addOriginalCovers). With 0:v:0, encode refused it as of a variable frame rate.
 func TestSourceCoverFirstEncode(t *testing.T) {
 	const n = 40
 	clip := cutsClip(t, n, map[int]byte{12: 255, 27: 200})
@@ -273,8 +289,9 @@ func TestSourceCoverFirstEncode(t *testing.T) {
 	plain, coverFirst := coverFirstSource(t, t.Context(), clip)
 	output, _ := encodeClip(t, coverFirst)
 	got, videos, covers := videoPackets(t, output)
-	if videos != 1 || covers != 0 {
-		t.Fatalf("expected the output to hold one video stream and no cover, got %d and %d", videos, covers)
+	// the source's video, and its cover attached again after the remux (see addOriginalCovers)
+	if videos != 1 || covers != 1 {
+		t.Fatalf("expected the output to hold one video stream and the source's cover, got %d and %d", videos, covers)
 	}
 	// to the millisecond: the output is Matroska, the source an MP4 file holding exact timestamps
 	milliseconds := func(path string) []int64 {

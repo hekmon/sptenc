@@ -25,13 +25,18 @@ var remuxCommand = &cli.Command{
 	Usage:    "Replace the video track of a file with a new one without re-encoding",
 	Description: "Takes the video stream from the new video file and copies the other streams\n" +
 		"(audio, subtitles, attachments) from the original file into a new .mkv output.\n" +
-		"Cover images are not copied, from either file: ffmpeg reads them as video streams.\n" +
 		"The new video starts where the original's did against those streams.\n" +
 		"The data streams of the original (a timecode track, for one), which Matroska can not\n" +
 		"hold, are left out, on a line naming them. Subtitles in a codec Matroska can not hold\n" +
 		"are converted to SubRip where that keeps their text (mov_text, EIA-608 closed captions),\n" +
 		"and left out otherwise (TTML, DVB teletext), on a line naming them. A remux that fails\n" +
 		"leaves no output file.\n" +
+		"The cover images of the original file are added to the output afterwards, as attachments,\n" +
+		"with mkvpropedit, which is then required: each keeps the file name, MIME type and\n" +
+		"description the original declares (an MP4 cover declares none: it is named cover.jpg,\n" +
+		"cover.png or cover.bmp after its format). Those of the new video file are not copied.\n" +
+		"The covers are copied into a directory of --tmp-dir, removed once they are added and\n" +
+		"kept with --debug or when a cover was not added.\n" +
 		"The output declares the color range, matrix, transfer and primaries of the new video,\n" +
 		"which holds its pictures, and the original's video's only for what the new video\n" +
 		"does not declare (the matrix only between two RGB or two YUV videos); each value\n" +
@@ -46,6 +51,16 @@ var remuxCommand = &cli.Command{
 			Usage:    "Re-encode audio to FLAC (only if all tracks are PCM; otherwise copied)",
 			Value:    false,
 			OnlyOnce: true,
+		},
+		&cli.StringFlag{
+			Name:     tmpDirFlagName,
+			Aliases:  []string{"t"},
+			Usage:    "Directory for temporary working files (the covers of the original file)",
+			Value:    os.TempDir(),
+			OnlyOnce: true,
+			// no validateTmpDir: it refuses the paths libvmaf can not open on Windows (non ASCII),
+			// and remux runs no libvmaf; ffmpeg and mkvpropedit open such paths
+			Category: "Directories",
 		},
 	},
 	Arguments: []cli.Argument{
@@ -123,6 +138,25 @@ var remuxCommand = &cli.Command{
 			}
 			return ctx, errors.New("new video file has no video stream")
 		}
+		// the covers of the original are added to the output by mkvpropedit (see addOriginalCovers):
+		// checked before anything is written, as encode checks it
+		origStats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{
+			Path: originalPath,
+		})
+		if err != nil {
+			return ctx, fmt.Errorf("failed to probe original file: %w", err)
+		}
+		// only the covers that will be attached: one declaring no MIME type is left out with a
+		// warning (see addOriginalCovers), so it needs no mkvpropedit
+		if covers := len(coversToAttach(&origStats)); covers > 0 {
+			if err := checkMKVPropEdit(ctx); err != nil {
+				what := "an attached picture (a cover), which is"
+				if covers > 1 {
+					what = fmt.Sprintf("attached pictures (%d covers), which are", covers)
+				}
+				return ctx, fmt.Errorf("the original file holds %s added to the output with mkvpropedit: %w", what, err)
+			}
+		}
 		return ctx, nil
 	},
 	Action: func(ctx context.Context, cmd *cli.Command) (err error) {
@@ -172,6 +206,14 @@ var remuxCommand = &cli.Command{
 			encodeToFlac, nil, origStats.Format.Duration, "the new video", cmd.Bool(debugFlagName)); err != nil {
 			return fmt.Errorf("failed to remux: %w", err)
 		}
+		// the covers of the original, which the remux leaves out (see addOriginalCovers), before the
+		// size of the output is read
+		if len(ffmpeg.FileCovers(&origStats)) > 0 {
+			if err = remuxOriginalCovers(ctx, &origStats, originalPath, outputPath,
+				cmd.String(tmpDirFlagName), cmd.Bool(debugFlagName)); err != nil {
+				return
+			}
+		}
 		duration := time.Since(start)
 
 		// Report
@@ -187,4 +229,52 @@ var remuxCommand = &cli.Command{
 
 		return
 	},
+}
+
+// coversToAttach returns the covers of a file that addOriginalCovers attaches: those whose MIME
+// type is known, the others being left out with a warning.
+func coversToAttach(stats *ffmpeg.FFProbeStats) (covers []ffmpeg.Cover) {
+	for _, cover := range ffmpeg.FileCovers(stats) {
+		if cover.MIMEType != "" {
+			covers = append(covers, cover)
+		}
+	}
+	return
+}
+
+// remuxOriginalCovers adds the covers of the original file to the output of the remux command,
+// extracting them into a temporary directory of tmpDir. The directory is removed silently when
+// nothing was written in it; it is kept, and said so, with --debug, when a cover was not added or
+// when the run failed otherwise than by a cancellation, as concat keeps its own: what was extracted
+// and the option file given to mkvpropedit are what tell why. err is returned only when ctx is
+// cancelled (see addOriginalCovers).
+func remuxOriginalCovers(ctx context.Context, original *ffmpeg.FFProbeStats, originalFile, outputFile,
+	tmpDir string, debug bool) (err error) {
+	bypass := liveprogress.Bypass()
+	workingDir, err := createTempDir(tmpDir)
+	if err != nil {
+		fmt.Fprintf(bypass, "WARNING: the original file's covers were not added to the output: failed to create a temporary directory in %s: %s\n",
+			shellescape.Quote(tmpDir), err)
+		return nil
+	}
+	allAdded := false
+	defer func() {
+		if entries, readErr := os.ReadDir(workingDir); readErr == nil && len(entries) == 0 {
+			if os.Remove(workingDir) == nil {
+				return
+			}
+		}
+		if (err != nil && ctx.Err() != context.Canceled) || debug || !allAdded {
+			fmt.Fprintf(bypass, "Temporary directory left for inspection: %s\n", shellescape.Quote(workingDir))
+		} else {
+			if removeErr := os.RemoveAll(workingDir); removeErr != nil {
+				fmt.Fprintf(bypass, "Failed to delete temporary working directory %s: %s\n", shellescape.Quote(workingDir), removeErr)
+			}
+		}
+	}()
+	if debug {
+		fmt.Fprintf(bypass, "DEBUG: Temporary directory created: %s\n", shellescape.Quote(workingDir))
+	}
+	allAdded, err = addOriginalCovers(ctx, original, originalFile, outputFile, workingDir, debug)
+	return
 }

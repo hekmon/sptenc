@@ -70,13 +70,15 @@ type RemuxSwapVideoConfig struct {
 // RemuxSwapVideo replaces the video stream of OriginalFile with the video from
 // NewVideoFile while copying the other streams Matroska holds (audio, subtitles,
 // attachments), but for the covers of either file, which ffmpeg reads as video
-// streams (see the stream mapping below). The data streams of the original are
-// left out, Matroska holding none (see DataStreamsLeftOut), and its subtitles
+// streams (see the stream mapping below): the caller adds the original's back
+// as attachments of the output (see FileCovers). The data streams of the original
+// are left out, Matroska holding none (see DataStreamsLeftOut), and its subtitles
 // whose codec Matroska can not hold are converted to SubRip or left out (see
-// RemuxSubtitle). If EncodeToFLAC is true, audio is re-encoded to FLAC with
-// maximum compression; otherwise it is copied as-is. The new video starts where
-// the original's did against those streams (see RemuxVideoOffset). When ffmpeg
-// fails, the output it left is removed.
+// RemuxSubtitle). If EncodeToFLAC is
+// true, audio is re-encoded to FLAC with maximum compression; otherwise it is
+// copied as-is. The new video starts where the original's did against those
+// streams (see RemuxVideoOffset). When ffmpeg fails, the output it left is
+// removed.
 func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error) {
 	// Validate inputs
 	if config.OriginalFile == "" {
@@ -193,10 +195,11 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	// the video (ffmpeg 9.0.2 and its master build of 2026-12, N-130592, a new video in mpeg4 with
 	// -bf 2 and no delay; with H.264 holding two frames of B-frames, 83 ms). The merged encodes
 	// carry no cover: the remux command alone can be given one. The original's own covers are
-	// left out too, by -0:v, as they were before: mapped back they come out as such a track and
-	// move the output the same way (ffmpeg writes no attached picture of a stream copy into
-	// Matroska as an attachment), so keeping them needs a step of its own. Its other
-	// attachments, fonts among them, are attachment streams and are kept. Every video stream of
+	// left out too, by -0:v: mapped back they come out as such a track and move the output the
+	// same way (ffmpeg writes no attached picture of a stream copy into Matroska as an
+	// attachment), so they are attached to the output afterwards, by mkvpropedit, with what the
+	// original declares of each (FileCovers, ExtractCover). Its other attachments, fonts among
+	// them, are attachment streams and are kept here. Every video stream of
 	// the new file that is not a cover, not its first alone (1:V, not 1:v:0): a file holding
 	// several kept them all before, and does still (TestRemuxSwapVideoKeepsEveryVideo). The
 	// colours declared and the delay are the first one's, read past the covers too

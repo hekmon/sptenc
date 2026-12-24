@@ -1305,3 +1305,107 @@ func liveGenerateMKVStats(ctx context.Context, outputPath string, debug bool) (e
 		},
 	})
 }
+
+// addOriginalCovers adds the covers of the original file (the pictures attached to it, see
+// ffmpeg.Cover) to the output, a Matroska file the remux wrote, and says so on one line. dir is an
+// existing directory of the run where the covers are extracted. Nothing is started for an original
+// without a cover. allAdded tells whether every cover was attached. err is returned only when ctx
+// is cancelled: a cover that can not be added is a warning naming it, and the run goes on.
+//
+// # WHY THE COVERS ARE ADDED AFTER THE REMUX
+//
+// ffmpeg reads a cover as a video stream of one picture, and a stream copy writes it back into
+// Matroska as a video track and not as an attachment, which moves every stream of the output (see
+// ffmpeg.RemuxSwapVideo, its stream mapping). The remux leaves them out, and mkvpropedit attaches
+// each one again here, with the file name, the MIME type and the description the original
+// declares (see ffmpeg.FileCovers). The video and audio packets of the output are the same as
+// without them (timestamps and sizes, checked with ffprobe), and its other attachments, fonts
+// among them, are the remux's.
+//
+// # WHY A COVER THAT CAN NOT BE ADDED IS A WARNING
+//
+// The output holds everything else by then: its video, what the original holds beside it but its
+// covers, and its tags; for encode, after a search that can take days. Failing the run there would
+// throw that output away for a picture the original still holds. Each cover is extracted on its
+// own (see ffmpeg.ExtractCover), so a cover that can not be is the only one left out, and the
+// warning names the covers left out and why. A failure of mkvpropedit while it wrote may leave the
+// file damaged (its status 1 means warnings after which the file "might be ok or not",
+// mkvpropedit(1)): encode's statistics step, which runs mkvpropedit on the output next and fails
+// the run when it fails, is the check of that; the remux command has none (not run: no such
+// failure could be caused).
+func addOriginalCovers(ctx context.Context, original *ffmpeg.FFProbeStats, originalFile, outputFile, dir string, debug bool) (allAdded bool, err error) {
+	bypass := liveprogress.Bypass()
+	printDebug := func(s string) {
+		if debug {
+			fmt.Fprintf(bypass, "DEBUG: %s\n", s)
+		}
+	}
+	quoted := func(covers []ffmpeg.Cover) string {
+		names := make([]string, len(covers))
+		for i, cover := range covers {
+			names[i] = shellescape.Quote(cover.Name)
+		}
+		return strings.Join(names, ", ")
+	}
+	allAdded = true
+	var extracted []ffmpeg.Cover
+	for _, cover := range ffmpeg.FileCovers(original) {
+		if cover.MIMEType == "" {
+			fmt.Fprintf(bypass, "WARNING: the original file's cover %s (stream %d) was not added to the output: its MIME type is declared nowhere\n",
+				shellescape.Quote(cover.Name), cover.StreamIndex)
+			allAdded = false
+			continue
+		}
+		written, extractErr := ffmpeg.ExtractCover(ctx, ffmpeg.ExtractCoverConfig{
+			File:  originalFile,
+			Cover: cover,
+			Dir:   dir,
+			Debug: printDebug,
+		})
+		if extractErr != nil {
+			if ctx.Err() != nil {
+				return false, fmt.Errorf("failed to add the original file's covers to the output: %w", extractErr)
+			}
+			fmt.Fprintf(bypass, "WARNING: the original file's cover %s was not added to the output: failed to extract it: %s\n",
+				shellescape.Quote(cover.Name), extractErr)
+			allAdded = false
+			continue
+		}
+		extracted = append(extracted, written)
+	}
+	if len(extracted) == 0 {
+		return allAdded, nil
+	}
+	attachments := make([]mkvtoolnix.Attachment, len(extracted))
+	for i, cover := range extracted {
+		attachments[i] = mkvtoolnix.Attachment{
+			Path:        cover.Path,
+			Name:        cover.Name,
+			MIMEType:    cover.MIMEType,
+			Description: cover.Description,
+		}
+	}
+	if attachErr := mkvtoolnix.AddAttachments(ctx, mkvtoolnix.AddAttachmentsConfig{
+		Path:        outputFile,
+		Attachments: attachments,
+		OptionsDir:  dir,
+		Debug:       printDebug,
+	}); attachErr != nil {
+		if ctx.Err() != nil {
+			return false, fmt.Errorf("failed to add the original file's covers to the output: %w", attachErr)
+		}
+		what := "cover %s was"
+		if len(extracted) > 1 {
+			what = "covers %s were"
+		}
+		fmt.Fprintf(bypass, "WARNING: the original file's "+what+" not added to the output: failed to attach them: %s\n",
+			quoted(extracted), attachErr)
+		return false, nil
+	}
+	if len(extracted) == 1 {
+		fmt.Fprintf(bypass, "\tAdded the original file's cover %s to the output\n", quoted(extracted))
+	} else {
+		fmt.Fprintf(bypass, "\tAdded the original file's %d covers to the output: %s\n", len(extracted), quoted(extracted))
+	}
+	return allAdded, nil
+}
