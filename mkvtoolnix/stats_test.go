@@ -44,6 +44,35 @@ func TestGenerateMKVStatsPathStartingWithAt(t *testing.T) {
 	}
 }
 
+// TestGenerateMKVStatsProgress runs the statistics for real on a Matroska file named take 50%.mkv:
+// the progress mkvpropedit writes is reported, from 0 to 100, and no runtime error is.
+func TestGenerateMKVStatsProgress(t *testing.T) {
+	for _, bin := range []string{MKVPropEdit, ffmpeg.FFMPEGBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "take 50%.mkv")
+	if output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24", "-t", "0.5", "-c:v", "ffv1", file).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %s\n%s", err, output)
+	}
+	var percents []int
+	var runtimeErrors []error
+	if err := GenerateMKVStats(ctx, GenerateMKVStatsConfig{Path: file,
+		ProgressReport: func(percent int) { percents = append(percents, percent) },
+		RuntimeError:   func(err error) { runtimeErrors = append(runtimeErrors, err) }}); err != nil {
+		t.Fatalf("GenerateMKVStats: %s", err)
+	}
+	if len(percents) < 2 || percents[0] != 0 || percents[len(percents)-1] != 100 {
+		t.Errorf("expected progress from 0 to 100, got %v", percents)
+	}
+	if len(runtimeErrors) != 0 {
+		t.Errorf("expected no runtime error, got %v", runtimeErrors)
+	}
+}
+
 // TestStatsPathArgument holds the argument GenerateMKVStats gives mkvpropedit for a path: a
 // relative path starting with '@' prefixed with the current directory, any other path as it is.
 func TestStatsPathArgument(t *testing.T) {
@@ -61,41 +90,79 @@ func TestStatsPathArgument(t *testing.T) {
 	}
 }
 
-// TestGenerateMKVStatsSaysWhy runs the statistics for real on a file that is not Matroska: the
-// error holds mkvpropedit's own line, which it writes on its standard output among its progress.
-// The progress reader kept the percentages alone, and the error was "error during mkvpropedit
-// execution: exit status 2" and nothing else.
+// TestGenerateMKVStatsSaysWhy runs the statistics for real on a file that is not Matroska, named
+// garbage.mkv then take 50%.mkv: the error holds mkvpropedit's own line, whole, which it writes on
+// its standard output among its progress, and no progress is reported. The progress reader kept
+// the percentages alone, and the error was "error during mkvpropedit execution: exit status 2" and
+// nothing else; then, for the second name, the line was cut at its '%', its start reported as
+// progress at 50.
 func TestGenerateMKVStatsSaysWhy(t *testing.T) {
 	if _, err := exec.LookPath(MKVPropEdit); err != nil {
 		t.Skipf("%s not found: %s", MKVPropEdit, err)
 	}
-	file := filepath.Join(t.TempDir(), "garbage.mkv")
-	if err := os.WriteFile(file, []byte("not a Matroska file"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	err := GenerateMKVStats(context.Background(), GenerateMKVStatsConfig{Path: file})
-	if err == nil {
-		t.Fatal("expected the statistics of a file that is not Matroska to fail")
-	}
-	if want := "is not a Matroska file or it could not be found"; !strings.Contains(err.Error(), "Error:") || !strings.Contains(err.Error(), want) {
-		t.Errorf("expected mkvpropedit's error line (%q) in the error, got %q", want, err)
+	for _, name := range []string{"garbage.mkv", "take 50%.mkv"} {
+		file := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(file, []byte("not a Matroska file"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var percents []int
+		err := GenerateMKVStats(context.Background(), GenerateMKVStatsConfig{Path: file,
+			ProgressReport: func(percent int) { percents = append(percents, percent) }})
+		if err == nil {
+			t.Fatalf("%s: expected the statistics of a file that is not Matroska to fail", name)
+		}
+		if want := "Error: The file '" + file + "' is not a Matroska file or it could not be found"; !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: expected mkvpropedit's error line (%q) in the error, got %q", name, want, err)
+		}
+		if len(percents) != 0 {
+			t.Errorf("%s: reported progress %v from an error line", name, percents)
+		}
 	}
 }
 
-// TestMKVPropStatsProgress reads an output of mkvpropedit as it writes it (its progress separated
-// by carriage returns) with a line that is not one: the percentages are reported, every other
-// line kept, in order, and a last line without its line break kept too.
+// TestMKVPropStatsProgress reads outputs of mkvpropedit as it writes them (its progress separated
+// by carriage returns, as v82.0 writes it) with lines that are not progress: the percentages are
+// reported, every other line kept, in order, and a last line without its line break kept too. A
+// '%' in a line that is not progress, a file name holding "50%" in an error line, is text of that
+// line: nothing reported, the line kept whole, and so is a '%' after a second colon. A translated
+// label is read as progress.
 func TestMKVPropStatsProgress(t *testing.T) {
-	output := "The file is being analyzed.\nProgress: 0%\rProgress: 50%\rProgress: 100%\nThe changes are written to the file.\n" +
-		"Warning: something to say.\nDone."
-	var percents []int
-	said := &outputTail{max: outputTailSize}
-	mkvPropStatsProgress(io.NopCloser(strings.NewReader(output)), said, func(percent int) { percents = append(percents, percent) }, nil)
-	if want := []int{0, 50, 100}; !slices.Equal(percents, want) {
-		t.Errorf("reported %v, want %v", percents, want)
-	}
-	if got, want := said.lines(), "\nThe file is being analyzed.\n\nThe changes are written to the file.\nWarning: something to say.\nDone."; got != want {
-		t.Errorf("kept %q, want %q", got, want)
+	for _, tc := range []struct {
+		name, output string
+		percents     []int
+		said         string
+	}{
+		{"progress and lines",
+			"The file is being analyzed.\nProgress: 0%\rProgress: 50%\rProgress: 100%\nThe changes are written to the file.\n" +
+				"Warning: something to say.\nDone.",
+			[]int{0, 50, 100},
+			"\nThe file is being analyzed.\n\nThe changes are written to the file.\nWarning: something to say.\nDone."},
+		{"a '%' in an error line",
+			"Error: The file 'take 50%.mkv' is not a Matroska file or it could not be found.\n",
+			nil,
+			"\nError: The file 'take 50%.mkv' is not a Matroska file or it could not be found."},
+		{"a '%' in a line of text, then progress",
+			"Analyzing 'a: 12%.mkv'.\nProgress: 7%\rProgress: 100%\nDone.\n",
+			[]int{7, 100},
+			"\nAnalyzing 'a: 12%.mkv'.\n\nDone."},
+		{"a '%' after two colons",
+			"Warning: disk: 95%\nDone.\n",
+			nil,
+			"\nWarning: disk: 95%\nDone."},
+		{"a translated label",
+			"Progression : 24%\rProgression : 100%\n",
+			[]int{24, 100},
+			""},
+	} {
+		var percents []int
+		said := &outputTail{max: outputTailSize}
+		mkvPropStatsProgress(io.NopCloser(strings.NewReader(tc.output)), said, func(percent int) { percents = append(percents, percent) }, nil)
+		if !slices.Equal(percents, tc.percents) {
+			t.Errorf("%s: reported %v, want %v", tc.name, percents, tc.percents)
+		}
+		if got := said.lines(); got != tc.said {
+			t.Errorf("%s: kept %q, want %q", tc.name, got, tc.said)
+		}
 	}
 }
 

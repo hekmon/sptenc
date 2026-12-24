@@ -519,13 +519,51 @@ func TestRemuxTmpDirTakesAnyPath(t *testing.T) {
 	t.Fatalf("remux has no --%s", tmpDirFlagName)
 }
 
+// TestRemuxTmpDirMissing runs the remux command for real with a Matroska original holding covers
+// and a --tmp-dir that does not exist, then one that is a file: each run is refused before anything
+// is written, naming the flag and the path, no output written. The same --tmp-dir given with an
+// original holding no cover is not used, and the run completes. The directory was only found
+// missing once the output was written: the covers were left out with a warning, status 0.
+func TestRemuxTmpDirMissing(t *testing.T) {
+	encodeTools(t)
+	ctx := t.Context()
+	files := makeCoverFiles(t, ctx, t.TempDir(), testsrcInput, mpeg4Codec)
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	file := filepath.Join(t.TempDir(), "a-file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tmp := range []string{missing, file} {
+		output := filepath.Join(t.TempDir(), "output.mkv")
+		log, err := runSptenc(t, nil, "remux", "--"+tmpDirFlagName, tmp, files.withCovers, files.newVideo, output)
+		if err == nil {
+			t.Errorf("expected the run refused with --%s %s, it completed:\n%s", tmpDirFlagName, tmp, log)
+		}
+		if want := "temporary directory of --" + tmpDirFlagName + " before they are added to the output, and " + tmp + " can not be used"; !strings.Contains(log, want) {
+			t.Errorf("expected %q in:\n%s", want, log)
+		}
+		if strings.Contains(log, "Remuxing") {
+			t.Errorf("expected nothing started:\n%s", log)
+		}
+		if _, err := os.Stat(output); err == nil {
+			t.Errorf("expected no output with --%s %s", tmpDirFlagName, tmp)
+		}
+	}
+	output := filepath.Join(t.TempDir(), "output.mkv")
+	if log, err := runSptenc(t, nil, "remux", "--"+tmpDirFlagName, missing, files.withoutCover, files.newVideo, output); err != nil {
+		t.Errorf("remux of an original without a cover, --%s %s: %s\n%s", tmpDirFlagName, missing, err, log)
+	}
+}
+
 // TestRemuxCoversCancelled runs the remux command for real with a Matroska original holding two
 // covers, and interrupts sptenc while the first cover is extracted, then, in a second run, while
 // they are attached: a stand-in for ffmpeg that waits when asked to extract that cover and runs the
 // real ffmpeg otherwise, or for mkvpropedit that answers its version and otherwise waits. Each run
 // ends with a status other than 0, says it was interrupted, and warns of no cover, a cover not
-// added because the run was interrupted being no warning. The stand-ins are shell scripts and the
-// signal is SIGINT, so the test runs on Unix alone.
+// added because the run was interrupted being no warning; its temporary directory is removed and
+// nothing says it was left, the run having been stopped by a signal (it held the option file of
+// mkvpropedit and the covers extracted when interrupted during the attachment). The stand-ins are
+// shell scripts and the signal is SIGINT, so the test runs on Unix alone.
 func TestRemuxCoversCancelled(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the stand-ins are shell scripts, and the test sends SIGINT")
@@ -552,8 +590,9 @@ func TestRemuxCoversCancelled(t *testing.T) {
 				t.Fatal(err)
 			}
 			output := filepath.Join(t.TempDir(), "output.mkv")
+			tmp := t.TempDir()
 			cmd := sptencCommand(ctx, nil, "--"+tc.flag, standIn,
-				"remux", "--"+tmpDirFlagName, t.TempDir(), files.withCovers, files.newVideo, output)
+				"remux", "--"+tmpDirFlagName, tmp, files.withCovers, files.newVideo, output)
 			var log strings.Builder
 			cmd.Stdout = &log
 			cmd.Stderr = &log
@@ -586,6 +625,7 @@ func TestRemuxCoversCancelled(t *testing.T) {
 					t.Errorf("expected no %q in:\n%s", unwanted, log.String())
 				}
 			}
+			removedDir(t, tmp, log.String())
 		})
 	}
 }

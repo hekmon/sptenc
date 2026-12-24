@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,55 +116,60 @@ func (w *outputTail) lines() string {
 	return ""
 }
 
-// mkvPropStatsProgress reads mkvpropedit's standard output: each "Progress: xx%" is reported to
-// progress, and every other text is written to said, whole lines and the text of a progress line
-// that could not be read.
+// mkvPropStatsProgress reads mkvpropedit's standard output: each of its progress lines is reported
+// to progress, and every other line is written to said.
+//
+// # WHAT A PROGRESS LINE IS
+//
+// mkvpropedit v82.0 writes its progress as "Progress: 0%", "Progress: 24%" and so on, the first
+// from the start of its line, each next one after a carriage return, the last one ended by a line
+// break (its standard output read byte for byte, without --gui-mode, which sptenc does not give). A
+// progress line is therefore read at a '%' ending the text read since the start of the line or the
+// last progress line, when that text is a carriage return or nothing, then a label, a colon and a
+// whole number: the label holds no colon, no quote and no line break, which keeps the label of
+// another language ("Progression : 24%", the form this code named before; no translated
+// mkvpropedit was run, this machine having no locale but C and POSIX) and leaves out a message
+// holding a '%' ("Error: The file 'take 50%.mkv' is not a Matroska file…"), which was reported as
+// progress at 50 and cut out of the error at its '%'. Any other '%' is text of its line.
 func mkvPropStatsProgress(mkvpropOutput io.ReadCloser, said io.Writer, progress func(percent int), runtimeError func(error)) {
 	output := bufio.NewReader(mkvpropOutput)
-	var (
-		err         error
-		r           rune
-		currentLine string
-		percent     int
-	)
-	// Read rune by rune until EOF
-	lineBuffer := bytes.NewBuffer(nil)
+	line := bytes.NewBuffer(nil)
 	for {
-		// Read a rune a write it to our buffer
-		if r, _, err = output.ReadRune(); err != nil {
+		r, _, err := output.ReadRune()
+		if err != nil {
 			if !errors.Is(err, io.EOF) && runtimeError != nil {
 				runtimeError(fmt.Errorf("error while reading rune from mkvpropstats output: %w", err))
 			}
-			_, _ = said.Write(lineBuffer.Bytes()) // a last line without its line break
+			_, _ = said.Write(line.Bytes()) // a last line without its line break
 			return
 		}
-		lineBuffer.WriteRune(r)
-		// Is this a complete line ?
+		line.WriteRune(r)
 		switch r {
 		case '\n':
-			_, _ = said.Write(lineBuffer.Bytes())
-			lineBuffer.Reset()
+			_, _ = said.Write(line.Bytes())
+			line.Reset()
 		case '%':
-			currentLine = lineBuffer.String()
-			// We should have the line "Progression : xx%" or "Progress: xx%" before term line is cleared
-			if percent, err = parseMKVPropStats(currentLine); err != nil {
-				if runtimeError != nil {
-					runtimeError(fmt.Errorf("error parsing mkvpropstats progress line: %s", err))
-				}
-				_, _ = said.Write(lineBuffer.Bytes())
-			} else {
+			if percent, ok := parseMKVPropStats(line.String()); ok {
 				if progress != nil {
 					progress(percent)
 				}
+				line.Reset()
 			}
-			lineBuffer.Reset()
 		}
 	}
 }
 
-func parseMKVPropStats(line string) (percent int, err error) {
-	elems := strings.Split(line, " ")
-	return strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(elems[len(elems)-1]), "%"))
+// mkvPropStatsProgressLine is a progress line of mkvpropedit (see mkvPropStatsProgress).
+var mkvPropStatsProgressLine = regexp.MustCompile(`^\r?[^\r\n:'"]*:\s*([0-9]{1,3})%$`)
+
+// parseMKVPropStats returns the percentage of a progress line, ok false for any other text.
+func parseMKVPropStats(text string) (percent int, ok bool) {
+	match := mkvPropStatsProgressLine.FindStringSubmatch(text)
+	if match == nil {
+		return 0, false
+	}
+	percent, err := strconv.Atoi(match[1])
+	return percent, err == nil
 }
 
 // pathArgument returns the argument naming path on mkvpropedit's command line: path itself, but for

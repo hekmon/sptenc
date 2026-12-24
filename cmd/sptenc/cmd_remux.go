@@ -36,7 +36,7 @@ var remuxCommand = &cli.Command{
 		"description the original declares (an MP4 cover declares none: it is named cover.jpg,\n" +
 		"cover.png or cover.bmp after its format). Those of the new video file are not copied.\n" +
 		"The covers are copied into a directory of --tmp-dir, removed once they are added and\n" +
-		"kept with --debug or when a cover was not added.\n" +
+		"kept with --debug or when a cover was not added (not when the run is interrupted).\n" +
 		"The output declares the color range, matrix, transfer and primaries of the new video,\n" +
 		"which holds its pictures, and the original's video's only for what the new video\n" +
 		"does not declare (the matrix only between two RGB or two YUV videos); each value\n" +
@@ -156,6 +156,18 @@ var remuxCommand = &cli.Command{
 				}
 				return ctx, fmt.Errorf("the original file holds %s added to the output with mkvpropedit: %w", what, err)
 			}
+			// the directory the covers are copied into, checked before the remux writes the output:
+			// found missing after it, the covers were left out with a warning and status 0. Its
+			// existence alone: the flag takes any path (see its declaration)
+			tmpDir := cmd.String(tmpDirFlagName)
+			info, err := os.Stat(tmpDir)
+			if err == nil && !info.IsDir() {
+				err = errors.New("not a directory")
+			}
+			if err != nil {
+				return ctx, fmt.Errorf("the original file holds covers, copied into a temporary directory of --%s before they are added to the output, and %s can not be used: %w",
+					tmpDirFlagName, shellescape.Quote(tmpDir), err)
+			}
 		}
 		return ctx, nil
 	},
@@ -244,10 +256,11 @@ func coversToAttach(stats *ffmpeg.FFProbeStats) (covers []ffmpeg.Cover) {
 
 // remuxOriginalCovers adds the covers of the original file to the output of the remux command,
 // extracting them into a temporary directory of tmpDir. The directory is removed silently when
-// nothing was written in it; it is kept, and said so, with --debug, when a cover was not added or
-// when the run failed otherwise than by a cancellation, as concat keeps its own: what was extracted
-// and the option file given to mkvpropedit are what tell why. err is returned only when ctx is
-// cancelled (see addOriginalCovers).
+// nothing was written in it; it is kept, and said so, with --debug, or when a cover was not added
+// and the run was not interrupted, as concat keeps its own: what was extracted and the option file
+// given to mkvpropedit are what tell why. err is returned only when ctx is cancelled (see
+// addOriginalCovers), and a cancelled run removes its directory without --debug, as every command
+// stopped by a signal does: what it left out is the signal's doing, not something to inspect.
 func remuxOriginalCovers(ctx context.Context, original *ffmpeg.FFProbeStats, originalFile, outputFile,
 	tmpDir string, debug bool) (err error) {
 	bypass := liveprogress.Bypass()
@@ -264,7 +277,7 @@ func remuxOriginalCovers(ctx context.Context, original *ffmpeg.FFProbeStats, ori
 				return
 			}
 		}
-		if (err != nil && ctx.Err() != context.Canceled) || debug || !allAdded {
+		if debug || (!allAdded && ctx.Err() == nil) {
 			fmt.Fprintf(bypass, "Temporary directory left for inspection: %s\n", shellescape.Quote(workingDir))
 		} else {
 			if removeErr := os.RemoveAll(workingDir); removeErr != nil {
