@@ -1625,18 +1625,21 @@ type VMAFBandingSummary struct {
 
 // Summary returns the summary of the report for the score gated (see VMAFSummary). modelCAMBI tells
 // whether the model feeds on CAMBI (see VMAFCAMBIProbe): without it, its single score is both
-// scores of the report, and names neither.
+// scores of the report, and names neither. Its harmonic means are held within the minimum and the
+// maximum of their score (see pooledHarmonicMean).
 func (vr VMAFReport) Summary(score VMAFScore, modelCAMBI bool) (summary VMAFSummary, err error) {
 	if summary.Stats, err = vr.Stats(score); err != nil {
 		return
 	}
+	summary.Stats.HarmonicMean = pooledHarmonicMean(VMAFPooledMetric{Min: summary.Stats.Minimum,
+		Max: summary.Stats.Maximum, HarmonicMean: summary.Stats.HarmonicMean})
 	if modelCAMBI {
 		summary.Score = score
 		switch {
 		case score == VMAFScoreFidelity && vr.HasOriginal:
-			summary.OtherScore, summary.OtherHarmonicMean = VMAFScoreOriginal, vr.Pooled.Original.HarmonicMean
+			summary.OtherScore, summary.OtherHarmonicMean = VMAFScoreOriginal, pooledHarmonicMean(vr.Pooled.Original)
 		case score == VMAFScoreOriginal && vr.HasFidelity:
-			summary.OtherScore, summary.OtherHarmonicMean = VMAFScoreFidelity, vr.Pooled.Fidelity.HarmonicMean
+			summary.OtherScore, summary.OtherHarmonicMean = VMAFScoreFidelity, pooledHarmonicMean(vr.Pooled.Fidelity)
 		}
 	}
 	if summary.HasBanding = vr.HasBanding; summary.HasBanding {
@@ -1648,6 +1651,25 @@ func (vr VMAFReport) Summary(score VMAFScore, modelCAMBI bool) (summary VMAFSumm
 		}
 	}
 	return
+}
+
+// pooledHarmonicMean returns the harmonic mean libvmaf pooled for a score, held within the minimum
+// and the maximum it pooled for the same score.
+//
+// # WHY IT IS HELD WITHIN THE MINIMUM AND THE MAXIMUM
+//
+// A harmonic mean lies between the smallest and the largest of the values it is taken of, but
+// libvmaf computes it in floating point and writes it with all its digits: a file scored against
+// itself, every frame at 100, has its harmonic mean written 100.0000000000000142, which the report
+// of vmaf and the output's tags printed as 100.00000000000001, a score above 100. Held within the
+// minimum and the maximum, it is 100 there, and nothing a harmonic mean can be changes: only the
+// rounding error past either end is taken off. Not held at 100: a model may score on another scale
+// (the 4K model at 3 heights goes to 110), and the minimum and the maximum are the same report's.
+//
+// Summary alone holds it, what is printed and tagged: the search gates on VMAFReport.Stats, where a
+// harmonic mean past the maximum by a rounding error passes every threshold it would pass held.
+func pooledHarmonicMean(pooled VMAFPooledMetric) float64 {
+	return min(max(pooled.HarmonicMean, pooled.Min), pooled.Max)
 }
 
 // vmafScoreTitles are the names the scores are printed under.
