@@ -271,14 +271,14 @@ const (
 )
 
 // vmafModelFlag returns the flag forcing the VMAF model. Not set, the model is selected from
-// the height of the source (see resolveVMAFModel). The usage names the two models sptenc
-// selects only: any other one libvmaf knows is accepted when forced, not advertised (see
-// ffmpeg.VMAFModel).
+// the height of the source and from its transfer (see resolveVMAFModel). The usage names the
+// models sptenc selects only, the SDR ones and the HDR ones of a source declaring the PQ transfer:
+// any other one libvmaf knows is accepted when forced, not advertised (see ffmpeg.VMAFModel).
 func vmafModelFlag(category string) cli.Flag {
 	return &cli.StringFlag{
 		Name: vmafModelFlagName,
-		Usage: fmt.Sprintf("VMAF model to score with. Selected from the source height when not set: %s below 2160 lines, %s from 2160. Any other model libvmaf knows is accepted (see MANUAL.md, Models)",
-			ffmpeg.VMAFModelFHD, ffmpeg.VMAFModelUHD),
+		Usage: fmt.Sprintf("VMAF model to score with. Selected from the source height when not set: %s below 2160 lines, %s from 2160, and for PQ (HDR10) pictures %s below 2160 lines, %s from 2160. Any other model libvmaf knows is accepted (see MANUAL.md, Models, and MANUAL.md, HDR sources)",
+			ffmpeg.VMAFModelFHD, ffmpeg.VMAFModelUHD, ffmpeg.VMAFModelHDRFHD, ffmpeg.VMAFModelHDRUHD),
 		Value:     "",
 		OnlyOnce:  true,
 		Category:  category,

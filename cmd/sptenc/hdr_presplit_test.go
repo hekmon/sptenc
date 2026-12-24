@@ -728,6 +728,7 @@ func TestConcatHDRMetadata(t *testing.T) {
 func TestOriginalDynamicMetadata(t *testing.T) {
 	const what = "the original file o.mkv"
 	record := &ffmpeg.DolbyVisionRecord{Profile: 7, BLCompatibilityID: 6}
+	recordEL := &ffmpeg.DolbyVisionRecord{Profile: 7, ELPresent: true, BLCompatibilityID: 6}
 	for _, tc := range []struct {
 		name               string
 		segments, original ffmpeg.HDRSideData
@@ -737,6 +738,9 @@ func TestOriginalDynamicMetadata(t *testing.T) {
 		{name: "HDR10"},
 		{name: "a configuration record", original: ffmpeg.HDRSideData{DolbyVision: record},
 			warning: "WARNING: the original file o.mkv carries Dolby Vision (profile 7, compatibility 6) dynamic metadata, which sptenc does not carry: the output is HDR10, the pictures and static metadata of the segments",
+			dropped: []string{metadata.DynamicMetadataDolbyVision}},
+		{name: "a configuration record declaring an enhancement layer", original: ffmpeg.HDRSideData{DolbyVision: recordEL},
+			warning: "WARNING: the original file o.mkv carries Dolby Vision (profile 7, compatibility 6) dynamic metadata and a Dolby Vision enhancement layer, which sptenc does not carry: the output is HDR10, the pictures and static metadata of the segments",
 			dropped: []string{metadata.DynamicMetadataDolbyVision}},
 		{name: "an RPU alone", original: ffmpeg.HDRSideData{DolbyVisionRPU: true},
 			warning: "WARNING: the original file o.mkv carries Dolby Vision (an RPU, no configuration record) dynamic metadata",
@@ -883,7 +887,9 @@ func TestMasterDynamicMetadataWarning(t *testing.T) {
 		warning string
 	}{
 		{name: "Dolby Vision", path: clip, video: stream("smpte2084", fmt.Sprintf(hdrTestDVRecord, 7, 6)),
-			warning: "WARNING: pq.mkv carries Dolby Vision (profile 7, compatibility 6) dynamic metadata, which the master does not carry"},
+			warning: "WARNING: pq.mkv carries Dolby Vision (profile 7, compatibility 6) dynamic metadata and a Dolby Vision enhancement layer, which the master does not carry"},
+		{name: "Dolby Vision without an enhancement layer", path: clip, video: stream("smpte2084", fmt.Sprintf(hdrTestDVRecordNoEL, 8, 1)),
+			warning: "WARNING: pq.mkv carries Dolby Vision (profile 8, compatibility 1) dynamic metadata, which the master does not carry"},
 		{name: "a record that can not be read", path: clip,
 			video:   stream("smpte2084", `{"side_data_type": "DOVI configuration record", "dv_profile": 7}`),
 			warning: "WARNING: the HDR metadata of pq.mkv can not be read, whether it carries Dolby Vision or HDR10+ dynamic metadata, which the master does not carry, is unknown: its stream: DOVI configuration record: no "},

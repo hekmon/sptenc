@@ -32,7 +32,7 @@ Coming from Av1an or CRF with VMAF spot checks? See [how sptenc compares](MANUAL
 
 ## Key Features
 
-- 🎯 **VMAF-driven encoding** - The quality gate is a perceptual score measured on the output, not a CRF or bitrate you hope will be enough. Netflix's VMAF v1 models see banding and part of the color defects the previous generation was blind to; the 1080p or 4K one is selected from the height of the input (see [what VMAF sees](MANUAL.md#what-vmaf-sees-and-what-it-does-not))
+- 🎯 **VMAF-driven encoding** - The quality gate is a perceptual score measured on the output, not a CRF or bitrate you hope will be enough. Netflix's VMAF v1 models see banding and part of the color defects the previous generation was blind to; the 1080p or 4K one is selected from the height of the input (see [what VMAF sees](MANUAL.md#what-vmaf-sees-and-what-it-does-not)). An HDR10 source, coded with the PQ transfer, is scored with Netflix's HDR models; an HLG source is refused, and Dolby Vision and HDR10+ metadata are not carried, which the run says and the output's tags record (see [HDR sources](MANUAL.md#hdr-sources))
 - 🎨 **Banding kept apart** - v1 counts the banding a source already has against its encode. sptenc gates on what the encoder lost, the fidelity score, and holds the banding the encoder added under a threshold of its own, measured by CAMBI (see [Fidelity and banding](MANUAL.md#fidelity-and-banding))
 - 🎬 **Scene-aware segmentation** - Segments are cut on scene changes and each one must pass the floor on its own: a bad scene can not hide in the average of the whole file. The whole-file VMAF computed at the end is recorded in the output, it is not the gate
 - 🎞️ **Shot boundaries found by a neural network** - TransNetV2, built into sptenc, finds the shot boundaries, and every one it finds is a segment boundary: no minimum segment length, no merge, so that a shot does not share its gate with its neighbours (see [Scene Detection](MANUAL.md#scene-detection))
@@ -149,10 +149,11 @@ Standalone binaries for Windows (amd64, arm64), Linux (amd64, arm64) and macOS (
   - Arch Linux's and Homebrew's (libvmaf 3.2.1), and the builds linked from [ffmpeg.org](https://ffmpeg.org/download.html) for Windows and Linux (BtbN's GPL ones, gyan.dev's from 9.0.1 on) have both. gyan.dev's 8.1.1 has a libvmaf without the v1 models.
   - Debian's and Ubuntu's have no `libvmaf`, RPM Fusion's uses Fedora's, which is 3.0.0 on Fedora 43 and 44 (3.2.1 in Rawhide), and Fedora's own `ffmpeg-free` has no `libx265` (`libsvtav1` works with it).
   - If yours lacks one, the [build guide](https://gist.github.com/hekmon/b273e55139183370c5000f766fccc128) compiles a static ffmpeg with both, libvmaf included from its current sources. It is written for Ubuntu 24.04 under WSL on Windows.
+  - HDR10 (PQ) sources need more, which no release has yet: Netflix's HDR models are in libvmaf's master branch, and only ffmpeg's master branch hands libvmaf the colours of the frames they need. They run with an ffmpeg built from its master after 2026-10-27, with a libvmaf carrying the HDR models, built with zimg; `sptenc check` says whether yours runs them. A source declaring a mastering display or a content light level is encoded with `libx265`, `hevc_nvenc` or `libsvtav1`, the encoders measured to keep them (see [HDR sources](MANUAL.md#hdr-sources)).
 - `ffprobe` - bundled with ffmpeg
 - `mkvpropedit` - from [MKVToolNix](https://mkvtoolnix.download/)
 
-Run `sptenc check` to verify everything is found and usable: it loads both VMAF models for real and prints the version libvmaf reports. On Windows, `ffmpeg.exe` and `ffprobe.exe` are looked for in the current directory, not in `PATH`: see [where the binaries are looked for](MANUAL.md#installation-details).
+Run `sptenc check` to verify everything is found and usable: it loads both VMAF models for real and prints the version libvmaf reports, then lists the two HDR models. On Windows, `ffmpeg.exe` and `ffprobe.exe` are looked for in the current directory, not in `PATH`: see [where the binaries are looked for](MANUAL.md#installation-details).
 
 ## Going further
 

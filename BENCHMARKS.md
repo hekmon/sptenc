@@ -31,7 +31,8 @@ The measurements behind the quality, banding, search time, file size and disk sp
 27. [CRF against constant QP](#crf-against-constant-qp)
 28. [A lossless HEVC master against FFV1](#a-lossless-hevc-master-against-ffv1)
 29. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
-30. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
+30. [PQ sources and the HDR models](#pq-sources-and-the-hdr-models)
+31. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
 
 ## Setup
 
@@ -1639,9 +1640,129 @@ A simulation, on 2026-09-22: sptenc's search of that day (`core.FindAllSegmentsQ
 - **Against a cold start**, a seed weighing one segment saved about 0.1 attempt per segment on 160 segments, and up to 1.2 on a clip of 6 segments whose mean QP sits near an end of the range (44 on 0–51).
 - **`-C 6`** changed none of these: its first wave starts from the seed whatever its weight.
 
+## PQ sources and the HDR models
+
+What the HDR models give on pictures coded with the PQ transfer, what sptenc's encoders, master and merges do with the static and dynamic metadata of such a source, and what reading it costs (see [HDR sources](MANUAL.md#hdr-sources)).
+
+- **Machine:** the first one of [Setup](#setup) (AMD Ryzen 9 9950X3D, NVIDIA RTX 5090 with driver 621.47, Linux under WSL2), on 2026-12-24, with ffmpeg's master build `N-130592-g2f9b44c128-20261223`, whose libvmaf filter hands the colours of the frames to a libvmaf carrying the HDR models, and, where a run says both builds, `n9.0.2-22-g46d8f462ee-20261001`, which runs no HDR model. Other agents' encodes ran on the machine at the same time: the durations below are orders of magnitude, from the page cache, never compared between machines.
+- **Synthetic clips:** made by ffmpeg, `testsrc2` at 320x192, 10-bit, declaring BT.2020's primaries and non-constant luminance matrix, the limited range and the PQ transfer, and, where a row says so, a mastering display `R(0.68,0.32) G(0.265,0.69) B(0.15,0.06) WP(0.3127,0.329) L(1000,0.005)` and a content light level of 1000/400 (MaxCLL/MaxFALL, cd/m²).
+- **Real content:** the first packets of an HDR10 UHD Blu-ray remux (3840x2160 HEVC, a mastering display of 4000 cd/m² and a light level of 0/0 on its first frame) and of a Dolby Vision UHD Blu-ray remux (profile 7, compatibility 6, an enhancement layer, RPUs on its frames), each cut by a stream copy of its video, from its start unless a run says otherwise, and deleted after the runs.
+
+### A source against itself
+
+Each HDR model scoring pictures against themselves, its CAMBI clipped as sptenc runs it for fidelity, and as is for the model's own score.
+
+| Model | Pictures | Fidelity, mean | Original score, mean | The model's CAMBI, worst frame: as is / clipped |
+|---|---|---|---|---|
+| `hdr_vmaf_v1.1.8_3d0h` | The banded gradient of sptenc's CAMBI probe, declaring PQ | 99.45963 | 96.129162 | 6.58719 / 0 |
+| `hdr_vmaf_v1.1.8_1d5h_2160` | The same | 100 | 98.841218 | 5.738089 / 0 |
+| Both | 6 frames of `testsrc2`, FFV1 | 100 | | |
+
+The model's CAMBI reads the pictures with PQ's transfer: its report key is `cambi_ceot_pq_hrs_1080_cmxv_17_vlt_0.06`, `cmxv_0` once clipped. Clipped, `hdr_vmaf_v1.1.8_3d0h` still scores the gradient below 100 against itself, so sptenc does not say that the fidelity of an HDR model is 100 against the source.
+
+### The colours the pictures declare
+
+An HDR model has libvmaf convert each picture from the range, primaries, transfer and matrix it declares, and refuses pictures declaring none ("the model requires source colorimetry", ffmpeg's exit status 234). Mean fidelity of `hdr_vmaf_v1.1.8_3d0h`, 6 frames of 320x192:
+
+| Pictures | Read as | Fidelity |
+|---|---|---|
+| A PQ clip of `testsrc2` against the same pictures blurred (`gblur` sigma 0.3), declaring BT.709's primaries | each as it declares | 44.463318 |
+| The same, the blurred pictures declaring the clip's primaries | each as it declares | 70.134606 |
+| The same, both relabelled with the clip's primaries, transfer and matrix | the clip's colours | 70.134606 |
+| A full range PQ clip against its FFV1 master, which is limited range | both declaring the clip's range | 71.458798 |
+| The same | both declaring the limited range | 68.742321 |
+| The same | each in its own range | 100 on every frame |
+| A desaturated `testsrc2` (`hue s=0.3`), 4:4:4, BT.2020 and PQ, against the same pictures converted into the `smpte432` primaries (BT.2100's PQ and the BT.2020 to P3-D65 matrix, applied by a script) and declaring them | each with its own colours | 93.064322 |
+| The same | both with the reference's colours | 89.110183 |
+| The reference against the very same pictures declaring `smpte432`, not converted | each with its own colours | 81.991475 |
+| The same | both with the reference's colours | 100 |
+
+These runs are why `encode` scores its encodes under the source's primaries, transfer and matrix, each input keeping its own range, and why `vmaf` reads each file with its own colours. An HDR model given SDR pictures scores them all the same: a blurred BT.709 clip of `testsrc2` against its source, 6 frames of 320x192, scored a mean of 82.854467 with `hdr_vmaf_v1.1.8_3d0h` and 98.275834 with `vmaf_v1.0.16_3d0h`. libvmaf refused the `smpte431` primaries and took `bt709`, `bt2020` and `smpte432` (`ffmpeg.TestVMAFProbePQ`).
+
+### Static metadata through the encoders
+
+Whether the mastering display and the light level of a PQ source reach the bitstream of every keyframe of the output, read from the keyframes' own SEI messages or metadata OBUs (the way `encode` checks its output, see [Reading every keyframe](#reading-every-keyframe)), not from a decoded frame, which shows the container's values where the bitstream holds none. The clips declare both.
+
+| Encoder | Encodes | Every keyframe carrying both |
+|---|---|---|
+| `libx265` | `encode` of a clip of two scenes (`testsrc2` then `smptebars`, 1 s each) | yes, both keyframes (an SEI) |
+| `libsvtav1` | the same | yes, both keyframes (a metadata OBU, the maximum luminance written 256000/256) |
+| `libx265` | `encode` of a clip of two scenes of 48 and 300 frames | yes: keyframes at 0, 2 and 12.417 s, the last one placed by x265 inside the second segment |
+| `libsvtav1` | the same | yes: keyframes at 0, 2 and 8.708 s |
+| `libx265`, `-C 2` | `encode` of a 2160p clip of two scenes, 320 frames, from an HEVC source declaring both in its SEI | yes: keyframes at 0, 2.5 and 12.917 s |
+| `hevc_nvenc`, sptenc's arguments (no lookahead), both builds | FFV1 clips of 1, 2, 12, 28, 29, 40 and 251 frames (two keyframes, the second on the last frame), encoded alone at QP 30 | yes, every one |
+| The same | HEVC clips of 1, 12 and 28 frames decoded by NVDEC | yes, every one |
+| The same, `-rc-lookahead 32` given back | the clips of 1, 2, 12 and 28 frames, and the last keyframe of the clip of 251 | no: zeros (see [HDR static metadata with a lookahead](#hdr-static-metadata-with-a-lookahead)) |
+| `hevc_nvenc`, sptenc's arguments | `encode` of a clip cut in segments of 1, 12 and 40 frames | yes: the end check silent (with the lookahead given back, it warned of 2 keyframes of 3) |
+| `av1_nvenc`, sptenc's arguments, both builds | FFV1 clips of 1, 12 and 40 frames, encoded alone at QP 120 | no: no metadata OBU at all, the values in the container alone |
+
+The `libsvtav1` control of the `av1_nvenc` row, a clip of 3 frames, held metadata OBUs of both types, a light level of 1000 and a maximum luminance of 256000/256. `hevc_vaapi`, `hevc_d3d12va`, `hevc_videotoolbox` and `av1_vaapi` were not measured.
+
+### Reading every keyframe
+
+How to read the static metadata of every keyframe of an output, on two `libx265` files declaring both in their SEI. A: 3840x2160, 300 frames, a keyframe every 8 (38 keyframes), 24 MB. B: a 1080p segment of 240 frames concatenated 200 times, 48,000 packets, 200 keyframes, 830 MB. Three runs each, the files in the page cache, the machine loaded by other work.
+
+| Method | A | B | Gives each keyframe's bitstream values |
+|---|---|---|---|
+| `trace_headers` on every packet, a stream copy to a null output | 0.21 to 0.35 s (15 MB of text) | not run | yes |
+| The non-keyframes dropped (`noise=drop=not(key)`), the SEIs kept (`filter_units`), then `trace_headers` | 0.16 to 0.25 s | 2.05 s (56 MB of text) | yes |
+| ffprobe decoding the keyframes alone (`-skip_frame nokey -show_frames`) | 1.05 to 1.40 s | 1.43 to 1.53 s | no |
+| ffprobe's packet side data (`-show_packets`) | 0.02 to 0.03 s | | no: the container's values alone |
+| The non-keyframes dropped, the SEIs kept, a raw `-f hevc` stream piped and parsed by sptenc, the times of the keyframes from ffprobe's packet list (sptenc's) | 0.11 to 0.15 s for both commands | 1.3 to 2.4 s | yes |
+
+Decoding misreads a keyframe that carries none: three `libx265` segments concatenated in Matroska, the second stripped of its SEIs (`filter_units=remove_types=39`), the stripped keyframe decoded showed the container's mastering display, and decoded from a raw copy of the stream, the previous keyframe's; the stream copy read none on it and both on the other two. Not measured: a 2 h film, which at B's 27 to 31 µs per packet would be about 5 to 6 s of CPU, plus reading the whole file once more.
+
+The end check of `encode`, run whole on the outputs above: silent on every one, 200 to 207 ms for the 2160p output (three timed calls). On segments encoded by hand with the NVENC arguments sptenc had until 2026-12-24 (a lookahead of 32 frames), segments of 48, 12 and 48 frames joined with duration lines: for `hevc_nvenc` one warning per kind, the mastering display and the light level, on 1 keyframe of 3, at 2 s, in 70 ms; for `av1_nvenc` the same two kinds on 3 keyframes of 3, from 0 s to 2.5 s, in 162 ms.
+
+### Static metadata at a merge
+
+Two files declaring other values, merged by sptenc's `concat` before it compared them. Two PQ FFV1 files declaring a maximum luminance of 1000 and 4000 cd/m² in their Matroska colour: status 0, the output's stream declaring 1000, and its 24 decoded frames 1000. Two `libx265` files declaring them in their SEI alone: status 0, 12 frames of the output at each value. The stream copy writes the first file's container and carries each file's bitstream: comparing the streams alone accepts the second pair, whose files declare other values in their bitstreams.
+
+What reading the first keyframe of each segment of a directory costs (the commands of `ffmpeg.FirstFrameSideData` and, for comparison, of the stream probe; three runs, the page cache): 100 segments of 320x192 FFV1, 1.20 to 1.36 s, the stream probes 0.95 to 1.12 s; one 3840x2160 FFV1 segment, 0.098 to 0.105 s (its stream probe 0.010 s); one 3840x2160 ProRes 422 HQ segment, 0.034 to 0.036 s. The first frame of 48 frames of the Dolby Vision remux, 0.03 s from its start and 0.06 to 0.07 s 600 s in.
+
+### What a master carries
+
+`sptenc master`, both builds:
+- **HDR10+:** a clip of 12 frames encoded by `libx265` given `dhdr10-info`, 12 frames carrying HDR10+ metadata: none in the master (`ffprobe -show_entries frame_side_data=side_data_type`), the run warning of it.
+- **Dolby Vision:** the first 48 frames of the Dolby Vision remux, its stream carrying the configuration record (profile 7, compatibility 6) and the enhancement layer's, its frames a mastering display, a light level, an RPU and Dolby Vision metadata: the master's stream and its 48 frames carry the mastering display and the light level alone, no RPU and no record, the run warning of it.
+
+### Excerpts of real content
+
+Excerpts cut by a stream copy, 2160p, PQ, BT.2020's primaries and matrix, encoded with the default profile (fidelity harmonic mean 93, the CAMBI gate at a mean of 1), `-C 4` (the outputs do not depend on it: see [Concurrent segments with a CPU encoder](#concurrent-segments-with-a-cpu-encoder)), empty cache and temporary directories, sptenc at commit `92807e2` (its libvmaf reporting `159f2da`):
+- **The HDR10 remux:** 30 s from 30 min in, 749 frames of HEVC Main 10, its first frame declaring a mastering display of 4000 and 0.005 cd/m² and a light level of 0/0, a video stream of 199,186,733 bytes.
+- **The Dolby Vision remux:** 736 frames from 30 min in, its stream's configuration record declaring profile 7, compatibility 6, an RPU, an enhancement layer and a base layer, the enhancement layer in the same HEVC stream (its NAL units of type 63, 95,295 bytes, about 130 bytes a frame; the RPUs', type 62, 149,426 bytes), its first frame a mastering display of 1000 and 0.0001 cd/m² and a light level of 996/249, a video stream of 161,578,507 bytes.
+- **A ProRes studio master:** 10 s, 240 frames of ProRes 4444 XQ, 12-bit 4:4:4, declaring no mastering display nor light level.
+
+| Excerpt | Encoder | Model | Segments | QPs (mean) | Fidelity, harmonic mean / worst frame | Added banding, mean / worst frame | Video stream against the excerpt's | End check |
+|---|---|---|---|---|---|---|---|---|
+| HDR10 remux | `libx265` | `hdr_vmaf_v1.1.8_1d5h_2160` | 9, none lowered by the CAMBI gate | 17 to 20 (18.56), 38 encodes | 93.53638 / 85.910661 | 0.003746 / 0.067462 | +5.3% | silent |
+| Dolby Vision remux | `libx265` | the same | 7, none lowered | 17 to 20 (18.29) | 93.5446 / 89.247752 | 0.005592 / 0.100717 | +0.5% | silent |
+| HDR10 remux | `hevc_nvenc` | the same | 9, of 22 and 33 frames among them, none lowered | 13 to 15 (14.22) | 93.863739 / 82.388989 | 0.016735 / 0.284516 | +15.0% | silent |
+| ProRes master | `libx265` | the same | 9, 2 lowered | 11 to 25 | 94.288049 | 0.229641 / 1.716137 | 1.51 GiB to 30.24 MiB (the file) | silent |
+
+Read apart from sptenc, with `ffprobe`, on the raw streams of the outputs:
+- **The HDR10 remux:** with `libx265`, the container held the source's mastering display and no light level (the source's 0/0 counting as none), and every one of the 10 keyframes the source's mastering display and a light level of 0/0 in its SEI, and the PQ transfer, BT.2020's primaries and matrix; with `hevc_nvenc` (no lookahead in any of its 35 encode commands), every one of its 9 keyframes the source's mastering display, and no light level SEI on any.
+- **The Dolby Vision remux:** the warning printed once, before the detection (`… carries Dolby Vision (profile 7, compatibility 6) dynamic metadata, which sptenc does not carry: the output is HDR10, its base layer and static metadata`, a build that did not name the enhancement layer yet), the tag `sptenc_hdr_dynamic_metadata_dropped=Dolby Vision`. The output's stream held the mastering display and the light level and no configuration record; it held no NAL unit of type 62 or 63 (`filter_units=pass_types=62-63` kept 0 bytes, 243,985 on the excerpt), no frame any Dolby Vision side data, and every one of its 7 keyframes the source's mastering display and light level of 996/249. sptenc encoded the base layer, the frames ffmpeg's HEVC decoder outputs (736 counted, the excerpt's 736). That this enhancement layer carries no picture data is inferred from its size alone.
+- **The ProRes master:** the CAMBI gate walked a segment of 2 frames from QP 35 to 12 (the banding added 3.71 at QP 35 where the source rates 0, 0.58 at QP 12; fidelity 100 at every QP from 30 down) and one of 7 frames from 20 to 11. Its output declares the limited range, PQ, BT.2020's primaries and matrix, and no mastering display nor light level, in its container and on its 9 keyframes: nothing is invented. The excerpt was written without the timecode track of the master: with it, the remux failed after the search (`Only audio, video, and subtitles are supported for Matroska`, ffmpeg's exit status 234), a failure of every source holding such a data track, not of HDR ones.
+- **`vmaf`** of the HDR10 remux's excerpt against the `libx265` output: `hdr_vmaf_v1.1.8_1d5h_2160`, the banding in a pass of its own read with PQ's transfer, no warning, and the figures of the encode's final VMAF to every printed digit.
+
+Earlier runs on the same two remuxes, their first packets, at commits of the implementation: the HDR10 remux's first 64 packets (to its keyframe at 2.669 s) with `libx265`, status 0, one scene, QP 34 in 5 attempts, a fidelity harmonic mean of 93.38, no banding added on its dark opening frames; its first 24 packets, status 0, 2 passes of the model and 2 banding passes; the Dolby Vision remux's first 24 packets, status 0, the warning once, the output holding no configuration record and the mastering display and a light level of 996 cd/m² in the SEI of its first frame.
+
+### The banding pass on real content
+
+With an HDR model the banding is measured in a pass of its own, where an SDR run measures it with the score. On the runs of the HDR10 remux's excerpt above, each pass of the search timed from the line announcing it to the line giving its result, summed over the 4 workers. The machine ran other work at the same time (load averages of 88 to 102, the runs overlapping in part), so the times are indicative only.
+
+| Run | Score passes | Banding passes | Final VMAF: score pass / banding pass |
+|---|---|---|---|
+| `libx265` | 38, 631 s for 3,018 frames: 4.8 frames/s a pass | 9, 64 s for 749 frames: 11.7 frames/s a pass | 165 s / 34 s |
+| `hevc_nvenc` | 34, 1,097 s: 2.6 frames/s a pass | 9, 103 s: 7.3 frames/s a pass | 152 s / 20 s |
+| `vmaf` of the `libx265` output | | | 203 s (fidelity and the original score) / 51 s |
+
+In the `libx265` run, the banding passes, one per segment with no walk, added about 10% to the time the search spent in VMAF passes, and the second pass of the final VMAF about 21% to its first; the banding pass ran about 2.4 times as fast per frame as the pass of the model. The search lasted 18m45s with `libx265` and 8m11s with `hevc_nvenc`, by the timestamps of the logs.
+
 ## An HDR source through the SDR models
 
-What `encode` did with an HDR source before it refused them (see [HDR sources](MANUAL.md#hdr-sources)), and what CAMBI measures on it with the transfer of SDR pictures, its default (`eotf` `bt1886`), and with PQ's.
+What `encode` did with a PQ source scored by the SDR models, before it refused HDR sources and then scored PQ ones with the HDR models (see [PQ sources and the HDR models](#pq-sources-and-the-hdr-models) and [HDR sources](MANUAL.md#hdr-sources)), and what CAMBI measures on it with the transfer of SDR pictures, its default (`eotf` `bt1886`), and with PQ's.
 
 - **Machine:** the first one of [Setup](#setup) (AMD Ryzen 9 9950X3D, NVIDIA RTX 5090 with driver 621.47, Linux under WSL2), ffmpeg `n9.0.2-22-g46d8f462ee-20261001` (`ffmpeg -version`, its libvmaf's version not recorded), on 2026-12-24.
 - **sptenc:** built from commit `82f5015` in a worktree of its own (`go build ./cmd/sptenc`), the last commit before `encode` refused HDR sources.

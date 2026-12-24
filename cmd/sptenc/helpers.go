@@ -319,12 +319,39 @@ func hdrStaticMetadataRefusal(what string, encoder ffmpeg.Encoder, data ffmpeg.H
 // side data are not read). Dolby Vision is told by the configuration record of the stream, else by
 // the RPU of the first frame; HDR10+ by its side data on either.
 func (source hdrSource) dynamicMetadataWarning(what string) string {
-	carried := dynamicMetadataCarried(source.sideData)
+	dropped := dynamicMetadataDropped(source.sideData)
+	if dropped == "" {
+		return ""
+	}
+	return fmt.Sprintf("WARNING: %s carries %s, which sptenc does not carry: the output is HDR10, its base layer and static metadata",
+		what, dropped)
+}
+
+// dynamicMetadataDropped says what a warning of HDR side data (data) names dropped: the dynamic
+// metadata they carry (see dynamicMetadataCarried), "… dynamic metadata", followed by " and a Dolby
+// Vision enhancement layer" where their configuration record declares one present
+// (el_present_flag); empty when they carry no dynamic metadata.
+//
+// # WHY THE ENHANCEMENT LAYER IS NAMED
+//
+// A Dolby Vision profile 7 stream, the dual layer of UHD Blu-ray discs, holds its enhancement layer
+// in the very HEVC stream of its base layer (NAL units of type 63, beside the RPU's of type 62), and
+// ffmpeg's HEVC decoder outputs the base layer alone: encode of an excerpt of such a remux, its
+// record declaring el_present_flag 1, gave an output holding no NAL unit of either type. The
+// enhancement layer is picture data a Dolby Vision display uses, not metadata: "dynamic metadata"
+// alone would not say it is gone. Profile 8 and the others declare no enhancement layer and their
+// warning is unchanged. The tag (see hdrSource.droppedDynamicMetadata) still names Dolby Vision
+// alone: the enhancement layer goes with it.
+func dynamicMetadataDropped(data ffmpeg.HDRSideData) string {
+	carried := dynamicMetadataCarried(data)
 	if carried == "" {
 		return ""
 	}
-	return fmt.Sprintf("WARNING: %s carries %s dynamic metadata, which sptenc does not carry: the output is HDR10, its base layer and static metadata",
-		what, carried)
+	dropped := carried + " dynamic metadata"
+	if data.DolbyVision != nil && data.DolbyVision.ELPresent {
+		dropped += " and a Dolby Vision enhancement layer"
+	}
+	return dropped
 }
 
 // dynamicMetadataCarried says which dynamic metadata HDR side data carry, as the warnings name them:
@@ -349,12 +376,12 @@ func dynamicMetadataCarried(data ffmpeg.HDRSideData) string {
 // of PQ segments (what names it) carrying dynamic metadata sptenc does not carry, Dolby Vision or
 // HDR10+, read from it (see readOriginalDynamicMetadata); empty when it carries neither.
 func (source hdrSource) originalDynamicMetadataWarning(what string) string {
-	carried := dynamicMetadataCarried(source.original)
-	if carried == "" {
+	dropped := dynamicMetadataDropped(source.original)
+	if dropped == "" {
 		return ""
 	}
-	return fmt.Sprintf("WARNING: %s carries %s dynamic metadata, which sptenc does not carry: the output is HDR10, the pictures and static metadata of the segments",
-		what, carried)
+	return fmt.Sprintf("WARNING: %s carries %s, which sptenc does not carry: the output is HDR10, the pictures and static metadata of the segments",
+		what, dropped)
 }
 
 // readOriginalDynamicMetadata reads the HDR side data of the original file of a pre-split directory
@@ -420,11 +447,11 @@ func masterDynamicMetadataWarning(ctx context.Context, path string, video *ffmpe
 		return fmt.Sprintf("WARNING: the HDR metadata of %s can not be read, whether it carries Dolby Vision or HDR10+ dynamic metadata, which %s does not carry, is unknown: %s",
 			name, written, err), nil
 	}
-	carried := dynamicMetadataCarried(data)
-	if carried == "" {
+	dropped := dynamicMetadataDropped(data)
+	if dropped == "" {
 		return "", nil
 	}
-	return fmt.Sprintf("WARNING: %s carries %s dynamic metadata, which %s does not carry", name, carried, written), nil
+	return fmt.Sprintf("WARNING: %s carries %s, which %s does not carry", name, dropped, written), nil
 }
 
 // fileHDRSideData reads the HDR side data of a file whose video stream is video, as checkHDRSource

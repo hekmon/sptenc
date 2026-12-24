@@ -58,7 +58,9 @@ var encodeCommand = &cli.Command{
 		"hevc_nvenc or libsvtav1 alone, which keep them in every segment. Dolby Vision and HDR10+\n" +
 		"dynamic metadata are not carried, which a warning says, and a Dolby Vision base layer of\n" +
 		"compatibility 0 is refused. A source declaring the HLG transfer is refused: the HDR models\n" +
-		"refuse HLG pictures (see MANUAL.md, HDR sources).\n\n" +
+		"refuse HLG pictures. The PQ segments of a directory must all declare the same mastering\n" +
+		"display and content light level, and carry the same Dolby Vision and HDR10+ metadata, or\n" +
+		"none (see MANUAL.md, HDR sources).\n\n" +
 		"SCENE DETECTION\n" +
 		"A single video file is cut at every cut TransNetV2, a neural network built into sptenc, finds\n" +
 		"with a score at or above --" + thresholdFlagName + " (" + pipeline.FormatSceneThreshold(pipeline.SceneThresholdDefault) + " by default, every cut it finds). Every cut is a\n" +
