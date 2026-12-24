@@ -560,11 +560,11 @@ Where the binaries are looked for:
 
 | Binary | Linux / macOS | Windows | Override (global flag) |
 |---|---|---|---|
-| `ffmpeg` | `PATH` | `.\ffmpeg.exe` (current directory, not `PATH`) | `--ffmpeg-path` |
-| `ffprobe` | `PATH` | `.\ffprobe.exe` (current directory, not `PATH`) | `--ffprobe-path` |
-| `mkvpropedit` | `PATH` | `C:\Program Files\MKVToolNix\mkvpropedit.exe` | `--mkvpropedit-path` |
+| `ffmpeg` | `PATH` | `PATH` | `--ffmpeg-path` |
+| `ffprobe` | `PATH` | `PATH` | `--ffprobe-path` |
+| `mkvpropedit` | `PATH` | `PATH`, else `C:\Program Files\MKVToolNix\mkvpropedit.exe` | `--mkvpropedit-path` |
 
-Example: `sptenc --ffmpeg-path /opt/ffmpeg/bin/ffmpeg encode [...]`. Run `sptenc check` to verify everything is found and usable.
+Example: `sptenc --ffmpeg-path /opt/ffmpeg/bin/ffmpeg encode [...]`. A path given with a flag is run as it is, with no fallback. MKVToolNix's Windows installer puts its programs in `C:\Program Files\MKVToolNix` without adding that directory to the `PATH`, hence the second place. Nothing is run from the current directory: on Windows an `ffmpeg.exe` found there is refused, `cannot run executable found relative to current directory`, even when the `PATH` holds another ffmpeg, and sptenc says what to do: give it by its path, `--ffmpeg-path .\ffmpeg.exe`, to run it, or run sptenc from another directory to run the `PATH`'s (sptenc v0.1.0 looked for `.\ffmpeg.exe` and `.\ffprobe.exe` there). Run `sptenc check` to verify everything is found and usable.
 
 ## Compared to other approaches
 

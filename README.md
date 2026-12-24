@@ -153,7 +153,9 @@ Standalone binaries for Windows (amd64, arm64), Linux (amd64, arm64) and macOS (
 - `ffprobe` - bundled with ffmpeg
 - `mkvpropedit` - from [MKVToolNix](https://mkvtoolnix.download/)
 
-Run `sptenc check` to verify everything is found and usable: it loads both VMAF models for real and prints the version libvmaf reports, then lists the two HDR models. On Windows, `ffmpeg.exe` and `ffprobe.exe` are looked for in the current directory, not in `PATH`: see [where the binaries are looked for](MANUAL.md#installation-details).
+On Windows, `winget install Gyan.FFmpeg` installs gyan.dev's latest ffmpeg, 9.1 with libvmaf at the time of writing, and puts `ffmpeg` and `ffprobe` in the `PATH`; `winget install MoritzBunkus.MKVToolNix` installs MKVToolNix, whose installer puts `mkvpropedit` in `C:\Program Files\MKVToolNix` and not in the `PATH`: sptenc looks there when the `PATH` holds none.
+
+Run `sptenc check` to verify everything is found and usable: it loads both VMAF models for real and prints the version libvmaf reports, then lists the two HDR models. The binaries are looked for in the `PATH`, and nothing is run from the current directory: an `ffmpeg.exe` kept beside your files is given by its path, `--ffmpeg-path .\ffmpeg.exe` (see [where the binaries are looked for](MANUAL.md#installation-details)).
 
 ## Going further
 

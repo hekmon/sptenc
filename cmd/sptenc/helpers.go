@@ -9,7 +9,9 @@ import (
 	"math"
 	"math/big"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -30,23 +32,43 @@ import (
 
 func checkFFMPEG(ctx context.Context) error {
 	if _, err := ffmpeg.GetFFMPEGVersion(ctx); err != nil {
-		return fmt.Errorf("ffmpeg check failed: %w", err)
+		return fmt.Errorf("ffmpeg check failed: %w", withCurrentDirectoryHint(err, "ffmpeg", ffmpegPathFlagName))
 	}
 	return nil
 }
 
 func checkFFProbe(ctx context.Context) error {
 	if _, err := ffmpeg.GetFFProbeVersion(ctx); err != nil {
-		return fmt.Errorf("ffprobe check failed: %w", err)
+		return fmt.Errorf("ffprobe check failed: %w", withCurrentDirectoryHint(err, "ffprobe", ffprobePathFlagName))
 	}
 	return nil
 }
 
 func checkMKVPropEdit(ctx context.Context) error {
 	if _, err := mkvtoolnix.GetMKVPropEditVersion(ctx); err != nil {
-		return fmt.Errorf("mkvpropedit check failed: %w", err)
+		return fmt.Errorf("mkvpropedit check failed: %w", withCurrentDirectoryHint(err, "mkvpropedit", mkvpropeditPathFlagName))
 	}
 	return nil
+}
+
+// withCurrentDirectoryHint adds to err, the failure of the version check of the tool named, what to
+// do when os/exec refused to run the tool it found in the current directory (exec.ErrDot): a bare
+// name is looked up in the PATH, and os/exec, which on Windows looks in the current directory
+// first, refuses what it finds there unless the PATH leads to that very file, so that an ffmpeg.exe
+// kept beside the files, the place sptenc v0.1.0 looked for it on Windows, now fails with os/exec's
+// own words, which name the cause and not the remedy, and fails even with another ffmpeg in the
+// PATH. Hence two remedies: its path to run it, another directory to run the PATH's. Any other
+// error is returned as it is.
+func withCurrentDirectoryHint(err error, tool, flag string) error {
+	if !errors.Is(err, exec.ErrDot) {
+		return err
+	}
+	path := "./" + tool
+	if runtime.GOOS == "windows" {
+		path = `.\` + tool + ".exe"
+	}
+	return fmt.Errorf("%w\n%s is looked up in the PATH and never run from the current directory: to run this one, give its path (--%s %s); to run the PATH's, run sptenc from another directory",
+		err, tool, flag, path)
 }
 
 // newSceneCuts returns how the segments of an encode were cut, for its tags (see
