@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/hekmon/sptenc/childprocess"
 
@@ -42,7 +43,10 @@ func GenerateMKVStats(ctx context.Context, config GenerateMKVStatsConfig) (err e
 		config.Debug(fmt.Sprintf("Generate MKV statistics tag with: %s \"%s\"", MKVPropEdit, strings.Join(args, "\" \"")))
 	}
 	cmd := childprocess.CommandContext(ctx, MKVPropEdit, args...)
-	// Prepare output handling
+	// Prepare output handling: what mkvpropedit says besides its progress, its errors included,
+	// is kept for the error (see outputTail)
+	said := &outputTail{max: outputTailSize}
+	cmd.Stderr = said
 	outputPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		err = fmt.Errorf("error setting up stdout pipe: %w", err)
@@ -56,7 +60,7 @@ func GenerateMKVStats(ctx context.Context, config GenerateMKVStatsConfig) (err e
 	// Start progress monitoring (after cmd.Start to avoid goroutine leak on error)
 	progressDone := make(chan struct{})
 	go func() {
-		mkvPropStatsProgress(outputPipe, config.ProgressReport, config.RuntimeError)
+		mkvPropStatsProgress(outputPipe, said, config.ProgressReport, config.RuntimeError)
 		close(progressDone)
 	}()
 	if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
@@ -64,13 +68,57 @@ func GenerateMKVStats(ctx context.Context, config GenerateMKVStatsConfig) (err e
 	}
 	<-progressDone
 	if err = cmd.Wait(); err != nil {
-		err = fmt.Errorf("error during %s execution: %w", MKVPropEdit, err)
+		err = fmt.Errorf("error during %s execution: %w%s", MKVPropEdit, err, said.lines())
 		return
 	}
 	return
 }
 
-func mkvPropStatsProgress(mkvpropOutput io.ReadCloser, progress func(percent int), runtimeError func(error)) {
+// outputTailSize bounds what GenerateMKVStats keeps of what mkvpropedit says besides its progress:
+// the last 8 KiB, the tail sptenc keeps of its TransNetV2 process's standard error too.
+const outputTailSize = 8192
+
+// outputTail keeps the last max bytes written to it, from the goroutine reading mkvpropedit's
+// standard output and the one os/exec copies its standard error with.
+//
+// # WHY
+//
+// mkvpropedit writes its errors on its standard output, among its progress ("Error: … is not a
+// Matroska file or it could not be found.", exit status 2, its standard error sent to /dev/null),
+// and GenerateMKVStats handed that output to the progress reader alone, which kept the
+// percentages: the statistics step failed on "error during mkvpropedit execution: exit status 2"
+// and nothing saying why. Bounded, as a long run printing warnings must not grow it without end.
+type outputTail struct {
+	mu   sync.Mutex
+	max  int
+	tail []byte
+}
+
+func (w *outputTail) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.tail = append(w.tail, p...)
+	if extra := len(w.tail) - w.max; extra > 0 {
+		w.tail = append(w.tail[:0], w.tail[extra:]...)
+	}
+	return len(p), nil
+}
+
+// lines returns what was kept, on lines of its own after a line break, or nothing when nothing
+// but blanks was.
+func (w *outputTail) lines() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if text := strings.TrimSpace(string(w.tail)); text != "" {
+		return "\n" + text
+	}
+	return ""
+}
+
+// mkvPropStatsProgress reads mkvpropedit's standard output: each "Progress: xx%" is reported to
+// progress, and every other text is written to said, whole lines and the text of a progress line
+// that could not be read.
+func mkvPropStatsProgress(mkvpropOutput io.ReadCloser, said io.Writer, progress func(percent int), runtimeError func(error)) {
 	output := bufio.NewReader(mkvpropOutput)
 	var (
 		err         error
@@ -86,12 +134,14 @@ func mkvPropStatsProgress(mkvpropOutput io.ReadCloser, progress func(percent int
 			if !errors.Is(err, io.EOF) && runtimeError != nil {
 				runtimeError(fmt.Errorf("error while reading rune from mkvpropstats output: %w", err))
 			}
+			_, _ = said.Write(lineBuffer.Bytes()) // a last line without its line break
 			return
 		}
 		lineBuffer.WriteRune(r)
 		// Is this a complete line ?
 		switch r {
 		case '\n':
+			_, _ = said.Write(lineBuffer.Bytes())
 			lineBuffer.Reset()
 		case '%':
 			currentLine = lineBuffer.String()
@@ -100,6 +150,7 @@ func mkvPropStatsProgress(mkvpropOutput io.ReadCloser, progress func(percent int
 				if runtimeError != nil {
 					runtimeError(fmt.Errorf("error parsing mkvpropstats progress line: %s", err))
 				}
+				_, _ = said.Write(lineBuffer.Bytes())
 			} else {
 				if progress != nil {
 					progress(percent)
