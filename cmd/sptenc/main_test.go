@@ -259,6 +259,9 @@ func TestMain(m *testing.M) {
 	if mark := os.Getenv(fakeFFmpegHoldEnv); mark != "" {
 		holdAsFakeFFmpeg(mark)
 	}
+	if aliases := os.Getenv(fakeFFmpegAliasesEnv); aliases != "" && startedAsFFmpeg() {
+		runFFmpegWithAliases(aliases)
+	}
 	if value := os.Getenv(sptencHoldThreadsEnv); value != "" {
 		holdThreads(value)
 	}

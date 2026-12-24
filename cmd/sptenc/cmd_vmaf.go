@@ -200,7 +200,7 @@ var vmafCommand = &cli.Command{
 			return fmt.Errorf("variable frame rate (VFR) content is not supported: reference frames last from %s to %s while it declares a constant frame rate (%s fps)",
 				videoStream.ShortestFrameDuration, videoStream.LongestFrameDuration, videoStream.RFrameRate)
 		}
-		setup, err := setupVMAF(ctx, cmd, bypass, resolveVMAFModel(cmd, bypass, videoStream), videoStream, false, vmafPQ{})
+		setup, err := setupVMAF(ctx, cmd, bypass, resolveVMAFModel(cmd, bypass, videoStream, false), videoStream, false, vmafPQ{})
 		if err != nil {
 			return err
 		}

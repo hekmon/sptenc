@@ -350,6 +350,7 @@ var encodeCommand = &cli.Command{
 			segmentsRGBToYUV  ffmpeg.YUVMatrix // the RGB segments of a directory, see writeSegmentsMasters
 			segmentsMasters   bool             // the segments of a directory get masters, see writeSegmentsMasters
 			setup             vmafSetup
+			hdr               hdrSource           // what checkHDRSource found of the source (the first segment of a directory)
 			sceneCuts         *metadata.SceneCuts // how a file was cut, for its tags: none for a directory, nothing was detected
 			originalStats     ffmpeg.FFProbeStats // the original file of a directory, for the comparison of its frames (checkSegmentsFrames)
 		)
@@ -372,9 +373,11 @@ var encodeCommand = &cli.Command{
 			if videoStream, err = checkSourceVideo(sourceStats); err != nil {
 				return
 			}
-			// An HDR source, before anything is written: no VMAF model sptenc selects scores it
-			// meaningfully (see checkSDRSource)
-			if err = checkSDRSource(videoStream, "the source "+shellescape.Quote(filepath.Base(inputPath))); err != nil {
+			// What is done with an HDR source, before anything is written: a PQ one is scored with
+			// the HDR models, an HLG one and what they can not gate are refused (see checkHDRSource)
+			sourceName := "the source " + shellescape.Quote(filepath.Base(inputPath))
+			if hdr, err = checkHDRSource(ctx, videoStream, sourceName, ffmpeg.Encoder(cmd.String(encoderFlagName)),
+				ffmpeg.VMAFModel(cmd.String(vmafModelFlagName)), firstFrameSideData(inputPath, cmd.Bool(debugFlagName))); err != nil {
 				return
 			}
 			if sourceRGBToYUV, err = sourceYUVMatrix(cmd, bypass, videoStream); err != nil {
@@ -384,8 +387,12 @@ var encodeCommand = &cli.Command{
 			totalDuration = sourceStats.Format.Duration
 			// The VMAF model of the run and how it scores, checked on pictures of this size:
 			// better now than after the master
-			if setup, err = setupVMAF(ctx, cmd, bypass, resolveVMAFModel(cmd, bypass, videoStream), videoStream, true, vmafPQ{}); err != nil {
+			if setup, err = setupVMAF(ctx, cmd, bypass, resolveVMAFModel(cmd, bypass, videoStream, hdr.pq), videoStream, true,
+				hdr.vmafPQ(videoStream, sourceRGBToYUV)); err != nil {
 				return
+			}
+			if warning := hdr.dynamicMetadataWarning(sourceName); warning != "" {
+				fmt.Fprintln(bypass, warning)
 			}
 			// Detect scenes on the original file to take advantage of hw decoding
 			threshold := cmd.Float64(thresholdFlagName)
@@ -497,23 +504,33 @@ var encodeCommand = &cli.Command{
 		}
 		// The segments of a directory declaring an HDR transfer, before their frames are counted
 		// and anything is written: probePreSplitSegments made every segment declare the first
-		// one's transfer (a file was checked before its scenes were detected, see checkSDRSource)
+		// one's transfer (a file was checked before its scenes were detected, see checkHDRSource)
+		var segmentsName string
 		if inputInfos.IsDir() {
-			if err = checkSDRSource(videoStream, fmt.Sprintf("segment %s, and with it every segment of %s,",
-				shellescape.Quote(filepath.Base(segmentsPaths[0])), shellescape.Quote(filepath.Base(inputPath)))); err != nil {
+			segmentsName = fmt.Sprintf("segment %s, and with it every segment of %s,",
+				shellescape.Quote(filepath.Base(segmentsPaths[0])), shellescape.Quote(filepath.Base(inputPath)))
+			if hdr, err = checkHDRSource(ctx, videoStream, segmentsName, ffmpeg.Encoder(cmd.String(encoderFlagName)),
+				ffmpeg.VMAFModel(cmd.String(vmafModelFlagName)), firstFrameSideData(segmentsPaths[0], cmd.Bool(debugFlagName))); err != nil {
 				return
 			}
 		}
 		// The VMAF model of the run and how it scores, now that the resolution is known (a file
 		// had it set up before its master already)
 		if setup.model == "" {
-			if setup, err = setupVMAF(ctx, cmd, bypass, resolveVMAFModel(cmd, bypass, videoStream), videoStream, true, vmafPQ{}); err != nil {
+			if setup, err = setupVMAF(ctx, cmd, bypass, resolveVMAFModel(cmd, bypass, videoStream, hdr.pq), videoStream, true,
+				hdr.vmafPQ(videoStream, segmentsRGBToYUV)); err != nil {
 				return
+			}
+			if warning := hdr.dynamicMetadataWarning(segmentsName); warning != "" {
+				fmt.Fprintln(bypass, warning)
 			}
 		}
 		encoderAdapter.VMAFModel = setup.model
 		encoderAdapter.VMAFModelCAMBI = setup.modelCAMBI
 		encoderAdapter.VMAFScore = setup.score
+		encoderAdapter.VMAFHDRModel = setup.hdr
+		encoderAdapter.VMAFBandingPQ = setup.bandingPQ
+		encoderAdapter.VMAFRelabel = setup.relabel
 		// The frames of the segments of a directory against the original file's, before anything
 		// long is written: a difference is a warning while interrupting the run loses nothing (see
 		// checkSegmentsFrames)
@@ -733,11 +750,9 @@ var encodeCommand = &cli.Command{
 		}
 		// Verify container-level color metadata was propagated correctly: the
 		// color range, the matrix, the transfer and the primaries the output
-		// declares (see verifyColorMetadata), and nothing else. HDR sources do
-		// not reach this point, refused before anything is written (see
-		// checkSDRSource). If this fails (e.g. due to an ffmpeg muxer
-		// regression), a future fallback could use mkvpropedit to fix the
-		// container tags.
+		// declares (see verifyColorMetadata), and nothing else. If this fails
+		// (e.g. due to an ffmpeg muxer regression), a future fallback could
+		// use mkvpropedit to fix the container tags.
 		if err = verifyColorMetadata(ctx, outputPath, videoStream, encodedSegmentsMerged, !inputInfos.IsDir(),
 			cmd.Bool(debugFlagName)); err != nil {
 			return

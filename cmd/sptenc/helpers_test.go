@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/hekmon/sptenc/core"
 	"github.com/hekmon/sptenc/ffmpeg"
+	"github.com/hekmon/sptenc/pipeline"
 
 	"github.com/hekmon/liveterm/v2"
 	"github.com/urfave/cli/v3"
@@ -458,33 +460,335 @@ func TestRemuxSaysTheOriginalColors(t *testing.T) {
 	}
 }
 
-// TestCheckSDRSource holds the refusal of an HDR source on literal streams: the two HDR transfers
-// refused, named with the name they go by, and the others, none included, not.
-func TestCheckSDRSource(t *testing.T) {
-	for transfer, refusal := range map[string]string{
-		"smpte2084":    "the source x.mkv declares the smpte2084 transfer (PQ), an HDR one: sptenc's VMAF models are SDR models and their scores on HDR pictures are not meaningful; HDR sources are not supported yet",
-		"arib-std-b67": "the source x.mkv declares the arib-std-b67 transfer (HLG), an HDR one: sptenc's VMAF models are SDR models and their scores on HDR pictures are not meaningful; HDR sources are not supported yet",
-		"bt709":        "", "bt2020-10": "", "smpte170m": "", "linear": "", "unknown": "", "": "",
+// hdrTestStream decodes a literal stream of an ffprobe report (see ffmpeg.FFProbeBinaryStream).
+func hdrTestStream(t *testing.T, report string) *ffmpeg.FFProbeBinaryStream {
+	t.Helper()
+	var stream ffmpeg.FFProbeBinaryStream
+	if err := json.Unmarshal([]byte(report), &stream); err != nil {
+		t.Fatalf("decode the stream %s: %s", report, err)
+	}
+	return &stream
+}
+
+// hdrTestFrame decodes a literal frame of an ffprobe report (see ffmpeg.FFProbeFrame).
+func hdrTestFrame(t *testing.T, report string) ffmpeg.FFProbeFrame {
+	t.Helper()
+	var frame ffmpeg.FFProbeFrame
+	if err := json.Unmarshal([]byte(report), &frame); err != nil {
+		t.Fatalf("decode the frame %s: %s", report, err)
+	}
+	return frame
+}
+
+// The side data of the literal reports below hold the keys ffprobe printed for a UHD Blu-ray remux
+// carrying Dolby Vision profile 7 and for an FFV1 clip given a mastering display and a light level
+// (ffmpeg 9.0.2 and its master build of 2026-12, N-130592: see the reports of
+// ffmpeg/sidedata_test.go); the profile 5 record, the record missing its compatibility id and the
+// SDR stream carrying a record of compatibility 2 were written for the test, no file carrying them
+// having been probed.
+const (
+	hdrTestPQ          = `"codec_type": "video", "height": 192, "pix_fmt": "yuv420p10le", "color_range": "tv", "color_transfer": "smpte2084"`
+	hdrTestPQColors    = hdrTestPQ + `, "color_primaries": "bt2020", "color_space": "bt2020nc"`
+	hdrTestDVRecord    = `{"side_data_type": "DOVI configuration record", "dv_version_major": 1, "dv_version_minor": 0, "dv_profile": %d, "dv_level": 6, "rpu_present_flag": 1, "el_present_flag": 1, "bl_present_flag": 1, "dv_bl_signal_compatibility_id": %d, "dv_md_compression": "none"}`
+	hdrTestMastering   = `{"side_data_type": "Mastering display metadata", "red_x": "17/25", "red_y": "8/25", "green_x": "53/200", "green_y": "69/100", "blue_x": "3/20", "blue_y": "3/50", "white_point_x": "3127/10000", "white_point_y": "329/1000", "min_luminance": "1/200", "max_luminance": "1000/1"}`
+	hdrTestLightLevel  = `{"side_data_type": "Content light level metadata", "max_content": 1000, "max_average": 400}`
+	hdrTestLightLevel0 = `{"side_data_type": "Content light level metadata", "max_content": 0, "max_average": 0}`
+	hdrTestHDR10Plus   = `{"side_data_type": "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)", "application version": 1, "num_windows": 1}`
+	hdrTestRPU         = `{"side_data_type": "Dolby Vision RPU Data"}`
+)
+
+// TestCheckHDRSource holds what encode does with a source, on literal streams and first frames:
+// an SDR source read as before, its first frame never read; the refusals of an HDR one, in their
+// order; and the PQ sources taken, with the warning of the dynamic metadata they carry.
+func TestCheckHDRSource(t *testing.T) {
+	stream := func(fields string, sideData ...string) string {
+		return fmt.Sprintf(`{"index": 0, %s, "side_data_list": [%s]}`, fields, strings.Join(sideData, ", "))
+	}
+	frame := func(sideData ...string) string {
+		return fmt.Sprintf(`{"stream_index": 0, "key_frame": 1, "side_data_list": [%s]}`, strings.Join(sideData, ", "))
+	}
+	const what = "the source x.mkv"
+	for _, tc := range []struct {
+		name, stream, frame string // frame empty: its reading fails
+		encoder             ffmpeg.Encoder
+		forced              ffmpeg.VMAFModel
+		read                bool   // whether the first frame is read
+		refusal, warning    string // the error, the warning of the dynamic metadata
+	}{
+		// SDR sources: nothing read, a model sptenc knows to be an HDR one refused
+		{name: "BT.709", stream: stream(`"codec_type": "video", "color_transfer": "bt709"`)},
+		{name: "no transfer", stream: stream(`"codec_type": "video"`)},
+		{name: "unknown transfer", stream: stream(`"codec_type": "video", "color_transfer": "unknown"`)},
+		{name: "Dolby Vision of an SDR base layer (compatibility 2)", stream: stream(`"codec_type": "video", "color_transfer": "bt709"`,
+			fmt.Sprintf(hdrTestDVRecord, 8, 2))},
+		{name: "an SDR model forced on SDR", stream: stream(`"codec_type": "video", "color_transfer": "bt709"`), forced: ffmpeg.VMAFModelUHD},
+		{name: "a model sptenc does not know forced on SDR", stream: stream(`"codec_type": "video", "color_transfer": "bt709"`), forced: "hdr_vmaf_v9_3d0h"},
+		{name: "an HDR model forced on SDR", stream: stream(`"codec_type": "video", "height": 192, "color_transfer": "bt709"`), forced: ffmpeg.VMAFModelHDRUHD,
+			refusal: "the VMAF model hdr_vmaf_v1.1.8_1d5h_2160 forced by --vmaf-model is an HDR model, made for pictures coded with the PQ transfer, and the source x.mkv declares the bt709 transfer: an SDR model scores it (vmaf_v1.0.16_3d0h for its height)"},
+		{name: "an HDR model forced on a source declaring no transfer", stream: stream(`"codec_type": "video", "height": 2160`), forced: ffmpeg.VMAFModelHDRFHD,
+			refusal: "the VMAF model hdr_vmaf_v1.1.8_3d0h forced by --vmaf-model is an HDR model, made for pictures coded with the PQ transfer, and the source x.mkv declares no transfer: an SDR model scores it (vmaf_v1.0.16_1d5h_2160 for its height)"},
+		// 1. HLG, whatever else
+		{name: "HLG", stream: stream(`"codec_type": "video", "color_transfer": "arib-std-b67", "color_primaries": "bt2020", "color_space": "bt2020nc"`),
+			encoder: ffmpeg.HEVCEncoderNVEnc, forced: ffmpeg.VMAFModelFHD,
+			refusal: "the source x.mkv declares the arib-std-b67 transfer (HLG): the HDR VMAF models refuse HLG pictures, so sptenc has no model to gate them"},
+		// 2. PQ without its primaries or its matrix, but the matrix of RGB pictures
+		{name: "PQ without primaries", stream: stream(hdrTestPQ + `, "color_space": "bt2020nc"`),
+			refusal: "the source x.mkv declares the smpte2084 transfer (PQ) and no primaries: the HDR VMAF models convert the pictures from the colours they declare, declare its primaries in the file (HDR10 declares the bt2020 primaries and the bt2020nc matrix)"},
+		{name: "PQ without matrix", stream: stream(hdrTestPQ + `, "color_primaries": "bt2020", "color_space": "unknown"`),
+			refusal: "the source x.mkv declares the smpte2084 transfer (PQ) and no matrix: the HDR VMAF models convert the pictures from the colours they declare, declare its matrix in the file (HDR10 declares the bt2020 primaries and the bt2020nc matrix)"},
+		{name: "PQ without either", stream: stream(hdrTestPQ),
+			refusal: "the source x.mkv declares the smpte2084 transfer (PQ) and no primaries nor matrix: the HDR VMAF models convert the pictures from the colours they declare, declare its primaries and matrix in the file (HDR10 declares the bt2020 primaries and the bt2020nc matrix)"},
+		{name: "PQ, RGB without matrix", stream: stream(`"codec_type": "video", "pix_fmt": "gbrp10le", "color_transfer": "smpte2084", "color_primaries": "bt2020", "color_space": "gbr"`),
+			frame: frame(), read: true},
+		// 3. Dolby Vision of a base layer that is no HDR10 picture, or a record that can not be read
+		{name: "Dolby Vision profile 5", stream: stream(hdrTestPQColors, fmt.Sprintf(hdrTestDVRecord, 5, 0)), frame: frame(hdrTestRPU),
+			encoder: ffmpeg.HEVCEncoderNVEnc, read: true,
+			refusal: "the source x.mkv carries Dolby Vision profile 5 with a base layer of compatibility 0 (IPT-PQ-c2), no HDR10 picture: sptenc encodes the base layer of Dolby Vision only where it is an HDR10 one"},
+		{name: "a Dolby Vision record without its compatibility", stream: stream(hdrTestPQColors,
+			`{"side_data_type": "DOVI configuration record", "dv_version_major": 1, "dv_version_minor": 0, "dv_profile": 7, "dv_level": 6, "rpu_present_flag": 1, "el_present_flag": 1, "bl_present_flag": 1}`),
+			refusal: "the source x.mkv carries a Dolby Vision configuration record in its stream that can not be read, which leaves unknown what its base layer is: DOVI configuration record: no dv_bl_signal_compatibility_id"},
+		{name: "a mastering display that can not be read", stream: stream(hdrTestPQColors), read: true,
+			frame:   frame(`{"side_data_type": "Mastering display metadata", "red_x": "abc"}`),
+			refusal: "the source x.mkv declares HDR metadata in its first frame that can not be read: Mastering display metadata: "},
+		{name: "the first frame not read", stream: stream(hdrTestPQColors), read: true,
+			refusal: "failed to read the HDR metadata of the first frame of the source x.mkv: no frame"},
+		// 4. static metadata with an encoder not keeping it: see TestHDRStaticMetadataRefusal
+		{name: "static metadata, hevc_nvenc", stream: stream(hdrTestPQColors), frame: frame(hdrTestMastering, hdrTestLightLevel),
+			encoder: ffmpeg.HEVCEncoderNVEnc, forced: ffmpeg.VMAFModelFHD, read: true,
+			refusal: "the source x.mkv declares a mastering display and a content light level, which hevc_nvenc writes as zeros in its short segments, an ffmpeg defect: use libx265 or libsvtav1 for this source"},
+		{name: "static metadata in the stream alone, av1_nvenc", stream: stream(hdrTestPQColors, hdrTestLightLevel), frame: frame(),
+			encoder: ffmpeg.AV1EncoderNVEnc, read: true,
+			refusal: "the source x.mkv declares a content light level, which av1_nvenc writes in the container only, not in the AV1 stream: use libx265 or libsvtav1 for this source"},
+		{name: "no static metadata, hevc_nvenc", stream: stream(hdrTestPQColors), frame: frame(hdrTestLightLevel0),
+			encoder: ffmpeg.HEVCEncoderNVEnc, read: true},
+		{name: "static metadata, libx265", stream: stream(hdrTestPQColors), frame: frame(hdrTestMastering, hdrTestLightLevel), read: true},
+		// 5. a model sptenc knows to be an SDR one
+		{name: "an SDR model forced on PQ", stream: stream(hdrTestPQColors), frame: frame(), forced: ffmpeg.VMAFModelV0FHD, read: true,
+			refusal: "the VMAF model vmaf_v0.6.1 forced by --vmaf-model is an SDR model, whose scores on HDR pictures are not meaningful, and the source x.mkv declares the smpte2084 transfer (PQ): an HDR model scores it (hdr_vmaf_v1.1.8_3d0h for its height)"},
+		{name: "a model sptenc does not know forced on PQ", stream: stream(hdrTestPQColors), frame: frame(), forced: "vmaf_v9", read: true},
+		{name: "an HDR model forced on PQ", stream: stream(hdrTestPQColors), frame: frame(), forced: ffmpeg.VMAFModelHDRUHDFar, read: true},
+		// taken, the dynamic metadata warned about
+		{name: "Dolby Vision profile 7", stream: stream(hdrTestPQColors, fmt.Sprintf(hdrTestDVRecord, 7, 6)), read: true,
+			frame:   frame(hdrTestMastering, hdrTestLightLevel, hdrTestRPU),
+			warning: "WARNING: the source x.mkv carries Dolby Vision (profile 7, compatibility 6) dynamic metadata, which sptenc does not carry: the output is HDR10, its base layer and static metadata"},
+		{name: "Dolby Vision of compatibility 1", stream: stream(hdrTestPQColors, fmt.Sprintf(hdrTestDVRecord, 8, 1)), frame: frame(), read: true,
+			warning: "WARNING: the source x.mkv carries Dolby Vision (profile 8, compatibility 1) dynamic metadata, which sptenc does not carry: the output is HDR10, its base layer and static metadata"},
+		{name: "an RPU without a record, and HDR10+", stream: stream(hdrTestPQColors), frame: frame(hdrTestRPU, hdrTestHDR10Plus), read: true,
+			warning: "WARNING: the source x.mkv carries Dolby Vision (an RPU, no configuration record) and HDR10+ dynamic metadata, which sptenc does not carry: the output is HDR10, its base layer and static metadata"},
+		{name: "HDR10+", stream: stream(hdrTestPQColors), frame: frame(hdrTestHDR10Plus), encoder: ffmpeg.HEVCEncoderVideoToolbox, read: true,
+			warning: "WARNING: the source x.mkv carries HDR10+ dynamic metadata, which sptenc does not carry: the output is HDR10, its base layer and static metadata"},
+		{name: "HDR10", stream: stream(hdrTestPQColors), frame: frame(hdrTestMastering), read: true},
 	} {
-		err := checkSDRSource(&ffmpeg.FFProbeBinaryStream{ColorTransfer: transfer}, "the source x.mkv")
+		encoder := tc.encoder
+		if encoder == "" {
+			encoder = ffmpeg.HEVCEncoderLibx265
+		}
+		var read int
+		source, err := checkHDRSource(context.Background(), hdrTestStream(t, tc.stream), what, encoder, tc.forced,
+			func(context.Context) (ffmpeg.FFProbeFrame, error) {
+				read++
+				if tc.frame == "" {
+					return ffmpeg.FFProbeFrame{}, errors.New("no frame")
+				}
+				return hdrTestFrame(t, tc.frame), nil
+			})
+		if want := map[bool]int{false: 0, true: 1}[tc.read]; read != want {
+			t.Errorf("%s: want the first frame read %d times, got %d", tc.name, want, read)
+		}
 		switch {
-		case refusal == "" && err != nil:
-			t.Errorf("%q: want no refusal, got %s", transfer, err)
-		case refusal != "" && (err == nil || err.Error() != refusal):
-			t.Errorf("%q: want the refusal %q, got %v", transfer, refusal, err)
+		case tc.refusal == "" && err != nil:
+			t.Errorf("%s: want no refusal, got %s", tc.name, err)
+		case tc.refusal != "" && (err == nil || !strings.HasPrefix(err.Error(), tc.refusal)):
+			t.Errorf("%s: want the refusal %q, got %v", tc.name, tc.refusal, err)
+		}
+		if err != nil && source != (hdrSource{}) {
+			t.Errorf("%s: want nothing found of a source refused, got %+v", tc.name, source)
+		}
+		if got := source.dynamicMetadataWarning(what); got != tc.warning {
+			t.Errorf("%s: want the warning %q, got %q", tc.name, tc.warning, got)
+		}
+		if pq := tc.read && err == nil; source.pq != pq {
+			t.Errorf("%s: want PQ %t, got %t", tc.name, pq, source.pq)
 		}
 	}
 }
 
-// TestEncodeRefusesHDR runs encode for real (libx265, scratch cache and temporary directories) on a
-// clip declaring the PQ transfer and on one declaring HLG's, and on the PQ one with a VMAF model
-// forced, a v1 one other than the one the run selects for its 192 lines and a v0 one: each is
-// refused naming the file and its transfer, before its scenes are detected, its master written or
-// its stats cache opened (the line --debug prints when it is), the temporary directory of the run
-// gone with nothing said of it, and no output. The same clip declaring BT.709's transfer, everything else
-// the same, gets past the refusal and completes: the refusal is the transfer's.
+// TestHDRStaticMetadataRefusal holds which encoder a PQ source declaring a mastering display or a
+// light level is encoded with, every encoder sptenc knows against each declaration: libx265 and
+// libsvtav1 alone, and every encoder for a source declaring none (a light level of 0 and 0 among
+// them).
+func TestHDRStaticMetadataRefusal(t *testing.T) {
+	display := hdrTestFrame(t, `{"side_data_list": [`+hdrTestMastering+`]}`)
+	light := hdrTestFrame(t, `{"side_data_list": [`+hdrTestLightLevel+`]}`)
+	none := hdrTestFrame(t, `{"side_data_list": [`+hdrTestLightLevel0+`]}`)
+	read := func(frame ffmpeg.FFProbeFrame) ffmpeg.HDRSideData {
+		data, err := ffmpeg.ReadHDRSideData(frame.SideDataList)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	both := read(display)
+	both.LightLevel = read(light).LightLevel
+	declarations := []struct {
+		name     string
+		data     ffmpeg.HDRSideData
+		declared string // empty: declares none
+	}{
+		{"none", ffmpeg.HDRSideData{}, ""},
+		{"a light level of 0 and 0", read(none), ""},
+		{"a mastering display", read(display), "a mastering display"},
+		{"a light level", read(light), "a content light level"},
+		{"both", both, "a mastering display and a content light level"},
+	}
+	does := map[ffmpeg.Encoder]string{ // empty: keeps them
+		ffmpeg.HEVCEncoderLibx265:      "",
+		ffmpeg.AV1EncoderSVTAV1:        "",
+		ffmpeg.HEVCEncoderNVEnc:        "hevc_nvenc writes as zeros in its short segments, an ffmpeg defect",
+		ffmpeg.AV1EncoderNVEnc:         "av1_nvenc writes in the container only, not in the AV1 stream",
+		ffmpeg.HEVCEncoderVAAPI:        "hevc_vaapi is not measured to keep in every segment",
+		ffmpeg.HEVCEncoderD3D12VA:      "hevc_d3d12va is not measured to keep in every segment",
+		ffmpeg.HEVCEncoderVideoToolbox: "hevc_videotoolbox is not measured to keep in every segment",
+		ffmpeg.AV1EncoderVAAPI:         "av1_vaapi is not measured to keep in every segment",
+		ffmpeg.AV1EncoderLibaom:        "libaom-av1 is not measured to keep in every segment",
+	}
+	for encoder, does := range does {
+		for _, declaration := range declarations {
+			err := hdrStaticMetadataRefusal("the source x.mkv", encoder, declaration.data)
+			var want string
+			if declaration.declared != "" && does != "" {
+				want = "the source x.mkv declares " + declaration.declared + ", which " + does + ": use libx265 or libsvtav1 for this source"
+			}
+			if got := fmt.Sprint(err); (want == "" && err != nil) || (want != "" && got != want) {
+				t.Errorf("%s, %s: want %q, got %v", encoder, declaration.name, want, err)
+			}
+		}
+	}
+}
+
+// TestHDRSourceVMAFPQ holds what setupVMAF is told of a source: nothing for an SDR one; for a PQ one
+// the banding read with the PQ transfer and the colours it declares, its range included when it
+// declares one, and for an RGB one the matrix of its conversion, in the limited range.
+func TestHDRSourceVMAFPQ(t *testing.T) {
+	pq := hdrSource{pq: true}
+	for _, tc := range []struct {
+		name   string
+		source hdrSource
+		stream string
+		matrix ffmpeg.YUVMatrix
+		want   vmafPQ
+	}{
+		{"SDR", hdrSource{}, `{"color_transfer": "bt709", "color_primaries": "bt709", "color_space": "bt709"}`, "", vmafPQ{}},
+		{"PQ", pq, `{` + hdrTestPQColors + `}`, "",
+			vmafPQ{bandingPQ: true, colors: ffmpeg.VMAFColors{Range: "tv", Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}}},
+		{"PQ declaring no range", pq, `{"color_transfer": "smpte2084", "color_primaries": "bt2020", "color_space": "bt2020nc", "color_range": "unknown"}`, "",
+			vmafPQ{bandingPQ: true, colors: ffmpeg.VMAFColors{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}}},
+		{"PQ in full range", pq, `{"color_range": "pc", "color_transfer": "smpte2084", "color_primaries": "bt2020", "color_space": "bt2020nc"}`, "",
+			vmafPQ{bandingPQ: true, colors: ffmpeg.VMAFColors{Range: "pc", Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}}},
+		{"PQ, RGB", pq, `{"pix_fmt": "gbrp10le", "color_range": "pc", "color_transfer": "smpte2084", "color_primaries": "bt2020", "color_space": "gbr"}`,
+			ffmpeg.YUVMatrixBT2020NC,
+			vmafPQ{bandingPQ: true, colors: ffmpeg.VMAFColors{Range: "tv", Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}}},
+	} {
+		if got := tc.source.vmafPQ(hdrTestStream(t, tc.stream), tc.matrix); got != tc.want {
+			t.Errorf("%s: want %+v, got %+v", tc.name, tc.want, got)
+		}
+	}
+}
+
+// testHDR10Mastering and testHDR10LightLevel are the mastering display and the light level
+// testClipHDR10 declares, as ffmpeg's -mastering_display and -content_light options take them.
+const (
+	testHDR10Mastering  = "G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50)"
+	testHDR10LightLevel = "1000,400"
+)
+
+// testClipHDR10 makes the clip of testClipTransfer declaring the PQ transfer, with a mastering
+// display and a light level in its container (testHDR10Mastering, testHDR10LightLevel: input
+// options of ffmpeg, before the lavfi source), and checks that its stream declares both.
+func testClipHDR10(t *testing.T, ctx context.Context, dir, name string) string {
+	t.Helper()
+	for _, bin := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	path := filepath.Join(dir, name)
+	if output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y",
+		"-mastering_display:v:0", testHDR10Mastering, "-content_light:v:0", testHDR10LightLevel, "-f", "lavfi", "-i",
+		"testsrc2=size=320x192:rate=24:duration=0.5,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv",
+		"-pix_fmt", "yuv420p10le", "-c:v", "ffv1", path).CombinedOutput(); err != nil {
+		t.Fatalf("failed to create %s: %s\n%s", name, err, output)
+	}
+	stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: path})
+	if err != nil {
+		t.Fatalf("failed to probe %s: %s", name, err)
+	}
+	video := stats.VideoTrack()
+	if video == nil || video.ColorTransfer != "smpte2084" {
+		t.Fatalf("%s does not declare the smpte2084 transfer: %+v", name, video)
+	}
+	if data, err := ffmpeg.ReadHDRSideData(video.SideDataList); err != nil || data.MasteringDisplay.None() || data.LightLevel.None() {
+		t.Fatalf("%s does not declare a mastering display and a light level: %+v (%v)", name, data, err)
+	}
+	return path
+}
+
+// testFileHDRSideData reads the HDR side data of a file as checkHDRSource reads a source's: its
+// first frame's, its stream's filling in (see ffmpeg.FrameThenStream).
+func testFileHDRSideData(t *testing.T, ctx context.Context, path string) ffmpeg.HDRSideData {
+	t.Helper()
+	stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: path})
+	if err != nil {
+		t.Fatalf("failed to probe %s: %s", path, err)
+	}
+	stream, err := ffmpeg.ReadHDRSideData(stats.VideoTrackSkippingCovers().SideDataList)
+	if err != nil {
+		t.Fatalf("the side data of the stream of %s: %s", path, err)
+	}
+	frame, err := ffmpeg.FirstFrameSideData(ctx, ffmpeg.FirstFrameSideDataConfig{Path: path})
+	if err != nil {
+		t.Fatalf("the first frame of %s: %s", path, err)
+	}
+	frameData, err := ffmpeg.ReadHDRSideData(frame.SideDataList)
+	if err != nil {
+		t.Fatalf("the side data of the first frame of %s: %s", path, err)
+	}
+	return ffmpeg.FrameThenStream(frameData, stream)
+}
+
+// finalVMAFLines returns the lines of an encode's log between the one announcing the final VMAF
+// and the one saying it is computed.
+func finalVMAFLines(log string) (lines []string) {
+	var in bool
+	for line := range strings.SplitSeq(log, "\n") {
+		switch {
+		case strings.HasPrefix(line, "Computing final VMAF"):
+			in = true
+		case strings.Contains(line, "Final VMAF computed in"):
+			in = false
+		case in:
+			lines = append(lines, line)
+		}
+	}
+	return
+}
+
+// TestEncodeRefusesHDR runs encode for real (libx265, --debug, the network replaced by
+// brightnessScorer, scratch cache and temporary directories) on HDR clips. With an ffmpeg whose
+// libvmaf runs the HDR models, a clip declaring the PQ transfer, BT.2020's primaries and matrix, a
+// mastering display and a light level is encoded whole: status 0, the HDR model of its height
+// selected and tagged, the output keeping the source's mastering display and light level, no pass
+// measuring an HDR model's score and the banding at once, and the final VMAF measuring the banding
+// read with the PQ transfer in a pass of its own. Without them (ffmpeg 9.0.2), that clip is refused
+// with what the HDR models need, before its scenes are detected and its master written. On either
+// build, refused before anything is written, naming the file: a clip declaring HLG's transfer, and
+// the PQ clip with an SDR model forced, a v1 one and a v0 one; with the HDR models, a clip declaring
+// BT.709's transfer with an HDR model forced. Each refusal leaves the temporary directory of the
+// run gone with nothing said of it, and no output. The BT.709 clip, nothing forced, completes
+// without a word of HDR.
 func TestEncodeRefusesHDR(t *testing.T) {
 	encodeTools(t)
+	hdr := hdrModelsRun(t)
 	ctx := context.Background()
 	clips := t.TempDir()
 	run := func(clip string, args ...string) (log, work string, err error) {
@@ -499,54 +803,221 @@ func TestEncodeRefusesHDR(t *testing.T) {
 		log, err = runSptenc(t, []string{sptencBrightnessScorerEnv + "=1"}, append(args, clip, filepath.Join(work, "output.mkv"))...)
 		return
 	}
-	const reason = "an HDR one: sptenc's VMAF models are SDR models and their scores on HDR pictures are not meaningful; HDR sources are not supported yet"
-	pq := testClipTransfer(t, ctx, clips, "pq.mkv", "smpte2084")
+	refused := func(name, log, work string, err error, refusal string, later ...string) {
+		t.Helper()
+		if err == nil {
+			t.Errorf("%s: want the source refused, the run completed\n%s", name, log)
+			return
+		}
+		if !strings.Contains(log, refusal) {
+			t.Errorf("%s: want %q in:\n%s", name, refusal, log)
+		}
+		for _, later := range append([]string{"Detecting scenes", "Creating the ffv1", "Finding optimal QP", "Using stats cache"}, later...) {
+			if strings.Contains(log, later) {
+				t.Errorf("%s: %q printed, the refusal should have stopped the run before\n%s", name, later, log)
+			}
+		}
+		if dirs, globErr := filepath.Glob(filepath.Join(work, "tmp", "sptenc-*")); globErr != nil || len(dirs) != 0 {
+			t.Errorf("%s: nothing was written, want no temporary directory left, got %v (%v)", name, dirs, globErr)
+		}
+		if left := "Temporary directory left for inspection"; strings.Contains(log, left) {
+			t.Errorf("%s: nothing was written, want no %q in:\n%s", name, left, log)
+		}
+		if _, statErr := os.Stat(filepath.Join(work, "output.mkv")); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("%s: want no output (%v)", name, statErr)
+		}
+	}
+	pq := testClipHDR10(t, ctx, clips, "pq.mkv")
 	hlg := testClipTransfer(t, ctx, clips, "hlg.mkv", "arib-std-b67")
+	sdr := testClipTransfer(t, ctx, clips, "sdr.mkv", "bt709")
 	for _, tc := range []struct {
 		name, clip string
 		args       []string
 		refusal    string
 	}{
-		{"PQ", pq, nil, "the source pq.mkv declares the smpte2084 transfer (PQ), " + reason},
-		{"HLG", hlg, nil, "the source hlg.mkv declares the arib-std-b67 transfer (HLG), " + reason},
+		{"HLG", hlg, nil, "the source hlg.mkv declares the arib-std-b67 transfer (HLG): the HDR VMAF models refuse HLG pictures, so sptenc has no model to gate them"},
 		{"PQ, a v1 model forced", pq, []string{"--" + vmafModelFlagName, string(ffmpeg.VMAFModelUHD)},
-			"the source pq.mkv declares the smpte2084 transfer (PQ), " + reason},
+			"the VMAF model vmaf_v1.0.16_1d5h_2160 forced by --vmaf-model is an SDR model, whose scores on HDR pictures are not meaningful, and the source pq.mkv declares the smpte2084 transfer (PQ): an HDR model scores it (hdr_vmaf_v1.1.8_3d0h for its height)"},
 		{"PQ, a v0 model forced", pq, []string{"--" + vmafModelFlagName, string(ffmpeg.VMAFModelV0FHD)},
-			"the source pq.mkv declares the smpte2084 transfer (PQ), " + reason},
+			"the VMAF model vmaf_v0.6.1 forced by --vmaf-model is an SDR model, whose scores on HDR pictures are not meaningful, and the source pq.mkv declares the smpte2084 transfer (PQ): an HDR model scores it (hdr_vmaf_v1.1.8_3d0h for its height)"},
 	} {
 		log, work, err := run(tc.clip, tc.args...)
-		if err == nil {
-			t.Errorf("%s: want the source refused, the run completed\n%s", tc.name, log)
-			continue
+		refused(tc.name, log, work, err, tc.refusal)
+	}
+	if !hdr {
+		// the HDR model is probed before the source's scenes are detected and its master written
+		log, work, err := run(pq)
+		refused("PQ without the HDR models", log, work, err,
+			"the VMAF model hdr_vmaf_v1.1.8_3d0h can not score this source: this ffmpeg's libvmaf has no HDR model")
+	} else {
+		log, work, err := run(sdr, "--"+vmafModelFlagName, string(ffmpeg.VMAFModelHDRUHD))
+		refused("BT.709, an HDR model forced", log, work, err,
+			"the VMAF model hdr_vmaf_v1.1.8_1d5h_2160 forced by --vmaf-model is an HDR model, made for pictures coded with the PQ transfer, and the source sdr.mkv declares the bt709 transfer: an SDR model scores it (vmaf_v1.0.16_3d0h for its height)",
+			"WARNING: VMAF model hdr_vmaf_v1.1.8_1d5h_2160") // the model resolved: see resolveVMAFModel
+		// the PQ clip, encoded whole
+		log, work, err = run(pq)
+		if err != nil {
+			t.Fatalf("PQ: want the clip encoded, got %s\n%s", err, log)
 		}
-		if !strings.Contains(log, tc.refusal) {
-			t.Errorf("%s: want %q in:\n%s", tc.name, tc.refusal, log)
+		if want := "VMAF model hdr_vmaf_v1.1.8_3d0h selected for the 192p source"; !strings.Contains(log, want) {
+			t.Errorf("PQ: want %q in:\n%s", want, log)
 		}
-		for _, later := range []string{"Detecting scenes", "Finding optimal QP", "Using stats cache"} {
-			if strings.Contains(log, later) {
-				t.Errorf("%s: %q printed, the refusal should have stopped the run before\n%s", tc.name, later, log)
+		for line := range strings.SplitSeq(log, "\n") {
+			if strings.Contains(line, "Compute VMAF with") && strings.Contains(line, "version=hdr_") && strings.Contains(line, "full_ref=true") {
+				t.Errorf("PQ: a pass measures the score of an HDR model and the banding at once: %s", line)
+			}
+			if strings.Contains(line, "Compute VMAF with") && strings.Contains(line, "full_ref=true") && !strings.Contains(line, "cambi_eotf=pq") {
+				t.Errorf("PQ: a pass measures the banding with the transfer of SDR pictures: %s", line)
 			}
 		}
-		if dirs, globErr := filepath.Glob(filepath.Join(work, "tmp", "sptenc-*")); globErr != nil || len(dirs) != 0 {
-			t.Errorf("%s: nothing was written, want no temporary directory left, got %v (%v)", tc.name, dirs, globErr)
+		var final []string
+		for _, line := range finalVMAFLines(log) {
+			if strings.Contains(line, "Compute VMAF with") {
+				final = append(final, line)
+			}
 		}
-		if left := "Temporary directory left for inspection"; strings.Contains(log, left) {
-			t.Errorf("%s: nothing was written, want no %q in:\n%s", tc.name, left, log)
+		if len(final) != 2 || !strings.Contains(final[0], "version=hdr_vmaf_v1.1.8_3d0h") || strings.Contains(final[0], "cambi_eotf") ||
+			!strings.Contains(final[1], "cambi_eotf=pq") || strings.Contains(final[1], "version=") {
+			t.Errorf("PQ: want the final VMAF in two passes, the model's then the banding read with the PQ transfer, got %q\n%s", final, log)
 		}
-		if _, statErr := os.Stat(filepath.Join(work, "output.mkv")); !errors.Is(statErr, os.ErrNotExist) {
-			t.Errorf("%s: want no output (%v)", tc.name, statErr)
+		output := filepath.Join(work, "output.mkv")
+		stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: output})
+		if err != nil {
+			t.Fatalf("PQ: failed to probe the output: %s", err)
+		}
+		video := stats.VideoTrack()
+		if video == nil || video.Tags["SPTENC_VMAF_MODEL"] != string(ffmpeg.VMAFModelHDRFHD) || video.ColorTransfer != "smpte2084" {
+			t.Errorf("PQ: want the output declaring PQ and tagged with %s, got %+v", ffmpeg.VMAFModelHDRFHD, video)
+		}
+		source, got := testFileHDRSideData(t, ctx, pq), testFileHDRSideData(t, ctx, output)
+		if !got.MasteringDisplay.Equal(source.MasteringDisplay) || !got.LightLevel.Equal(source.LightLevel) || got.LightLevel.None() {
+			t.Errorf("PQ: want the output keeping the mastering display %s and the light level %s, got %s and %s",
+				source.MasteringDisplay, source.LightLevel, got.MasteringDisplay, got.LightLevel)
 		}
 	}
 	// the control
-	log, work, err := run(testClipTransfer(t, ctx, clips, "sdr.mkv", "bt709"))
+	log, work, err := run(sdr)
 	if err != nil {
 		t.Fatalf("the clip declaring BT.709's transfer: want the run completed, got %s\n%s", err, log)
 	}
-	if strings.Contains(log, "an HDR one") || !strings.Contains(log, "Detecting scenes") {
+	// "HDR" alone is in the name of the test, which the paths of the log hold
+	if strings.Contains(log, " HDR") || strings.Contains(log, "hdr_vmaf") || strings.Contains(log, "(PQ)") || !strings.Contains(log, "Detecting scenes") {
 		t.Errorf("the clip declaring BT.709's transfer: want its scenes detected and nothing said of HDR, got\n%s", log)
 	}
 	if _, statErr := os.Stat(filepath.Join(work, "output.mkv")); statErr != nil {
 		t.Errorf("the clip declaring BT.709's transfer: want its output written (%v)", statErr)
+	}
+}
+
+// TestEncodeClassifiedHDRModel runs encode for real (libx265, --debug, the network replaced by
+// brightnessScorer, scratch cache and temporary directories) on a PQ clip with a forced HDR model
+// sptenc does not know, hdr_vmaf_v1.1.8_3d0h under another name (fakeFFmpegAliasesEnv): classified
+// by the preflight, the model scores the run as hdr_vmaf_v1.1.8_3d0h would, its score and the
+// banding measured apart wherever a pass asks for both, in the search and in the final VMAF. The
+// CAMBI gate at a mean of 0 makes the search walk, the passes of the walk measuring both.
+func TestEncodeClassifiedHDRModel(t *testing.T) {
+	encodeTools(t)
+	if !hdrModelsRun(t) {
+		t.Skip("the libvmaf of ffmpeg has no HDR model")
+	}
+	const alias = "hdr_sptenc_test"
+	dir, _ := aliasFFmpeg(t, alias+"="+string(ffmpeg.VMAFModelHDRFHD))
+	ctx := context.Background()
+	pq := testClipHDR10(t, ctx, t.TempDir(), "pq.mkv")
+	work := t.TempDir()
+	if err := os.Mkdir(filepath.Join(work, "tmp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log, err := runSptenc(t, []string{sptencBrightnessScorerEnv + "=1", "PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")},
+		"--"+debugFlagName, "encode", "--"+encoderFlagName, string(ffmpeg.HEVCEncoderLibx265),
+		"--"+statsCacheDirFlagName, filepath.Join(work, "cache"), "--"+cacheProfileFlagName, "test",
+		"--"+tmpDirFlagName, filepath.Join(work, "tmp"), "--"+vmafModelFlagName, alias, "--"+cambiMeanFlagName, "0",
+		pq, filepath.Join(work, "output.mkv"))
+	if err != nil {
+		t.Fatalf("want the clip encoded, got %s\n%s", err, log)
+	}
+	var split bool // a pass asking for both, measured in two
+	for line := range strings.SplitSeq(log, "\n") {
+		if !strings.Contains(line, "Compute VMAF with") {
+			continue
+		}
+		if strings.Contains(line, "version="+alias) && strings.Contains(line, "full_ref=true") {
+			t.Errorf("a pass measures the score of the HDR model and the banding at once: %s", line)
+		}
+		if strings.Contains(line, "full_ref=true") && !strings.Contains(line, "cambi_eotf=pq") {
+			t.Errorf("a pass measures the banding with the transfer of SDR pictures: %s", line)
+		}
+		split = split || strings.Contains(line, "_hdr_banding.json")
+	}
+	if !split {
+		t.Errorf("want a pass of the search asking for the score and the banding measured in two, none was:\n%s", log)
+	}
+	var final []string
+	for _, line := range finalVMAFLines(log) {
+		if strings.Contains(line, "Compute VMAF with") {
+			final = append(final, line)
+		}
+	}
+	if len(final) != 2 || !strings.Contains(final[0], "version="+alias) || strings.Contains(final[0], "cambi_eotf") ||
+		!strings.Contains(final[1], "cambi_eotf=pq") || strings.Contains(final[1], "version=") {
+		t.Errorf("want the final VMAF in two passes, the model's then the banding read with the PQ transfer, got %q\n%s", final, log)
+	}
+}
+
+// TestEncodeHDRNVEnc runs encode for real with hevc_nvenc (the network replaced by
+// brightnessScorer, scratch cache and temporary directories), skipped where hevc_nvenc does not
+// encode or libvmaf does not run the HDR models: a clip declaring the PQ transfer and BT.2020's
+// primaries and matrix, and no mastering display nor light level, is encoded, its output declaring
+// them; the same clip declaring a mastering display and a light level is refused before anything is
+// written, hevc_nvenc writing them as zeros in its short segments.
+func TestEncodeHDRNVEnc(t *testing.T) {
+	encodeTools(t)
+	if !hdrModelsRun(t) {
+		t.Skip("the libvmaf of ffmpeg has no HDR model")
+	}
+	ctx := context.Background()
+	clips := t.TempDir()
+	pq := testClipTransfer(t, ctx, clips, "pq.mkv", "smpte2084")
+	stream, err := (&pipeline.EncoderAdapter{Encoder: ffmpeg.HEVCEncoderNVEnc}).ProbeStream(ctx, pq, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = (&pipeline.EncoderAdapter{Encoder: ffmpeg.HEVCEncoderNVEnc}).Encode(ctx, pq, filepath.Join(t.TempDir(), "probe.mkv"), 30, stream, nil, nil, nil); err != nil {
+		t.Skipf("%s does not encode on this machine: %s", ffmpeg.HEVCEncoderNVEnc, err)
+	}
+	run := func(clip string) (log, output string, err error) {
+		t.Helper()
+		work := t.TempDir()
+		output = filepath.Join(work, "output.mkv")
+		log, err = runSptenc(t, []string{sptencBrightnessScorerEnv + "=1"}, "encode", "--"+encoderFlagName, string(ffmpeg.HEVCEncoderNVEnc),
+			"--"+statsCacheDirFlagName, filepath.Join(work, "cache"), "--"+cacheProfileFlagName, "test",
+			"--"+tmpDirFlagName, work, clip, output)
+		return
+	}
+	log, output, err := run(pq)
+	if err != nil {
+		t.Fatalf("PQ declaring no static metadata: want the clip encoded, got %s\n%s", err, log)
+	}
+	stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: output})
+	if err != nil {
+		t.Fatalf("failed to probe the output: %s", err)
+	}
+	if video := stats.VideoTrack(); video == nil || video.Tags["SPTENC_VMAF_MODEL"] != string(ffmpeg.VMAFModelHDRFHD) ||
+		[3]string{video.ColorPrimaries, video.ColorTransfer, video.ColorSpace} != [3]string{"bt2020", "smpte2084", "bt2020nc"} {
+		t.Errorf("want the output declaring BT.2020's primaries and matrix and the PQ transfer, tagged with %s, got %+v", ffmpeg.VMAFModelHDRFHD, video)
+	}
+	log, output, err = run(testClipHDR10(t, ctx, clips, "hdr10.mkv"))
+	if err == nil {
+		t.Fatalf("PQ declaring static metadata: want the clip refused, the run completed\n%s", log)
+	}
+	if want := "the source hdr10.mkv declares a mastering display and a content light level, which hevc_nvenc writes as zeros in its short segments, an ffmpeg defect: use libx265 or libsvtav1 for this source"; !strings.Contains(log, want) {
+		t.Errorf("want %q in:\n%s", want, log)
+	}
+	if strings.Contains(log, "Detecting scenes") {
+		t.Errorf("the refusal should have stopped the run before its scenes were detected\n%s", log)
+	}
+	if _, statErr := os.Stat(output); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("want no output (%v)", statErr)
 	}
 }
 

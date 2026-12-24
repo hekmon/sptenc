@@ -21,6 +21,14 @@ type EncoderAdapter struct {
 	// is the only score of a model without CAMBI.
 	VMAFModelCAMBI bool
 	VMAFScore      ffmpeg.VMAFScore
+	// VMAFHDRModel tells that the model is an HDR one (see ffmpeg.VMAFComputeConfig.HDRModel),
+	// VMAFBandingPQ that the banding is read with the PQ transfer (see
+	// ffmpeg.VMAFComputeConfig.BandingPQ), and VMAFRelabel is what both inputs of a pass declare
+	// before libvmaf (see ffmpeg.VMAFComputeConfig.Relabel): a source coded with the PQ transfer's
+	// colours, nothing for an SDR one.
+	VMAFHDRModel  bool
+	VMAFBandingPQ bool
+	VMAFRelabel   ffmpeg.VMAFRelabel
 	// Hardware decoder of the run (see ffmpeg.ResolveHWDecoder): applied by the ffmpeg functions
 	// to every input whose codec it can decode, software decode for the others (FFV1 segments).
 	HWDecoder ffmpeg.HWDecoderConfig
@@ -145,7 +153,8 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 }
 
 // ComputeVMAF measures a distorted segment against its reference using ffmpeg libvmaf, in a
-// single pass: the gated VMAF score, the banding the distorted segment added, or both. A banding
+// single call: the gated VMAF score, the banding the distorted segment added, or both, in one pass,
+// or with an HDR model in two, the banding in a pass of its own (see ffmpeg.VMAFCompute). A banding
 // pass measures a file the search already scored: its report goes next to the VMAF one, not over
 // it.
 func (e *EncoderAdapter) ComputeVMAF(ctx context.Context, reference, distorted string, stream core.VideoStream,
@@ -176,6 +185,9 @@ func (e *EncoderAdapter) ComputeVMAF(ctx context.Context, reference, distorted s
 		Model:             e.VMAFModel,
 		ModelCAMBI:        e.VMAFModelCAMBI,
 		Measures:          passMeasures,
+		HDRModel:          e.VMAFHDRModel,
+		BandingPQ:         e.VMAFBandingPQ,
+		Relabel:           e.VMAFRelabel,
 		HWDecoderConfig:   e.HWDecoder,
 		Debug:             debug,
 		RuntimeError:      runtimeError,

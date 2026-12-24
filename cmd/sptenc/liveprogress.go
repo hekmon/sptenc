@@ -522,6 +522,21 @@ func getStreamsInfos(ctx context.Context, path string, debug bool) (stats ffmpeg
 	return probeStreams(ctx, path, false, debug)
 }
 
+// firstFrameSideData returns the reader of the side data of the first frame of the video of a file
+// (see ffmpeg.FirstFrameSideData), its command line printed with debug.
+func firstFrameSideData(path string, debug bool) func(context.Context) (ffmpeg.FFProbeFrame, error) {
+	return func(ctx context.Context) (ffmpeg.FFProbeFrame, error) {
+		return ffmpeg.FirstFrameSideData(ctx, ffmpeg.FirstFrameSideDataConfig{
+			Path: path,
+			Debug: func(s string) {
+				if debug {
+					fmt.Fprintf(liveprogress.Bypass(), "DEBUG: %s\n", s)
+				}
+			},
+		})
+	}
+}
+
 // countStreamsPackets is getStreamsInfos with the packets of every stream counted (the whole
 // file is read, nothing is decoded).
 func countStreamsPackets(ctx context.Context, path string, debug bool) (stats ffmpeg.FFProbeStats, err error) {
@@ -1112,10 +1127,11 @@ func liveConcat(ctx context.Context, workingDir, outputFile string, segments []s
 	})
 }
 
-// liveFinalVMAF computes the final VMAF on the fully encoded/concatenated output, in one pass: the
-// score the thresholds gated, the other score of a model fed with CAMBI, and the banding when the
-// CAMBI gate is on (see vmafSetup.finalMeasures). It is used by the encode pipeline as the last
-// quality-check step. Both files are decoded by dec when their codec allows
+// liveFinalVMAF computes the final VMAF on the fully encoded/concatenated output: the score the
+// thresholds gated, the other score of a model fed with CAMBI, and the banding when the CAMBI gate
+// is on (see vmafSetup.finalMeasures), in one pass, or with an HDR model in two, the banding in a
+// pass of its own (see ffmpeg.VMAFCompute), the progress bar running once per pass. It is used by
+// the encode pipeline as the last quality-check step. Both files are decoded by dec when their codec allows
 // it (software decode otherwise). An RGB source is converted to YUV with sourceRGBToYUV, as its
 // master was (see ffmpeg.VMAFComputeConfig.ReferenceRGBToYUV).
 func liveFinalVMAF(ctx context.Context, source, distorted string, videoStream *ffmpeg.FFProbeBinaryStream, totalFrames int,
@@ -1130,6 +1146,9 @@ func liveFinalVMAF(ctx context.Context, source, distorted string, videoStream *f
 		Model:             setup.model,
 		ModelCAMBI:        setup.modelCAMBI,
 		Measures:          setup.finalMeasures(),
+		HDRModel:          setup.hdr,
+		BandingPQ:         setup.bandingPQ,
+		Relabel:           setup.relabel,
 		HWDecoderConfig:   dec,
 	}, totalFrames, debug)
 	if err != nil {

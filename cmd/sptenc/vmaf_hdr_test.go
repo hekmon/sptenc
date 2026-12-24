@@ -3,14 +3,18 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/hekmon/sptenc/childprocess"
 	"github.com/hekmon/sptenc/core"
 	"github.com/hekmon/sptenc/ffmpeg"
 )
@@ -135,15 +139,22 @@ func TestVMAFSetupPassesPQ(t *testing.T) {
 	}
 }
 
-// runSetupVMAF runs setupVMAF in a command holding the VMAF flags of encode, with the context ctx.
+// runSetupVMAF runs setupVMAF in a command holding the VMAF flags of encode, with the context ctx,
+// as encode does (the thresholds gating the run).
 func runSetupVMAF(t *testing.T, ctx context.Context, model ffmpeg.VMAFModel, pq vmafPQ) (setup vmafSetup, out string, err error) {
+	t.Helper()
+	return runSetupVMAFGate(t, ctx, model, pq, true)
+}
+
+// runSetupVMAFGate is runSetupVMAF, the thresholds gating the run or not (gate false: vmaf).
+func runSetupVMAFGate(t *testing.T, ctx context.Context, model ffmpeg.VMAFModel, pq vmafPQ, gate bool) (setup vmafSetup, out string, err error) {
 	t.Helper()
 	var said strings.Builder
 	cmd := &cli.Command{
 		Name:  "test",
 		Flags: append(VMAFFlags(), &cli.StringFlag{Name: tmpDirFlagName, Value: t.TempDir()}),
 		Action: func(_ context.Context, cmd *cli.Command) (err error) {
-			setup, err = setupVMAF(ctx, cmd, &said, model, &ffmpeg.FFProbeBinaryStream{Width: 320, Height: 192}, true, pq)
+			setup, err = setupVMAF(ctx, cmd, &said, model, &ffmpeg.FFProbeBinaryStream{Width: 320, Height: 192}, gate, pq)
 			return
 		},
 	}
@@ -153,19 +164,39 @@ func runSetupVMAF(t *testing.T, ctx context.Context, model ffmpeg.VMAFModel, pq 
 
 // TestSetupVMAFHDRModelOnSDRPictures: an HDR model, one sptenc knows or one the preflight classified,
 // is refused to a run scoring SDR pictures before any probe, the run's passes relabelling their
-// colours unspecified, the banding read with the PQ transfer or not.
+// colours unspecified, the banding read with the PQ transfer or not: for encode (the gate) naming
+// the SDR model that scores such a source, for vmaf saying how its pictures are scored; and an SDR
+// model sptenc knows is refused to encode for PQ pictures, naming the HDR model that scores them.
 func TestSetupVMAFHDRModelOnSDRPictures(t *testing.T) {
 	classified := context.WithValue(context.Background(), hdrModelKey{}, ffmpeg.VMAFModel("hdr_vmaf_v9_3d0h"))
 	for _, tc := range []struct {
-		ctx   context.Context
-		model ffmpeg.VMAFModel
-	}{{context.Background(), ffmpeg.VMAFModelHDRFHD}, {classified, "hdr_vmaf_v9_3d0h"}} {
+		ctx    context.Context
+		model  ffmpeg.VMAFModel
+		family string
+	}{
+		{context.Background(), ffmpeg.VMAFModelHDRFHD, "is an HDR model, made for pictures coded with the PQ transfer"},
+		{classified, "hdr_vmaf_v9_3d0h", "refuses pictures declaring no colours and scores PQ ones, as an HDR model does"},
+	} {
 		for _, pq := range []vmafPQ{{}, {bandingPQ: true}} {
 			_, _, err := runSetupVMAF(t, tc.ctx, tc.model, pq)
-			want := "the VMAF model " + string(tc.model) + " is an HDR model, made for pictures coded with the PQ transfer: this run scores its pictures as SDR ones"
+			want := "the VMAF model " + string(tc.model) + " " + tc.family +
+				", and the source does not declare the PQ transfer: an SDR model scores it (vmaf_v1.0.16_3d0h for its height)"
 			if err == nil || err.Error() != want {
-				t.Errorf("%s, %+v: want\n%s\ngot\n%v", tc.model, pq, want, err)
+				t.Errorf("encode, %s, %+v: want\n%s\ngot\n%v", tc.model, pq, want, err)
 			}
+			_, _, err = runSetupVMAFGate(t, tc.ctx, tc.model, pq, false)
+			want = "the VMAF model " + string(tc.model) + " is an HDR model, made for pictures coded with the PQ transfer: this run scores its pictures as SDR ones"
+			if err == nil || err.Error() != want {
+				t.Errorf("vmaf, %s, %+v: want\n%s\ngot\n%v", tc.model, pq, want, err)
+			}
+		}
+	}
+	pq := vmafPQ{bandingPQ: true, colors: ffmpeg.VMAFHDRProbeColors}
+	for _, model := range []ffmpeg.VMAFModel{ffmpeg.VMAFModelFHD, ffmpeg.VMAFModelV0FHD} {
+		_, _, err := runSetupVMAF(t, context.Background(), model, pq)
+		want := "the VMAF model " + string(model) + " is an SDR model, whose scores on HDR pictures are not meaningful, and the source declares the smpte2084 transfer (PQ): an HDR model scores it (hdr_vmaf_v1.1.8_3d0h for its height)"
+		if err == nil || err.Error() != want {
+			t.Errorf("encode, %s on PQ pictures: want\n%s\ngot\n%v", model, want, err)
 		}
 	}
 }
@@ -234,5 +265,152 @@ func TestCheckVMAFPicturesHDRModelUnknown(t *testing.T) {
 	}
 	if !errors.Is(err, ffmpeg.ErrVMAFCAMBIWindow) || !strings.Contains(err.Error(), "for a 2160-line display") {
 		t.Errorf("want the refusal at the 2160-line display, got %v", err)
+	}
+}
+
+// fakeFFmpegAliasesEnv makes the test binary, started under the name of ffmpeg (aliasFFmpeg), an
+// ffmpeg running the real one with VMAF models renamed (runFFmpegWithAliases): it gives a model
+// libvmaf knows a name sptenc does not, which the preflight classifies by what libvmaf does with it.
+// Its value is the path of the real ffmpeg, the file every run appends its arguments to, then each
+// alias and the model it stands for, one per line ("alias=model"). The name keeps the variable from
+// turning the test binary run as sptenc, which inherits it, into that ffmpeg.
+const fakeFFmpegAliasesEnv = "SPTENC_TEST_FAKE_FFMPEG_ALIASES"
+
+// startedAsFFmpeg reports whether the test binary was started under the name of ffmpeg (aliasFFmpeg).
+func startedAsFFmpeg() bool {
+	return strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == ffmpeg.FFMPEGBinary
+}
+
+// runFFmpegWithAliases runs the fake ffmpeg of fakeFFmpegAliasesEnv: it records its arguments, runs
+// the real ffmpeg with every "version=<alias>" of them written "version=<model>", its standard
+// streams the fake's, and exits with its status. It does not return.
+func runFFmpegWithAliases(spec string) {
+	lines := strings.Split(spec, "\n")
+	args := slices.Clone(os.Args[1:])
+	for _, alias := range lines[2:] {
+		name, model, _ := strings.Cut(alias, "=")
+		for i := range args {
+			args[i] = strings.ReplaceAll(args[i], "version="+name, "version="+model)
+		}
+	}
+	if log, err := os.OpenFile(lines[1], os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+		fmt.Fprintln(log, strings.Join(os.Args[1:], " "))
+		log.Close()
+	}
+	// childprocess: the real ffmpeg ends with the fake when a cancel kills it
+	cmd := childprocess.Command(lines[0], args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			os.Exit(exit.ExitCode())
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// aliasFFmpeg sets up the fake ffmpeg of fakeFFmpegAliasesEnv for the test, the aliases given
+// ("alias=model"): the test binary linked under the name of ffmpeg in a directory of its own, which
+// it returns, the variable set for the test. It returns the file the fake records its runs in, and
+// skips the test without ffmpeg.
+func aliasFFmpeg(t *testing.T, aliases ...string) (dir, calls string) {
+	t.Helper()
+	real, err := exec.LookPath(ffmpeg.FFMPEGBinary)
+	if err != nil {
+		t.Skipf("%s not found: %s", ffmpeg.FFMPEGBinary, err)
+	}
+	if real, err = filepath.Abs(real); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir = t.TempDir()
+	name := ffmpeg.FFMPEGBinary
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.Link(self, filepath.Join(dir, name)); err != nil {
+		t.Fatalf("failed to link the test binary as %s: %s", name, err)
+	}
+	calls = filepath.Join(t.TempDir(), "calls")
+	t.Setenv(fakeFFmpegAliasesEnv, strings.Join(append([]string{real, calls}, aliases...), "\n"))
+	return
+}
+
+// TestSetupVMAFRefusesTheOtherFamily runs the preflight of libvmaf (checkLibVMAF) then setupVMAF for
+// real on forced models sptenc does not know, libvmaf models under other names (see
+// fakeFFmpegAliasesEnv): one standing for vmaf_v1.0.16_3d0h, which scores pictures declaring no
+// colours, is classified an SDR model and refused to encode for a PQ source, and one standing for
+// hdr_vmaf_v1.1.8_3d0h (an ffmpeg running the HDR models only), classified an HDR model and refused
+// for an SDR source, each before setupVMAF starts ffmpeg; each taken for a source of its family.
+func TestSetupVMAFRefusesTheOtherFamily(t *testing.T) {
+	hdr := hdrModelsRun(t)
+	const sdrAlias, hdrAlias = "vmaf_sptenc_test_sdr", "hdr_sptenc_test"
+	dir, calls := aliasFFmpeg(t, sdrAlias+"="+string(ffmpeg.VMAFModelFHD), hdrAlias+"="+string(ffmpeg.VMAFModelHDRFHD))
+	binary := ffmpeg.FFMPEGBinary
+	t.Cleanup(func() { ffmpeg.FFMPEGBinary = binary })
+	ffmpeg.FFMPEGBinary = filepath.Join(dir, ffmpeg.FFMPEGBinary)
+	countCalls := func() int {
+		data, err := os.ReadFile(calls)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return strings.Count(string(data), "\n")
+	}
+	preflight := func(model string) context.Context {
+		t.Helper()
+		var classified context.Context
+		cmd := &cli.Command{
+			Name:  "test",
+			Flags: []cli.Flag{&cli.StringFlag{Name: vmafModelFlagName}, &cli.StringFlag{Name: tmpDirFlagName, Value: t.TempDir()}},
+			Action: func(ctx context.Context, cmd *cli.Command) (err error) {
+				classified, err = checkLibVMAF(ctx, cmd)
+				return
+			},
+		}
+		if err := cmd.Run(context.Background(), []string{"test", "--" + vmafModelFlagName, model}); err != nil {
+			t.Fatalf("the preflight of %s: %s", model, err)
+		}
+		return classified
+	}
+	pqColors := vmafPQ{bandingPQ: true, colors: ffmpeg.VMAFHDRProbeColors}
+	for _, tc := range []struct {
+		alias   string
+		run     bool
+		hdr     bool   // classified an HDR model
+		refused vmafPQ // the pictures it is refused for
+		taken   vmafPQ // the pictures it is taken for
+		refusal string
+	}{
+		{sdrAlias, true, false, pqColors, vmafPQ{},
+			"the VMAF model vmaf_sptenc_test_sdr scores pictures declaring no colours, as an SDR model does, whose scores on HDR pictures are not meaningful, and the source declares the smpte2084 transfer (PQ): an HDR model scores it (hdr_vmaf_v1.1.8_3d0h for its height)"},
+		{hdrAlias, hdr, true, vmafPQ{}, pqColors,
+			"the VMAF model hdr_sptenc_test refuses pictures declaring no colours and scores PQ ones, as an HDR model does, and the source does not declare the PQ transfer: an SDR model scores it (vmaf_v1.0.16_3d0h for its height)"},
+	} {
+		if !tc.run {
+			t.Logf("%s: not run, the libvmaf of ffmpeg has no HDR model", tc.alias)
+			continue
+		}
+		ctx := preflight(tc.alias)
+		if got := vmafModelIsHDR(ctx, ffmpeg.VMAFModel(tc.alias)); got != tc.hdr {
+			t.Errorf("%s: want classified HDR %t, got %t", tc.alias, tc.hdr, got)
+		}
+		before := countCalls()
+		if before == 0 {
+			t.Fatalf("%s: the preflight did not start the fake ffmpeg", tc.alias)
+		}
+		if _, _, err := runSetupVMAF(t, ctx, ffmpeg.VMAFModel(tc.alias), tc.refused); err == nil || err.Error() != tc.refusal {
+			t.Errorf("%s: want the refusal\n%s\ngot\n%v", tc.alias, tc.refusal, err)
+		}
+		if after := countCalls(); after != before {
+			t.Errorf("%s: want the refusal before ffmpeg is started, it was started %d times", tc.alias, after-before)
+		}
+		if setup, _, err := runSetupVMAF(t, ctx, ffmpeg.VMAFModel(tc.alias), tc.taken); err != nil || setup.hdr != tc.hdr {
+			t.Errorf("%s: want it taken for pictures of its family, got %+v, %v", tc.alias, setup, err)
+		}
 	}
 }

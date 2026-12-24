@@ -103,46 +103,233 @@ func onlyCovers(stats ffmpeg.FFProbeStats) string {
 	}
 }
 
-// checkSDRSource refuses the video stream encode is about to work on when it declares an HDR
-// transfer, PQ (smpte2084) or HLG (arib-std-b67), as ffprobe names them (see isHDRTransfer). what
-// names it in the error: the source file, or the first segment of a pre-split directory, which
-// stands for every other one (probePreSplitSegments refuses a segment declaring another transfer
-// than the first one's, a missing transfer included, before this runs).
+// hdrSource is what checkHDRSource found of the source of an encode: nothing for an SDR one (its
+// zero value), the HDR side data of its file for a source coded with the PQ transfer.
+type hdrSource struct {
+	// pq tells the source is coded with the PQ transfer, the one HDR transfer encode takes.
+	pq bool
+	// sideData is what the file declares of HDR beyond its transfer, its first frame's mastering
+	// display and light level first, its stream's filling in, and its stream's Dolby Vision record
+	// (see ffmpeg.FrameThenStream).
+	sideData ffmpeg.HDRSideData
+}
+
+// checkHDRSource decides what encode does with the video stream it is about to work on, named what
+// in the errors: the source file, or the first segment of a pre-split directory, which stands for
+// every other one (probePreSplitSegments refuses a segment declaring another transfer than the
+// first one's, a missing transfer included, before this runs). encoder is the encoder of the run
+// and forced the VMAF model --vmaf-model forces, empty when none is. firstFrame reads the side data
+// of the first frame of the stream (see ffmpeg.FirstFrameSideData), called for a PQ source alone.
 //
-// # WHY ENCODE REFUSES AN HDR SOURCE
+// A source declaring no HDR transfer is an SDR one, as it always was: nothing is read of it, and a
+// model sptenc knows to be an HDR one forced on it is refused. A source declaring an HDR transfer
+// is refused, in this order:
+//  1. HLG (arib-std-b67): the HDR models refuse HLG pictures, so sptenc has no model to gate them;
+//  2. PQ (smpte2084) without declared primaries, or without a declared matrix where its pictures
+//     are YUV (the matrix of an RGB source is the one it is converted with, see sourceYUVMatrix):
+//     an HDR model converts the pictures from what they declare (see ffmpeg.VMAFColors);
+//  3. Dolby Vision whose base layer is no HDR10 picture (compatibility 0, profile 5's IPT-PQ-c2), or
+//     whose configuration record ffprobe can not read (see ffmpeg.HDRSideDataError);
+//  4. a mastering display or a light level declared, with an encoder not known to keep them in
+//     every segment (see hdrStaticMetadataRefusal);
+//  5. a model sptenc knows to be an SDR one forced on it.
 //
-// The VMAF models sptenc selects or names, the v1.0.16 and v0.6.1 ones, are SDR models, and
-// Netflix's documentation of the v1 models (resource/doc/models_v1.md) says an SDR model given HDR
-// pictures converts nothing and warns of nothing: it scores them as if they were SDR, and the
-// result is not meaningful. Every gate of encode acts on those scores, and the CAMBI gate acts on a
-// banding measure reading the pictures with the transfer of SDR ones, its default: on a 2 s excerpt
-// of a 2160p PQ upscale encoded with hevc_nvenc, the VMAF search found QP 16 and the CAMBI walk
-// took the segment down to QP 1, 32.7 MiB for 2 s, where CAMBI rated the source's own banding 2.19
-// with its default transfer and 0.07 with PQ's (BENCHMARKS.md, An HDR source through the SDR
-// models). A floor held on such scores is no floor.
+// A model sptenc does not know is classified by libvmaf (see checkLibVMAF), and its family is
+// checked against the source's by setupVMAF, still before any long step.
 //
-// # WHY ENCODE ALONE, AND NO WAY AROUND IT
+// # WHY PQ IS ENCODED AND HLG REFUSED
 //
-//   - master and split compute no VMAF: what they write keeps the transfer of its source, and is
-//     refused when given to encode. vmaf scores HDR files with a warning: it gates nothing.
-//   - Rejected: a warning in encode, which would go on acting on the score it warns about, every QP
-//     of the run chosen on it; a flag turning the refusal off, and a model forced with
-//     --vmaf-model getting past it. No SDR model's score is meaningful on HDR pictures, and
-//     libvmaf's HDR models, in no release of libvmaf, need the colorimetry of the frames, which
-//     ffmpeg's libvmaf filter hands libvmaf on ffmpeg's master branch only, not in its 9.1 release
-//     (see MANUAL.md, What VMAF sees).
+// libvmaf's HDR models (see ffmpeg.VMAFHDRModels) score PQ pictures, converting both of them from
+// the colours they declare, and refuse HLG ones: a PQ source is encoded with them, an HLG one has no
+// model to gate it. An SDR model scores HDR pictures as if they were SDR ones, which Netflix's
+// documentation of the v1 models calls not meaningful (resource/doc/models_v1.md), and its CAMBI
+// reads them with the transfer of SDR ones: on a 2 s excerpt of a 2160p PQ upscale encoded with
+// hevc_nvenc, the VMAF search found QP 16 and the CAMBI walk took the segment down to QP 1 (see
+// BENCHMARKS.md, An HDR source through the SDR models). Hence the refusal of an SDR model forced on
+// a PQ source, and of an HDR model forced on an SDR one, which libvmaf would score without a word.
+//
+// # WHY THE SIDE DATA OF A PQ SOURCE ALONE
+//
+// An SDR source is read as it always was: one more ffprobe start per encode would buy nothing for
+// it, and a Dolby Vision stream whose base layer is SDR or HLG (compatibility 2 or 4) follows the
+// transfer it declares.
 //
 // # LIMITS
 //
 //   - Only the transfer the stream declares is read: a stream holding PQ or HLG pictures without
 //     declaring its transfer is not detected, and is encoded as an SDR one.
 //   - The original file of a pre-split directory is not read: it is not what is encoded.
-func checkSDRSource(stream *ffmpeg.FFProbeBinaryStream, what string) error {
+func checkHDRSource(ctx context.Context, stream *ffmpeg.FFProbeBinaryStream, what string, encoder ffmpeg.Encoder,
+	forced ffmpeg.VMAFModel, firstFrame func(context.Context) (ffmpeg.FFProbeFrame, error)) (source hdrSource, err error) {
 	if !isHDRTransfer(stream.ColorTransfer) {
+		if forced.IsHDR() {
+			transfer := "no transfer"
+			if declared := declaredColors(stream).Transfer; declared != "" {
+				transfer = describeColor("transfer", declared)
+			}
+			err = fmt.Errorf("the VMAF model %s forced by --%s is an HDR model, made for pictures coded with the PQ transfer, and %s declares %s: an SDR model scores it (%s for its height)",
+				forced, vmafModelFlagName, what, transfer, ffmpeg.SelectVMAFModel(stream.Height, false))
+		}
+		return
+	}
+	if stream.ColorTransfer != "smpte2084" {
+		err = fmt.Errorf("%s declares %s: the HDR VMAF models refuse HLG pictures, so sptenc has no model to gate them",
+			what, describeHDRTransfer(stream.ColorTransfer))
+		return
+	}
+	colors := declaredColors(stream)
+	var undeclared []string
+	if colors.Primaries == "" {
+		undeclared = append(undeclared, "primaries")
+	}
+	if colors.Matrix == "" && !ffmpeg.IsRGBPixelFormat(stream.PixFmt) {
+		undeclared = append(undeclared, "matrix")
+	}
+	if len(undeclared) > 0 {
+		err = fmt.Errorf("%s declares %s and no %s: the HDR VMAF models convert the pictures from the colours they declare, declare its %s in the file (HDR10 declares the bt2020 primaries and the bt2020nc matrix)",
+			what, describeHDRTransfer(stream.ColorTransfer), strings.Join(undeclared, " nor "), strings.Join(undeclared, " and "))
+		return
+	}
+	// the side data of the stream (its container's), then of the first frame (its bitstream's, and
+	// the container's where the bitstream holds none): see ffmpeg.FrameThenStream
+	streamData, err := ffmpeg.ReadHDRSideData(stream.SideDataList)
+	if err != nil {
+		err = hdrSideDataRefusal(what, "stream", err)
+		return
+	}
+	frame, err := firstFrame(ctx)
+	if err != nil {
+		err = fmt.Errorf("failed to read the HDR metadata of the first frame of %s: %w", what, err)
+		return
+	}
+	frameData, err := ffmpeg.ReadHDRSideData(frame.SideDataList)
+	if err != nil {
+		err = hdrSideDataRefusal(what, "first frame", err)
+		return
+	}
+	source = hdrSource{pq: true, sideData: ffmpeg.FrameThenStream(frameData, streamData)}
+	if record := source.sideData.DolbyVision; record != nil && record.BLCompatibilityID == 0 {
+		err = fmt.Errorf("%s carries Dolby Vision profile %d with a base layer of compatibility 0 (IPT-PQ-c2), no HDR10 picture: sptenc encodes the base layer of Dolby Vision only where it is an HDR10 one",
+			what, record.Profile)
+		return hdrSource{}, err
+	}
+	if err = hdrStaticMetadataRefusal(what, encoder, source.sideData); err != nil {
+		return hdrSource{}, err
+	}
+	if forced.Description() != "" && !forced.IsHDR() {
+		err = fmt.Errorf("the VMAF model %s forced by --%s is an SDR model, whose scores on HDR pictures are not meaningful, and %s declares %s: an HDR model scores it (%s for its height)",
+			forced, vmafModelFlagName, what, describeHDRTransfer(stream.ColorTransfer), ffmpeg.SelectVMAFModel(stream.Height, true))
+		return hdrSource{}, err
+	}
+	return
+}
+
+// hdrSideDataRefusal is the refusal of a source whose HDR side data, of its stream or of its first
+// frame (where), ffprobe gives in a form sptenc can not read (see ffmpeg.ReadHDRSideData): a Dolby
+// Vision configuration record, whose base layer is then unknown, or a mastering display or a light
+// level, which then can not be told kept or not.
+func hdrSideDataRefusal(what, where string, err error) error {
+	var sideDataErr *ffmpeg.HDRSideDataError
+	if errors.As(err, &sideDataErr) && sideDataErr.Kind == ffmpeg.SideDataDOVIRecord {
+		return fmt.Errorf("%s carries a Dolby Vision configuration record in its %s that can not be read, which leaves unknown what its base layer is: %w",
+			what, where, err)
+	}
+	return fmt.Errorf("%s declares HDR metadata in its %s that can not be read: %w", what, where, err)
+}
+
+// hdrStaticEncoders are the encoders keeping in every segment the mastering display and the light
+// level of a PQ source, written in their stream from the frames they are given, with sptenc's own
+// arguments (no option of theirs asks for it): measured with ffmpeg's master build of 2026-12
+// (N-130592), encode run whole on a PQ FFV1 clip of two scenes declaring both, the stream copied
+// out of the output read frame by frame, its two keyframes carrying both, an SEI for libx265, a
+// metadata OBU for libsvtav1. One source, two segments.
+var hdrStaticEncoders = []ffmpeg.Encoder{ffmpeg.HEVCEncoderLibx265, ffmpeg.AV1EncoderSVTAV1}
+
+// hdrStaticMetadataRefusal refuses, for a PQ source declaring a mastering display or a light level
+// (data, see ffmpeg.FrameThenStream), an encoder that is not one of hdrStaticEncoders; nil for a
+// source declaring neither, whatever the encoder, its colours being checked at the end of the run.
+//
+// # WHY THE OTHER ENCODERS ARE REFUSED
+//
+//   - hevc_nvenc writes a mastering display and a light level of zeros on every picture of random
+//     access its driver encodes once the end of the stream is signalled, with the lookahead sptenc
+//     gives it (-rc-lookahead 32): the first picture of a segment of 28 frames or fewer, and a later
+//     IDR in the last 28 frames of any segment. ffmpeg's nvenc.c hands the driver pointers to local
+//     variables of the function sending a frame, which the call ending the stream zeroes and does not
+//     fill (read in ffmpeg 9.0.2 and in its master build of 2026-12, N-130592, the same code), and
+//     ffmpeg's decoder prefers those zeros to the values the container keeps. No lookahead depth
+//     avoids it (a depth of 1 still zeroes a segment of 1 frame), and no bitstream filter of ffmpeg
+//     writes those messages.
+//   - av1_nvenc writes them in the container alone, not in the AV1 stream (no metadata OBU), which a
+//     player reading the stream does not see.
+//   - The others (hevc_vaapi, hevc_d3d12va, hevc_videotoolbox, av1_vaapi) were not measured keeping
+//     them.
+//
+// Rejected: every encoder allowed and the difference warned of at the end, hours of encode for a
+// warning. A PQ source declaring neither is allowed with every encoder: nothing is there to lose.
+func hdrStaticMetadataRefusal(what string, encoder ffmpeg.Encoder, data ffmpeg.HDRSideData) error {
+	var declared []string
+	if !data.MasteringDisplay.None() {
+		declared = append(declared, "a mastering display")
+	}
+	if !data.LightLevel.None() {
+		declared = append(declared, "a content light level")
+	}
+	if len(declared) == 0 || slices.Contains(hdrStaticEncoders, encoder) {
 		return nil
 	}
-	return fmt.Errorf("%s declares %s, an HDR one: sptenc's VMAF models are SDR models and their scores on HDR pictures are not meaningful; HDR sources are not supported yet",
-		what, describeHDRTransfer(stream.ColorTransfer))
+	var does string
+	switch encoder {
+	case ffmpeg.HEVCEncoderNVEnc:
+		does = "hevc_nvenc writes as zeros in its short segments, an ffmpeg defect"
+	case ffmpeg.AV1EncoderNVEnc:
+		does = "av1_nvenc writes in the container only, not in the AV1 stream"
+	default:
+		does = string(encoder) + " is not measured to keep in every segment"
+	}
+	return fmt.Errorf("%s declares %s, which %s: use %s or %s for this source",
+		what, strings.Join(declared, " and "), does, ffmpeg.HEVCEncoderLibx265, ffmpeg.AV1EncoderSVTAV1)
+}
+
+// dynamicMetadataWarning returns the warning of a PQ source carrying dynamic metadata sptenc does
+// not carry, Dolby Vision or HDR10+, empty for one carrying neither (and for an SDR source, whose
+// side data are not read). Dolby Vision is told by the configuration record of the stream, else by
+// the RPU of the first frame; HDR10+ by its side data on either.
+func (source hdrSource) dynamicMetadataWarning(what string) string {
+	var carried []string
+	switch data := source.sideData; {
+	case data.DolbyVision != nil:
+		carried = append(carried, fmt.Sprintf("Dolby Vision (profile %d, compatibility %d)",
+			data.DolbyVision.Profile, data.DolbyVision.BLCompatibilityID))
+	case data.DolbyVisionRPU:
+		carried = append(carried, "Dolby Vision (an RPU, no configuration record)")
+	}
+	if source.sideData.HDR10Plus {
+		carried = append(carried, "HDR10+")
+	}
+	if len(carried) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("WARNING: %s carries %s dynamic metadata, which sptenc does not carry: the output is HDR10, its base layer and static metadata",
+		what, strings.Join(carried, " and "))
+}
+
+// vmafPQ returns what setupVMAF is told of the pictures of a PQ source (see vmafPQ): the banding
+// read with the PQ transfer, and the source's colours, its declared range, primaries, transfer and
+// matrix. An RGB source declares the matrix it is converted with (rgbMatrix, see sourceYUVMatrix),
+// in the limited range its conversion writes (see ffmpeg.RGBToYUVFilter). The zero value for an
+// SDR source.
+func (source hdrSource) vmafPQ(stream *ffmpeg.FFProbeBinaryStream, rgbMatrix ffmpeg.YUVMatrix) vmafPQ {
+	if !source.pq {
+		return vmafPQ{}
+	}
+	colors := declaredColors(stream)
+	pq := vmafPQ{bandingPQ: true, colors: ffmpeg.VMAFColors{Range: colors.Range, Primaries: colors.Primaries,
+		Transfer: colors.Transfer, Matrix: colors.Matrix}}
+	if rgbMatrix != "" {
+		pq.colors.Range, pq.colors.Matrix = "tv", string(rgbMatrix)
+	}
+	return pq
 }
 
 // describeHDRTransfer names an HDR transfer as a sentence does, with the name it goes by: "the
@@ -208,8 +395,9 @@ func announceRGBConversion(out io.Writer, what, pixFmt string, matrix ffmpeg.YUV
 // one of the source resolution (it is the point of forcing it: a 1440p source judged as 4K, 4K
 // content meant for 1080p screens), said unknown when sptenc does not know it (a model newer
 // than sptenc), and warned about when it is a v0 one (see ffmpeg.VMAFV0Models); the one of the
-// source resolution otherwise (see ffmpeg.SelectVMAFModel).
-func resolveVMAFModel(cmd *cli.Command, out io.Writer, stream *ffmpeg.FFProbeBinaryStream) ffmpeg.VMAFModel {
+// source resolution otherwise (see ffmpeg.SelectVMAFModel), of the HDR family for a source coded
+// with the PQ transfer (pq: the source of an encode, see checkHDRSource), of the SDR one otherwise.
+func resolveVMAFModel(cmd *cli.Command, out io.Writer, stream *ffmpeg.FFProbeBinaryStream, pq bool) ffmpeg.VMAFModel {
 	if forced := cmd.String(vmafModelFlagName); forced != "" {
 		model := ffmpeg.VMAFModel(forced)
 		switch mismatch := model.ResolutionMismatch(stream.Height); {
@@ -226,9 +414,8 @@ func resolveVMAFModel(cmd *cli.Command, out io.Writer, stream *ffmpeg.FFProbeBin
 		}
 		return model
 	}
-	// the SDR family whatever the transfer: encode refuses an HDR source before its model is
-	// resolved (see checkSDRSource), vmaf scores it with an SDR model and says so (see hdrWarning)
-	model := ffmpeg.SelectVMAFModel(stream.Height, false)
+	// vmaf scores an HDR file with an SDR model and says so (see hdrWarning)
+	model := ffmpeg.SelectVMAFModel(stream.Height, pq)
 	fmt.Fprintf(out, "VMAF model %s selected for the %dp source (%s), use --%s to force another one\n",
 		model, stream.Height, model.Description(), vmafModelFlagName)
 	return model
@@ -420,6 +607,14 @@ func (vs vmafSetup) passes() []ffmpeg.VMAFMeasures {
 // scoring SDR pictures relabel unspecified (see ffmpeg.VMAFCompute): such a run would fail at its
 // first VMAF pass, after its master, where it is refused here, before any long step.
 //
+// # WHY ENCODE REFUSES A MODEL OF THE OTHER FAMILY
+//
+// For a command that gates (encode), the family of the model must be the source's: an HDR model for
+// a PQ source, given its colours (pq), an SDR one otherwise (see checkHDRSource, which refuses a
+// model sptenc knows before this runs). A forced model sptenc does not know was classified by
+// libvmaf (see checkLibVMAF) and is refused here, before any probe: an SDR model scores PQ pictures
+// as SDR ones, without a word, and the scores of an encode would be those.
+//
 // # WHY FIDELITY BY DEFAULT
 //
 // The thresholds gate what the encoder did, and a model fed with CAMBI also scores the banding
@@ -433,8 +628,28 @@ func setupVMAF(ctx context.Context, cmd *cli.Command, out io.Writer, model ffmpe
 	setup.hdr = vmafModelIsHDR(ctx, model)
 	setup.bandingPQ, setup.tags = pq.bandingPQ, pq.colors
 	setup.relabel = ffmpeg.VMAFRelabel{Primaries: pq.colors.Primaries, Transfer: pq.colors.Transfer, Matrix: pq.colors.Matrix}
-	if setup.hdr && setup.tags == (ffmpeg.VMAFColors{}) {
+	// a model sptenc knows to be of the other family is refused to encode before (see
+	// checkHDRSource), and is said so here too; one it does not know, libvmaf classified (see
+	// checkLibVMAF)
+	family := "is an HDR model, made for pictures coded with the PQ transfer"
+	if model.Description() == "" {
+		family = "refuses pictures declaring no colours and scores PQ ones, as an HDR model does"
+	}
+	switch pqPictures := setup.tags != (ffmpeg.VMAFColors{}); {
+	case setup.hdr && !pqPictures && gate:
+		err = fmt.Errorf("the VMAF model %s %s, and the source does not declare the PQ transfer: an SDR model scores it (%s for its height)",
+			model, family, ffmpeg.SelectVMAFModel(stream.Height, false))
+		return
+	case setup.hdr && !pqPictures:
 		err = fmt.Errorf("the VMAF model %s is an HDR model, made for pictures coded with the PQ transfer: this run scores its pictures as SDR ones", model)
+		return
+	case !setup.hdr && pqPictures && gate:
+		family = "is an SDR model"
+		if model.Description() == "" {
+			family = "scores pictures declaring no colours, as an SDR model does"
+		}
+		err = fmt.Errorf("the VMAF model %s %s, whose scores on HDR pictures are not meaningful, and the source declares %s: an HDR model scores it (%s for its height)",
+			model, family, describeHDRTransfer(setup.tags.Transfer), ffmpeg.SelectVMAFModel(stream.Height, true))
 		return
 	}
 	if setup.modelCAMBI, err = ffmpeg.VMAFCAMBIProbe(ctx, ffmpeg.VMAFCAMBIProbeConfig{

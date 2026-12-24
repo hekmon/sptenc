@@ -59,15 +59,19 @@ func TestEncodePreSplitPixelFormat(t *testing.T) {
 	}
 }
 
-// TestEncodePreSplitRefusesHDR runs encode for real (libx265, scratch cache and temporary
-// directories) on a pre-split directory of three segments declaring the PQ transfer, with an
-// original file declaring BT.709's: the run is refused naming the first segment, which stands for
-// every other one, and its transfer, before the frames of the segments are counted, any master or
-// encode is written or the stats cache is opened, the temporary directory of the run gone with
-// nothing said of it, and no output. The reverse, segments declaring BT.709's transfer with an
-// original file declaring PQ, completes: the original file is not what is encoded.
+// TestEncodePreSplitRefusesHDR runs encode for real (libx265, --debug, scratch cache and temporary
+// directories) on pre-split directories of three segments, with an original file declaring BT.709's
+// transfer. Segments declaring HLG's are refused naming the first segment, which stands for every
+// other one, and its transfer, before the frames of the segments are counted, any master or encode
+// is written or the stats cache is opened, the temporary directory of the run gone with nothing said
+// of it, and no output. Segments declaring the PQ transfer and BT.2020's primaries and matrix are
+// encoded with the HDR model of their height where libvmaf runs the HDR models, and refused with
+// what those need before their frames are counted otherwise (ffmpeg 9.0.2). Segments declaring
+// BT.709's transfer with an original file declaring PQ complete as any SDR directory: the original
+// file is not what is encoded.
 func TestEncodePreSplitRefusesHDR(t *testing.T) {
 	encodeTools(t)
+	hdr := hdrModelsRun(t)
 	ctx := context.Background()
 	run := func(dir, original string) (log, work string, err error) {
 		t.Helper()
@@ -80,6 +84,30 @@ func TestEncodePreSplitRefusesHDR(t *testing.T) {
 			"--"+tmpDirFlagName, filepath.Join(work, "tmp"), "--"+originalFileFlagName, original, dir, filepath.Join(work, "output.mkv"))
 		return
 	}
+	refused := func(name, log, work string, err error, refusal string) {
+		t.Helper()
+		if err == nil {
+			t.Errorf("%s: expected the directory refused, the run completed\n%s", name, log)
+			return
+		}
+		if !strings.Contains(log, refusal) {
+			t.Errorf("%s: expected %q in:\n%s", name, refusal, log)
+		}
+		for _, later := range []string{"Counting the frames", "Finding optimal QP", "Using stats cache"} {
+			if strings.Contains(log, later) {
+				t.Errorf("%s: %q printed, the refusal should have stopped the run before\n%s", name, later, log)
+			}
+		}
+		if dirs, globErr := filepath.Glob(filepath.Join(work, "tmp", "sptenc-*")); globErr != nil || len(dirs) != 0 {
+			t.Errorf("%s: nothing was written, expected no temporary directory left, got %v (%v)", name, dirs, globErr)
+		}
+		if left := "Temporary directory left for inspection"; strings.Contains(log, left) {
+			t.Errorf("%s: nothing was written, expected no %q in:\n%s", name, left, log)
+		}
+		if _, statErr := os.Stat(filepath.Join(work, "output.mkv")); statErr == nil {
+			t.Errorf("%s: expected no output", name)
+		}
+	}
 	segments := func(transfer string) string {
 		dir := t.TempDir()
 		for _, name := range []string{"seg_01.mkv", "seg_02.mkv", "seg_03.mkv"} {
@@ -87,38 +115,40 @@ func TestEncodePreSplitRefusesHDR(t *testing.T) {
 		}
 		return dir
 	}
+	original := testSegmentSized(t, ctx, t.TempDir(), "original.mkv", 320, 192)
+	// the segments declaring HLG
+	dir := segments("arib-std-b67")
+	log, work, err := run(dir, original)
+	refused("HLG", log, work, err, "segment seg_01.mkv, and with it every segment of "+filepath.Base(dir)+
+		", declares the arib-std-b67 transfer (HLG): the HDR VMAF models refuse HLG pictures, so sptenc has no model to gate them")
 	// the segments declaring PQ
-	dir := segments("smpte2084")
-	log, work, err := run(dir, testSegmentSized(t, ctx, t.TempDir(), "original.mkv", 320, 192))
-	if err == nil {
-		t.Fatalf("expected the directory refused, the run completed\n%s", log)
-	}
-	if want := "segment seg_01.mkv, and with it every segment of " + filepath.Base(dir) + ", declares the smpte2084 transfer (PQ), an HDR one: sptenc's VMAF models are SDR models and their scores on HDR pictures are not meaningful; HDR sources are not supported yet"; !strings.Contains(log, want) {
-		t.Errorf("expected %q in:\n%s", want, log)
-	}
-	for _, later := range []string{"Counting the frames", "Finding optimal QP", "Using stats cache"} {
-		if strings.Contains(log, later) {
-			t.Errorf("%q printed, the refusal should have stopped the run before\n%s", later, log)
+	dir = segments("smpte2084")
+	log, work, err = run(dir, original)
+	if !hdr {
+		refused("PQ without the HDR models", log, work, err,
+			"the VMAF model hdr_vmaf_v1.1.8_3d0h can not score this source: this ffmpeg's libvmaf has no HDR model")
+	} else {
+		if err != nil {
+			t.Fatalf("PQ: expected the directory encoded, got %s\n%s", err, log)
+		}
+		stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: filepath.Join(work, "output.mkv")})
+		if err != nil {
+			t.Fatalf("PQ: failed to probe the output: %s", err)
+		}
+		if video := stats.VideoTrack(); video == nil || video.Tags["SPTENC_VMAF_MODEL"] != string(ffmpeg.VMAFModelHDRFHD) ||
+			video.ColorTransfer != "smpte2084" {
+			t.Errorf("PQ: expected the output declaring PQ and tagged with %s, got %+v", ffmpeg.VMAFModelHDRFHD, video)
 		}
 	}
-	if dirs, globErr := filepath.Glob(filepath.Join(work, "tmp", "sptenc-*")); globErr != nil || len(dirs) != 0 {
-		t.Errorf("nothing was written, expected no temporary directory left, got %v (%v)", dirs, globErr)
-	}
-	if left := "Temporary directory left for inspection"; strings.Contains(log, left) {
-		t.Errorf("nothing was written, expected no %q in:\n%s", left, log)
-	}
-	if _, statErr := os.Stat(filepath.Join(work, "output.mkv")); statErr == nil {
-		t.Error("expected no output")
-	}
 	// the original file declaring PQ, the segments BT.709's transfer: not refused
-	original := testSegmentDeclaring(t, ctx, t.TempDir(), "original.mkv",
+	pqOriginal := testSegmentDeclaring(t, ctx, t.TempDir(), "original.mkv",
 		"testsrc2=size=320x192:rate=24:duration=1.5,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv",
 		"-pix_fmt", "yuv420p10le", "-c:v", "ffv1")
-	log, work, err = run(segments("bt709"), original)
+	log, work, err = run(segments("bt709"), pqOriginal)
 	if err != nil {
 		t.Fatalf("segments declaring BT.709's transfer with an original file declaring PQ: want the run completed, got %s\n%s", err, log)
 	}
-	if strings.Contains(log, "an HDR one") {
+	if strings.Contains(log, "hdr_vmaf") || strings.Contains(log, "(PQ)") || strings.Contains(log, "(HLG)") {
 		t.Errorf("segments declaring BT.709's transfer: want nothing said of HDR, got\n%s", log)
 	}
 	if _, statErr := os.Stat(filepath.Join(work, "output.mkv")); statErr != nil {
