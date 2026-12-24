@@ -567,7 +567,7 @@ type VMAFCAMBIProbeConfig struct {
 // close to 0 to count on for another model). The first pass fails on a model libvmaf does not know
 // (ErrVMAFModelUnavailable), the second on a clip that does not take (ErrVMAFCAMBIClip).
 func VMAFCAMBIProbe(ctx context.Context, config VMAFCAMBIProbeConfig) (modelCAMBI bool, err error) {
-	asIs := vmafPass{model: config.Model, measures: VMAFMeasures{Original: true}}
+	asIs, clipped := vmafCAMBIProbePasses(config.Model)
 	if err = asIs.validate(); err != nil {
 		return
 	}
@@ -585,7 +585,6 @@ func VMAFCAMBIProbe(ctx context.Context, config VMAFCAMBIProbeConfig) (modelCAMB
 			return
 		}
 	}
-	clipped := vmafPass{model: config.Model, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}}
 	if report, err = runVMAFProbe(ctx, vmafProbeBandedPictures, clipped, config.ReportDir, config.Debug); err != nil {
 		return
 	}
@@ -601,6 +600,14 @@ func VMAFCAMBIProbe(ctx context.Context, config VMAFCAMBIProbeConfig) (modelCAMB
 		}
 	}
 	return true, nil
+}
+
+// vmafCAMBIProbePasses returns the two passes of VMAFCAMBIProbe: the model as is, not known to feed
+// on CAMBI, for its original score, then clipped, as a model feeding on CAMBI, for its fidelity.
+func vmafCAMBIProbePasses(model VMAFModel) (asIs, clipped vmafPass) {
+	asIs = vmafPass{model: model, measures: VMAFMeasures{Original: true}}
+	clipped = vmafPass{model: model, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}}
+	return
 }
 
 // runVMAFProbe runs a pass on two frames of a lavfi source scored against themselves, and returns
@@ -620,7 +627,7 @@ func runVMAFProbe(ctx context.Context, pictures string, pass vmafPass, reportDir
 	args := []string{
 		"-loglevel", "error", "-nostats", "-nostdin", "-y",
 		"-f", "lavfi", "-i", pictures,
-		"-filter_complex", "[0:V:0]format=yuv420p10le,split[distorted][reference];[distorted][reference]" + pass.filter(reportPath, 1),
+		"-filter_complex", vmafProbeGraph(pass, reportPath),
 		"-f", "null", "-",
 	}
 	if debug != nil {
@@ -658,6 +665,13 @@ func runVMAFProbe(ctx context.Context, pictures string, pass vmafPass, reportDir
 		return
 	}
 	return
+}
+
+// vmafProbeGraph returns the filter graph of a probe: the generated stream of its single input split
+// in two, the distorted side being the reference itself, then the libvmaf filter of the pass, on one
+// thread.
+func vmafProbeGraph(pass vmafPass, reportPath string) string {
+	return "[0:V:0]format=yuv420p10le,split[distorted][reference];[distorted][reference]" + pass.filter(reportPath, 1)
 }
 
 /*
@@ -889,30 +903,12 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 		"-i", config.ReferencePath,
 	)
 	//// vmaf filter
-	inputFilters := func(repack string, rgbToYUV YUVMatrix, colorFilter, chromaFilter string) string {
-		// relabelled before any conversion: see WHY ONE FILTER GRAPH FOR EVERY FRAME
-		filters := "setpts=PTS-STARTPTS," + vmafSameMatrix
-		if repack != "" {
-			filters += "," + repack
-		}
-		if rgbToYUV != "" {
-			filters += "," + RGBToYUVFilter(rgbToYUV)
-		}
-		if colorFilter != "" {
-			filters += "," + colorFilter
-		}
-		if chromaFilter != "" {
-			filters += "," + chromaFilter
-		}
-		return filters + "," + vmafSameMatrix
-	}
 	args = append(args,
 		"-filter_complex",
-		// each input's first video stream that is not a cover, as every command reads a file (see
-		// FFProbeStats.VideoTrackSkippingCovers): [0:v] took a cover listed before the video
-		"[0:V:0]"+inputFilters(distortedFormat, config.DistortedRGBToYUV, "", "")+"[distorted];[1:V:0]"+
-			inputFilters(referenceFormat, config.ReferenceRGBToYUV, config.ReferenceColorFilter, referenceChroma)+
-			"[reference];[distorted][reference]"+pass.filter(config.ReportPath, NbThreadsToUse),
+		vmafComputeGraph(
+			vmafInput{repack: distortedFormat, rgbToYUV: config.DistortedRGBToYUV},
+			vmafInput{repack: referenceFormat, rgbToYUV: config.ReferenceRGBToYUV, color: config.ReferenceColorFilter, chroma: referenceChroma},
+			pass, config.ReportPath, NbThreadsToUse),
 	)
 	//// no ffmpeg output, and no audio in it. The filter graph names the videos it reads, but
 	// ffmpeg adds an audio stream of the inputs by itself to an output that takes one, and the
@@ -994,6 +990,49 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 		return
 	}
 	return
+}
+
+// vmafInput is what the filter graph of a VMAFCompute pass does to one of its inputs before libvmaf,
+// besides the relabelling of its matrix (see vmafInputFilters): each step is empty when the input
+// needs none.
+type vmafInput struct {
+	repack   string    // the repack of a hardware decoded input (see softwarePixelFormat)
+	rgbToYUV YUVMatrix // the matrix an RGB input is converted with (see VMAFComputeConfig.ReferenceRGBToYUV)
+	color    string    // the conversion into the colors of the other input (see VMAFComputeConfig.ReferenceColorFilter)
+	chroma   string    // the subsampling of a full chroma reference (see FullChromaToMasterFilter)
+}
+
+// vmafInputFilters returns the filters of one input of a VMAFCompute pass, in their order: its
+// timestamps from 0, its matrix relabelled before any conversion (see WHY ONE FILTER GRAPH FOR EVERY
+// FRAME in VMAFCompute), the repack of a hardware decode, the conversion of RGB pictures to YUV, the
+// conversion of the colors, the subsampling of the chroma, then the matrix relabelled again for
+// libvmaf (see vmafSameMatrix).
+func vmafInputFilters(input vmafInput) string {
+	// relabelled before any conversion: see WHY ONE FILTER GRAPH FOR EVERY FRAME in VMAFCompute
+	filters := "setpts=PTS-STARTPTS," + vmafSameMatrix
+	if input.repack != "" {
+		filters += "," + input.repack
+	}
+	if input.rgbToYUV != "" {
+		filters += "," + RGBToYUVFilter(input.rgbToYUV)
+	}
+	if input.color != "" {
+		filters += "," + input.color
+	}
+	if input.chroma != "" {
+		filters += "," + input.chroma
+	}
+	return filters + "," + vmafSameMatrix
+}
+
+// vmafComputeGraph returns the filter graph of a VMAFCompute pass: the distorted video (the first
+// input) and the reference (the second) through their filters (see vmafInputFilters), then the
+// libvmaf filter of the pass.
+func vmafComputeGraph(distorted, reference vmafInput, pass vmafPass, reportPath string, threads int) string {
+	// each input's first video stream that is not a cover, as every command reads a file (see
+	// FFProbeStats.VideoTrackSkippingCovers): [0:v] took a cover listed before the video
+	return "[0:V:0]" + vmafInputFilters(distorted) + "[distorted];[1:V:0]" + vmafInputFilters(reference) +
+		"[reference];[distorted][reference]" + pass.filter(reportPath, threads)
 }
 
 // vmafSameMatrix gives both inputs of libvmaf the same matrix, an unspecified one, for ffmpeg not
