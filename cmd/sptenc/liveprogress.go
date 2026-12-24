@@ -1190,6 +1190,12 @@ func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputF
 		DataStreamsLeftOut: func(streams []*ffmpeg.FFProbeBinaryStream) {
 			fmt.Fprintln(liveprogress.Bypass(), dataStreamsLeftOutLine(streams))
 		},
+		SubtitlesToSubRip: func(streams []*ffmpeg.FFProbeBinaryStream) {
+			fmt.Fprintln(liveprogress.Bypass(), subtitlesToSubRipLine(streams))
+		},
+		SubtitlesLeftOut: func(streams []*ffmpeg.FFProbeBinaryStream) {
+			fmt.Fprintln(liveprogress.Bypass(), subtitlesLeftOutLine(streams))
+		},
 	})
 }
 
@@ -1199,6 +1205,42 @@ func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputF
 // timecode track, tmcd) and the handler name the file gives it. Printed before ffmpeg runs, as
 // every line of the remux is.
 func dataStreamsLeftOutLine(streams []*ffmpeg.FFProbeBinaryStream) string {
+	return "\tLeft out of the output, Matroska holding no data streams: the original file's " +
+		describeStreams("data stream", streams, "handler_name")
+}
+
+// subtitlesToSubRipLine is the line saying which subtitle streams of the original file the remux
+// converts to SubRip, Matroska not holding their codec (see ffmpeg.RemuxSubtitle): each by its
+// index in the original, its codec, and the language and the title the file gives it, which the
+// converted stream keeps. Printed before ffmpeg runs.
+func subtitlesToSubRipLine(streams []*ffmpeg.FFProbeBinaryStream) string {
+	what := "its codec"
+	if len(streams) > 1 {
+		what = "their codecs"
+	}
+	return "\tConverted to SubRip, Matroska not holding " + what + ": the original file's " +
+		describeStreams("subtitle stream", streams, "language", "title")
+}
+
+// subtitlesLeftOutLine is the line saying which subtitle streams of the original file the remux
+// leaves out, Matroska not holding their codec and no conversion keeping their text (see
+// ffmpeg.RemuxSubtitle), each described as subtitlesToSubRipLine describes it. Printed before
+// ffmpeg runs.
+func subtitlesLeftOutLine(streams []*ffmpeg.FFProbeBinaryStream) string {
+	what := "its codec and no conversion keeping its text"
+	if len(streams) > 1 {
+		what = "their codecs and no conversion keeping their text"
+	}
+	return "\tLeft out of the output, Matroska not holding " + what + ": the original file's " +
+		describeStreams("subtitle stream", streams, "language", "title")
+}
+
+// describeStreams names the streams given, of the kind given ("data stream", in the plural for
+// more than one), each by its index in the original and what ffprobe tells of it: its codec (the
+// tag of the codec when ffprobe names none, as for a timecode track, tmcd, a tag of bytes such as
+// [6][0][0][0] left out) and the values of the tags named, in that order, whatever the case of
+// their keys (a language of "und", undetermined, left out).
+func describeStreams(kind string, streams []*ffmpeg.FFProbeBinaryStream, tags ...string) string {
 	described := make([]string, len(streams))
 	for i, stream := range streams {
 		var what []string
@@ -1207,10 +1249,12 @@ func dataStreamsLeftOutLine(streams []*ffmpeg.FFProbeBinaryStream) string {
 		} else if tag := stream.CodecTagString; tag != "" && !strings.Contains(tag, "[") {
 			what = append(what, tag)
 		}
-		for name, value := range stream.Tags {
-			if strings.EqualFold(name, "handler_name") && value != "" {
-				what = append(what, value)
-				break
+		for _, tag := range tags {
+			for name, value := range stream.Tags {
+				if strings.EqualFold(name, tag) && value != "" && (tag != "language" || value != "und") {
+					what = append(what, value)
+					break
+				}
 			}
 		}
 		described[i] = strconv.Itoa(stream.Index)
@@ -1218,12 +1262,10 @@ func dataStreamsLeftOutLine(streams []*ffmpeg.FFProbeBinaryStream) string {
 			described[i] += " (" + strings.Join(what, ", ") + ")"
 		}
 	}
-	what := "data stream"
 	if len(streams) > 1 {
-		what += "s"
+		kind += "s"
 	}
-	return fmt.Sprintf("\tLeft out of the output, Matroska holding no data streams: the original file's %s %s",
-		what, strings.Join(described, ", "))
+	return kind + " " + strings.Join(described, ", ")
 }
 
 func liveGenerateMKVStats(ctx context.Context, outputPath string, debug bool) (err error) {

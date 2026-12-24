@@ -58,15 +58,24 @@ type RemuxSwapVideoConfig struct {
 	// holding none, nor for one that could not be probed, whose data streams are left out all the
 	// same.
 	DataStreamsLeftOut func(streams []*FFProbeBinaryStream)
+	// SubtitlesToSubRip and SubtitlesLeftOut, when set, are called before ffmpeg starts with the
+	// subtitle streams of the original whose codec Matroska can not hold, which the remux converts
+	// to SubRip, or leaves out where no conversion keeps their text (see RemuxSubtitle). Not
+	// called for an original holding none, nor for one that could not be probed, whose subtitles
+	// are then all copied.
+	SubtitlesToSubRip func(streams []*FFProbeBinaryStream)
+	SubtitlesLeftOut  func(streams []*FFProbeBinaryStream)
 }
 
 // RemuxSwapVideo replaces the video stream of OriginalFile with the video from
 // NewVideoFile while copying the other streams Matroska holds (audio, subtitles,
 // attachments). The data streams of the original are left out, Matroska holding
-// none (see DataStreamsLeftOut). If EncodeToFLAC is true, audio is re-encoded to
-// FLAC with maximum compression; otherwise it is copied as-is. The new video
-// starts where the original's did against those streams (see RemuxVideoOffset).
-// When ffmpeg fails, the output it left is removed.
+// none (see DataStreamsLeftOut), and its subtitles whose codec Matroska can not
+// hold are converted to SubRip or left out (see RemuxSubtitle). If EncodeToFLAC
+// is true, audio is re-encoded to FLAC with maximum compression; otherwise it is
+// copied as-is. The new video starts where the original's did against those
+// streams (see RemuxVideoOffset). When ffmpeg fails, the output it left is
+// removed.
 func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error) {
 	// Validate inputs
 	if config.OriginalFile == "" {
@@ -153,6 +162,19 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 			config.DataStreamsLeftOut(data)
 		}
 	}
+	var subtitleMaps, subtitleCodecs []string
+	if originalErr == nil {
+		var toSubRip, leftOut []*FFProbeBinaryStream
+		subtitleMaps, subtitleCodecs, toSubRip, leftOut = remuxSubtitleArgs(originalStats.Streams)
+		if len(toSubRip) > 0 && config.SubtitlesToSubRip != nil {
+			config.SubtitlesToSubRip(toSubRip)
+		}
+		if len(leftOut) > 0 && config.SubtitlesLeftOut != nil {
+			config.SubtitlesLeftOut(leftOut)
+		}
+	} else {
+		subtitleMaps, subtitleCodecs, _, _ = remuxSubtitleArgs(nil)
+	}
 	// Prepare
 	args := []string{
 		"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
@@ -178,12 +200,11 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 		"-map", "-0:v", // ...except its video streams
 		"-map", "-0:d", // ...and its data streams, which Matroska can not hold (see above)
 	)
+	args = append(args, subtitleMaps...) // ...and its subtitles no conversion keeps (see RemuxSubtitle)
 	//// codecs
-	args = append(args,
-		"-c:v", "copy",
-		"-c:s", "copy",
-		"-c:t", "copy",
-	)
+	args = append(args, "-c:v", "copy")
+	args = append(args, subtitleCodecs...) // copied, but those converted to SubRip (see RemuxSubtitle)
+	args = append(args, "-c:t", "copy")
 	if config.EncodeToFLAC {
 		args = append(args, "-c:a", "flac", "-compression_level", strconv.Itoa(FLACCompressionMax), "-exact_rice_parameters", strconv.Itoa(FLACExactRiceParams))
 	} else {
@@ -255,6 +276,108 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 			err = errors.Join(err, fmt.Errorf("failed to remove the output ffmpeg left: %w", removeErr))
 		}
 		return
+	}
+	return
+}
+
+// RemuxSubtitleAction is what RemuxSwapVideo does with a subtitle stream of the original file.
+type RemuxSubtitleAction int
+
+const (
+	// RemuxSubtitleCopied: the stream is copied, Matroska holding its codec.
+	RemuxSubtitleCopied RemuxSubtitleAction = iota
+	// RemuxSubtitleToSubRip: the stream is decoded and encoded to SubRip (-c:s:<n> srt).
+	RemuxSubtitleToSubRip
+	// RemuxSubtitleLeftOut: the stream is not mapped.
+	RemuxSubtitleLeftOut
+)
+
+// matroskaSubtitleCodecs are the subtitle codecs ffmpeg's Matroska muxer writes: those of its codec
+// table (ff_mkv_codec_tags, libavformat/matroska.c of ffmpeg 9.0.2), as ffprobe names them. The
+// muxer refuses a subtitle stream of any other codec before it writes a packet ("Subtitle codec
+// mov_text (94213) is not supported.", exit status 218; for a DVB teletext stream of an MPEG-TS
+// file, "Tag [6][0][0][0] incompatible with output codec id '94215'", exit status 183), which failed
+// the remux, and encode after its whole search.
+var matroskaSubtitleCodecs = map[CodecName]bool{
+	"subrip":             true, // S_TEXT/UTF8
+	"text":               true, // S_TEXT/UTF8, S_TEXT/ASCII
+	"ass":                true, // S_TEXT/ASS, S_TEXT/SSA, S_ASS, S_SSA
+	"dvd_subtitle":       true, // S_VOBSUB
+	"dvb_subtitle":       true, // S_DVBSUB
+	"hdmv_pgs_subtitle":  true, // S_HDMV/PGS
+	"hdmv_text_subtitle": true, // S_HDMV/TEXTST
+	"arib_caption":       true, // S_ARIBSUB
+	"webvtt":             true, // D_WEBVTT/SUBTITLES and the other D_WEBVTT kinds
+}
+
+// subRipSubtitleCodecs are the subtitle codecs Matroska can not hold that the remux converts to
+// SubRip, each measured keeping its text and its timing (ffmpeg 9.0.2 and its master build of
+// 2026-12, N-130592):
+//   - mov_text, the timed text of an MP4 or a MOV file: three cues written from SubRip into an MP4
+//     file came back as the same times, to the millisecond, and the same text, a cue on two lines
+//     and accented letters included. A styled stream (the fonts, colours and positions of the 3GPP
+//     timed text format) was not run: SubRip keeps the text, which is what the conversion is for.
+//   - eia_608, the closed captions of a MOV file's c608 track: two pop-on captions of an SCC file
+//     written into a MOV file came out as the cues the SCC file itself gives converted to SubRip,
+//     the same times and text, the decoder's position and font written as SubRip markup
+//     (<font face="Monospace">{\an7}HELLO</font>). The MOV muxer drops the last packet of the
+//     track, which has no duration: a caption erased by that packet has no end in the file, and the
+//     two builds then ended it at different times (3.000 and 2.604 s), the decoder's guess.
+//
+// SubRip rather than ASS, which ffmpeg's decoders of both produce: ASS times are in centiseconds,
+// and a cue ending at 1.125 s came out of the ASS conversion of the mov_text stream at 1.13 s,
+// where SubRip keeps the millisecond. Every other codec Matroska can not hold is left out, no
+// conversion keeping its text: ttml (stpp, in MP4) and dvb_teletext have no decoder in either
+// build ("Decoding requested, but no decoder found"); a bitmap codec (xsub) has no text to give a
+// text format; a stream of a codec ffmpeg does not know (no codec name) has nothing to decode.
+// The text formats read from subtitle files (microdvd, sami and the others) have decoders, and no
+// video container ffmpeg writes holds them as such (a microdvd stream written into MPEG-TS came
+// back as a data stream; MP4, MOV and NUT refused it, AVI too): they are left out by the same rule,
+// not run.
+var subRipSubtitleCodecs = map[CodecName]bool{
+	"mov_text": true,
+	"eia_608":  true,
+}
+
+// RemuxSubtitle returns what RemuxSwapVideo does with a subtitle stream of the original file: copied
+// when Matroska holds its codec (matroskaSubtitleCodecs), converted to SubRip when Matroska does not
+// and a conversion keeps its text (subRipSubtitleCodecs), left out otherwise.
+func RemuxSubtitle(stream *FFProbeBinaryStream) RemuxSubtitleAction {
+	switch {
+	case matroskaSubtitleCodecs[stream.CodecName]:
+		return RemuxSubtitleCopied
+	case subRipSubtitleCodecs[stream.CodecName]:
+		return RemuxSubtitleToSubRip
+	default:
+		return RemuxSubtitleLeftOut
+	}
+}
+
+// remuxSubtitleArgs returns the options RemuxSwapVideo gives ffmpeg for the subtitle streams of the
+// original file, given its streams: the maps leaving out those no conversion keeps (-map -0:<index>,
+// to follow -map 0), and the codecs (-c:s copy, then -c:s:<n> srt for each stream converted), with
+// the streams converted and those left out. The <n> of -c:s:<n> counts the subtitle streams of the
+// output, which are the original's in their order, those left out not counted: the video of the
+// output comes from the new video file alone (1:v). The later option wins over -c:s copy for the
+// stream it names (an ASS stream named so came out SubRip, its neighbours copied, both builds).
+// Given no streams, every subtitle is copied, as before the original could be probed.
+func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, toSubRip, leftOut []*FFProbeBinaryStream) {
+	codecs = []string{"-c:s", "copy"}
+	n := 0
+	for _, stream := range streams {
+		if stream.CodecType != "subtitle" {
+			continue
+		}
+		switch RemuxSubtitle(stream) {
+		case RemuxSubtitleLeftOut:
+			maps = append(maps, "-map", "-0:"+strconv.Itoa(stream.Index))
+			leftOut = append(leftOut, stream)
+			continue
+		case RemuxSubtitleToSubRip:
+			codecs = append(codecs, "-c:s:"+strconv.Itoa(n), "srt")
+			toSubRip = append(toSubRip, stream)
+		}
+		n++
 	}
 	return
 }

@@ -564,3 +564,184 @@ func TestRemuxSwapVideoRemovesWhatItLeft(t *testing.T) {
 		t.Errorf("want the output ffmpeg left removed, got %v", statErr)
 	}
 }
+
+// TestRemuxSubtitleArgs holds the subtitle options of the remux on literal probes: a copied stream
+// keeps -c:s copy, a converted one gets -c:s:<n> srt after it, <n> counting the subtitle streams of
+// the output, which are the original's in their order without those left out, and a stream left out
+// gets -map -0:<index>, whatever sits between them (audio, data). An original that could not be
+// probed copies every subtitle, as before.
+func TestRemuxSubtitleArgs(t *testing.T) {
+	subtitle := func(index int, codec CodecName) *FFProbeBinaryStream {
+		return &FFProbeBinaryStream{Index: index, CodecName: codec, CodecType: "subtitle"}
+	}
+	indexes := func(streams []*FFProbeBinaryStream) (got []int) {
+		for _, stream := range streams {
+			got = append(got, stream.Index)
+		}
+		return
+	}
+	for _, tc := range []struct {
+		name              string
+		streams           []*FFProbeBinaryStream
+		maps, codecs      []string
+		toSubRip, leftOut []int
+	}{
+		{"not probed", nil, nil, []string{"-c:s", "copy"}, nil, nil},
+		{"copied alone", []*FFProbeBinaryStream{
+			{Index: 0, CodecName: "h264", CodecType: "video"}, {Index: 1, CodecName: "aac", CodecType: "audio"},
+			subtitle(2, "subrip"), subtitle(3, "ass"), subtitle(4, "hdmv_pgs_subtitle"), subtitle(5, "webvtt"),
+		}, nil, []string{"-c:s", "copy"}, nil, nil},
+		{"copied and converted", []*FFProbeBinaryStream{
+			{Index: 0, CodecName: "h264", CodecType: "video"}, subtitle(1, "subrip"), {Index: 2, CodecName: "aac", CodecType: "audio"},
+			subtitle(3, "mov_text"), subtitle(4, "dvd_subtitle"), subtitle(5, "eia_608"),
+		}, nil, []string{"-c:s", "copy", "-c:s:1", "srt", "-c:s:3", "srt"}, []int{3, 5}, nil},
+		{"copied, converted and left out", []*FFProbeBinaryStream{
+			{Index: 0, CodecName: "mpeg2video", CodecType: "video"}, subtitle(1, "dvb_teletext"), subtitle(2, "dvb_subtitle"),
+			{Index: 3, CodecType: "data", CodecTagString: "tmcd"}, subtitle(4, "ttml"), subtitle(5, "mov_text"),
+			{Index: 6, CodecType: "subtitle"}, subtitle(7, "ass"), subtitle(8, "mov_text"),
+		}, []string{"-map", "-0:1", "-map", "-0:4", "-map", "-0:6"}, []string{"-c:s", "copy", "-c:s:1", "srt", "-c:s:3", "srt"},
+			[]int{5, 8}, []int{1, 4, 6}},
+	} {
+		maps, codecs, toSubRip, leftOut := remuxSubtitleArgs(tc.streams)
+		if !slices.Equal(maps, tc.maps) || !slices.Equal(codecs, tc.codecs) {
+			t.Errorf("%s: want the maps %q and the codecs %q, got %q and %q", tc.name, tc.maps, tc.codecs, maps, codecs)
+		}
+		if got := indexes(toSubRip); !slices.Equal(got, tc.toSubRip) {
+			t.Errorf("%s: want the streams %v converted, got %v", tc.name, tc.toSubRip, got)
+		}
+		if got := indexes(leftOut); !slices.Equal(got, tc.leftOut) {
+			t.Errorf("%s: want the streams %v left out, got %v", tc.name, tc.leftOut, got)
+		}
+	}
+}
+
+// TestRemuxSwapVideoSubtitles remuxes for real onto originals holding subtitles ffmpeg's Matroska
+// muxer refuses: an MP4 file holding two mov_text streams around a TTML one (stpp), and a MOV file
+// holding closed captions (c608, eia_608, read from an SCC file). Each remux completes, the mov_text
+// streams and the closed captions converted to SubRip with the cues of the original, their
+// language and title kept (the original's: "eng" on the first mov_text stream, "Second" as the title
+// of the second one, which the MP4 muxer of ffmpeg 9.0.2 does not write), the TTML stream, which ffmpeg can not decode, left out, and the
+// callbacks told those streams and no others. With the subtitles copied, both failed ("Subtitle
+// codec mov_text (94213) is not supported.", exit status 218).
+func TestRemuxSwapVideoSubtitles(t *testing.T) {
+	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	ctx := context.Background()
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		if output, err := exec.CommandContext(ctx, FFMPEGBinary, append([]string{"-loglevel", "error", "-nostdin", "-y"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("failed to create %s: %s\n%s", args[len(args)-1], err, output)
+		}
+	}
+	const cues = "1\n00:00:00,250 --> 00:00:00,875\nFirst cue\n\n" +
+		"2\n00:00:01,125 --> 00:00:01,750\nSecond cue\non two lines, accentuée\n\n"
+	srt := filepath.Join(dir, "cues.srt")
+	scc := filepath.Join(dir, "captions.scc")
+	// a pop-on caption, HELLO, displayed at 1 s and erased at 1.495 s (SCC timecodes at 29.97 fps),
+	// then a command erasing nothing: the MOV muxer drops the last packet of the track, which has no
+	// duration, and the caption would have no end in the file
+	if err := os.WriteFile(srt, []byte(cues), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scc, []byte("Scenarist_SCC V1.0\n\n00:00:01:00\t94ae 94ae 9420 9420 9470 9470 c845 4c4c 4f80 942f 942f\n\n"+
+		"00:00:01:15\t942c 942c\n\n00:00:01:20\t942c 942c\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	av := []string{"-f", "lavfi", "-i", "testsrc2=size=320x192:rate=24:duration=2",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2"}
+	newVideo := filepath.Join(dir, "new.mkv")
+	run(append(av[:4:4], "-c:v", "ffv1", newVideo)...)
+	movText := filepath.Join(dir, "subtitles.mp4")
+	run(append(append([]string{}, av...), "-i", srt, "-i", srt, "-i", srt, "-map", "0", "-map", "1", "-map", "2", "-map", "3", "-map", "4",
+		"-c:v", "mpeg4", "-c:a", "aac", "-c:s:0", "mov_text", "-c:s:1", "ttml", "-c:s:2", "mov_text",
+		"-metadata:s:s:0", "language=eng", "-metadata:s:s:2", "title=Second", movText)...)
+	captions := filepath.Join(dir, "captions.mov")
+	run(append(append([]string{}, av...), "-i", scc, "-map", "0", "-map", "1", "-map", "2",
+		"-c:v", "mpeg4", "-c:a", "pcm_s16le", "-c:s", "copy", captions)...)
+	for _, tc := range []struct {
+		name              string
+		original          string
+		toSubRip, leftOut []string // index:codec of the streams each callback is told
+		want              []string // the cues of each subtitle stream of the output, as SubRip
+	}{
+		{"MP4 holding mov_text and TTML", movText, []string{"2:mov_text", "4:mov_text"}, []string{"3:ttml"},
+			[]string{cues, cues}},
+		{"MOV holding closed captions", captions, []string{"2:eia_608"}, nil,
+			[]string{"1\n00:00:01,000 --> 00:00:01,495\n<font face=\"Monospace\">{\\an7}HELLO</font>\n\n"}},
+	} {
+		// the language and title of each subtitle stream converted, as the original holds them (the
+		// MP4 muxer of ffmpeg 9.0.2 writes no title), an undetermined language (und, which MP4
+		// declares for a stream given none) as none, which is what Matroska declares then
+		languageTitle := func(stream *FFProbeBinaryStream) string {
+			language := stream.Tags["language"]
+			if language == "und" {
+				language = ""
+			}
+			return language + "," + stream.Tags["title"]
+		}
+		originalStats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: tc.original})
+		if err != nil {
+			t.Fatalf("%s: %s", tc.name, err)
+		}
+		var wantTags []string
+		for _, stream := range originalStats.Streams {
+			if slices.Contains(tc.toSubRip, strconv.Itoa(stream.Index)+":"+string(stream.CodecName)) {
+				wantTags = append(wantTags, languageTitle(stream))
+			}
+		}
+		if tc.original == movText && (len(wantTags) != 2 || wantTags[0] != "eng,") {
+			t.Fatalf("%s: expected the language eng on the first mov_text stream of the original, got %q", tc.name, wantTags)
+		}
+		output := filepath.Join(t.TempDir(), "output.mkv")
+		var toSubRip, leftOut []string
+		told := func(into *[]string) func([]*FFProbeBinaryStream) {
+			return func(streams []*FFProbeBinaryStream) {
+				for _, stream := range streams {
+					*into = append(*into, strconv.Itoa(stream.Index)+":"+string(stream.CodecName))
+				}
+			}
+		}
+		if err = RemuxSwapVideo(ctx, RemuxSwapVideoConfig{OriginalFile: tc.original, NewVideoFile: newVideo, OutputFilePath: output,
+			SubtitlesToSubRip: told(&toSubRip), SubtitlesLeftOut: told(&leftOut)}); err != nil {
+			t.Fatalf("%s: %s", tc.name, err)
+		}
+		if !slices.Equal(toSubRip, tc.toSubRip) || !slices.Equal(leftOut, tc.leftOut) {
+			t.Errorf("%s: want SubtitlesToSubRip told %v and SubtitlesLeftOut %v, got %v and %v", tc.name, tc.toSubRip, tc.leftOut, toSubRip, leftOut)
+		}
+		stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: output})
+		if err != nil {
+			t.Fatalf("%s: the output can not be read: %s", tc.name, err)
+		}
+		var kinds, tags []string
+		for _, stream := range stats.Streams {
+			kinds = append(kinds, stream.CodecType+":"+string(stream.CodecName))
+			if stream.CodecType == "subtitle" {
+				tags = append(tags, languageTitle(stream))
+			}
+		}
+		want := []string{"video:ffv1", "audio:" + map[string]string{movText: "aac", captions: "pcm_s16le"}[tc.original]}
+		for range tc.want {
+			want = append(want, "subtitle:subrip")
+		}
+		if !slices.Equal(kinds, want) {
+			t.Errorf("%s: want the output's streams %v, got %v", tc.name, want, kinds)
+		}
+		if !slices.Equal(tags, wantTags) {
+			t.Errorf("%s: want the language and title of the subtitles %q, got %q", tc.name, wantTags, tags)
+		}
+		for i, wantCues := range tc.want {
+			got, err := exec.CommandContext(ctx, FFMPEGBinary, "-loglevel", "error", "-nostdin", "-i", output,
+				"-map", "0:s:"+strconv.Itoa(i), "-c", "copy", "-f", "srt", "-").Output()
+			if err != nil {
+				t.Fatalf("%s: failed to read the subtitle stream %d of the output: %s", tc.name, i, err)
+			}
+			if string(got) != wantCues {
+				t.Errorf("%s: the subtitle stream %d of the output holds\n%q\nwant\n%q", tc.name, i, got, wantCues)
+			}
+		}
+	}
+}

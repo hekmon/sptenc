@@ -27,7 +27,10 @@ var remuxCommand = &cli.Command{
 		"(audio, subtitles, attachments) from the original file into a new .mkv output.\n" +
 		"The new video starts where the original's did against those streams.\n" +
 		"The data streams of the original (a timecode track, for one), which Matroska can not\n" +
-		"hold, are left out, on a line naming them. A remux that fails leaves no output file.\n" +
+		"hold, are left out, on a line naming them. Subtitles in a codec Matroska can not hold\n" +
+		"are converted to SubRip where that keeps their text (mov_text, EIA-608 closed captions),\n" +
+		"and left out otherwise (TTML, DVB teletext), on a line naming them. A remux that fails\n" +
+		"leaves no output file.\n" +
 		"The output declares the color range, matrix, transfer and primaries of the new video,\n" +
 		"which holds its pictures, and the original's video's only for what the new video\n" +
 		"does not declare (the matrix only between two RGB or two YUV videos); each value\n" +
