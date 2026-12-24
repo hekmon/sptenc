@@ -212,7 +212,7 @@ var splitCommand = &cli.Command{
 		fmt.Fprintf(bypass, "\tDetected %d %s in %s\n",
 			1+len(scenes), scenesNoun, time.Since(start).Round(time.Second),
 		)
-		printSceneStats(bypass, scenes, duration, stats.VideoTrack())
+		printSceneStats(bypass, scenes, duration, stats.VideoTrackSkippingCovers())
 
 		if cmd.Bool(listScenesFlagName) {
 			printScenesList(bypass, scenes, duration)

@@ -91,7 +91,7 @@ func (dec HWDecoderConfig) compatibleWith(ctx context.Context, inputPath string,
 			dec.NVDec, dec.VAAPIDec, dec.D3D12Dec, dec.VideoToolboxDec = false, false, false, false
 			return dec
 		}
-		if video := stats.VideoTrack(); video != nil {
+		if video := stats.VideoTrackSkippingCovers(); video != nil {
 			codec = video.CodecName
 		}
 	}

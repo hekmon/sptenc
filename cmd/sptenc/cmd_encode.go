@@ -451,7 +451,7 @@ var encodeCommand = &cli.Command{
 			// --skip-original-frame-check says: the remux takes the audio, subtitles and other
 			// streams of the output from it, with the same library, and the run paid the whole
 			// search to fail there.
-			if segmentVideoStream := sourceStats.VideoTrack(); segmentVideoStream != nil {
+			if segmentVideoStream := sourceStats.VideoTrackSkippingCovers(); segmentVideoStream != nil {
 				if originalStats, err = probeOriginalFile(ctx, cmd.String(originalFileFlagName), cmd.Bool(debugFlagName)); err != nil {
 					return
 				}
@@ -482,7 +482,7 @@ var encodeCommand = &cli.Command{
 			fmt.Fprintf(bypass, "\tTotal duration of segments: %s\n", totalDuration)
 			// The matrix RGB segments are converted with, said before anything long: the first
 			// segment stands for the others, all of its kind (see probePreSplitSegments)
-			if firstSegment := sourceStats.VideoTrack(); firstSegment != nil {
+			if firstSegment := sourceStats.VideoTrackSkippingCovers(); firstSegment != nil {
 				if segmentsRGBToYUV, err = sourceYUVMatrix(cmd, bypass, firstSegment); err != nil {
 					return
 				}
@@ -580,7 +580,13 @@ var encodeCommand = &cli.Command{
 			}
 			// The reference of the final VMAF, and nothing else: the video of the segments alone,
 			// whatever a user's segments hold beside it
-			if err = liveConcat(ctx, workingDir, vmafSource, segmentsPaths, segmentsDurations, results.FrameRate, true,
+			// The video is the first segment's (checkSourceVideo), at the same index in every
+			// segment (probePreSplitSegments), at 0 in the masters written in their place
+			videoStreamIndex := videoStream.Index
+			if segmentsMasters {
+				videoStreamIndex = 0
+			}
+			if err = liveConcat(ctx, workingDir, vmafSource, segmentsPaths, segmentsDurations, results.FrameRate, true, videoStreamIndex,
 				results.TotalSegmentsFrames, cmd.Bool(debugFlagName)); err != nil {
 				err = fmt.Errorf("failed to concat source segments: %w", err)
 				return
@@ -631,7 +637,7 @@ var encodeCommand = &cli.Command{
 		fmt.Fprintf(bypass, "\tFrame counts verified in %s.\n", duration.Round(time.Second))
 		fmt.Fprintln(bypass, "Computing final VMAF...")
 		start = time.Now()
-		finalVMAFStats, err := liveFinalVMAF(ctx, vmafSource, encodedSegmentsMerged, sourceStats.VideoTrack(),
+		finalVMAFStats, err := liveFinalVMAF(ctx, vmafSource, encodedSegmentsMerged, sourceStats.VideoTrackSkippingCovers(),
 			results.TotalSegmentsFrames, sourceRGBToYUV, setup, cmd.Bool(debugFlagName), hwDecoder,
 		)
 		if err != nil {
@@ -848,7 +854,7 @@ func processSegments(ctx context.Context, segmentsPaths []string, workingDir str
 	}
 	// The encodes hold their video alone, each starting with its file whatever its segment holds
 	// beside its video (see ffmpeg.HEVCLibx265EncodeQP): they are on one frame grid
-	if err = liveConcat(ctx, workingDir, encodedSegmentsMerged, results.EncodedSegmentsPaths, segmentsDurations, results.FrameRate, false,
+	if err = liveConcat(ctx, workingDir, encodedSegmentsMerged, results.EncodedSegmentsPaths, segmentsDurations, results.FrameRate, false, 0,
 		results.TotalSegmentsFrames, debug); err != nil {
 		err = fmt.Errorf("failed to concat encoded segments: %w", err)
 		return

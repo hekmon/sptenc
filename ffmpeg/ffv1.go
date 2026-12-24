@@ -45,7 +45,8 @@ type FFV1VideoMasterConfig struct {
 // into one file or already cut into its segments (SegmentsDir): the segment muxer cuts the
 // packets of the encoder exactly as Segment cuts those of the master file, same packets and same
 // timestamps (see TestFFV1VideoMasterSegments), only the duration a segment's container declares
-// can end 1 ms later. Only the first video stream is kept; all other streams are dropped.
+// can end 1 ms later. Only the first video stream that is not a cover is kept (0:V:0, see
+// FFProbeStats.VideoTrackSkippingCovers); all other streams are dropped.
 // Intra frames only is what lets Segment cut at any frame: see Segment for why the source can
 // not be cut directly. An RGB input is converted with the matrix of RGBToYUV (see YUVMatrix), the
 // chroma of a full chroma YUV input subsampled with the left siting (see FullChromaToMasterFilter).
@@ -101,12 +102,12 @@ func FFV1VideoMaster(ctx context.Context, config FFV1VideoMasterConfig) (err err
 	}
 	args = append(args,
 		"-i", config.InputFilePath,
-		"-map", "0:v:0", // we only want the video stream
+		"-map", "0:V:0", // we only want the video stream
 	)
 	if config.RGBToYUV != "" {
 		args = append(args, "-vf", RGBToYUVFilter(config.RGBToYUV))
 	} else if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.InputFilePath}); err == nil &&
-		stats.VideoTrack() != nil && IsFullChromaYUV(stats.VideoTrack().PixFmt) {
+		stats.VideoTrackSkippingCovers() != nil && IsFullChromaYUV(stats.VideoTrackSkippingCovers().PixFmt) {
 		args = append(args, "-vf", FullChromaToMasterFilter)
 	}
 	args = append(args,

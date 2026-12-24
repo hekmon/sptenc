@@ -93,7 +93,7 @@ func AV1LibaomEncodeQP(ctx context.Context, config AV1LibaomEncodeQPConfig) (err
 	if err != nil {
 		return fmt.Errorf("failed to probe input resolution: %w", err)
 	}
-	videoStream := probeStats.VideoTrack()
+	videoStream := probeStats.VideoTrackSkippingCovers()
 	if videoStream == nil {
 		return errors.New("no video stream found in input")
 	}
@@ -105,7 +105,7 @@ func AV1LibaomEncodeQP(ctx context.Context, config AV1LibaomEncodeQPConfig) (err
 		"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
 		strconv.FormatFloat(float64(StatsPeriod)/float64(time.Second), 'f', -1, 64),
 		"-i", config.Input,
-		"-map", "0:v:0", // the video alone: see HEVCLibx265EncodeQP
+		"-map", "0:V:0", // the video alone: see HEVCLibx265EncodeQP
 		"-c:v", "libaom-av1",
 		"-pix_fmt", "yuv420p10le", // force 10-bit output (AV1 main profile covers 8/10bit, unlike HEVC main10)
 		"-cpu-used", strconv.Itoa(config.CPUUsed),
@@ -256,7 +256,7 @@ func AV1SVTAV1EncodeQP(ctx context.Context, config AV1SVTAV1EncodeQPConfig) (err
 		"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
 		strconv.FormatFloat(float64(StatsPeriod)/float64(time.Second), 'f', -1, 64),
 		"-i", config.Input,
-		"-map", "0:v:0", // the video alone: see HEVCLibx265EncodeQP
+		"-map", "0:V:0", // the video alone: see HEVCLibx265EncodeQP
 		"-c:v", "libsvtav1",
 		"-pix_fmt", "yuv420p10le", // force 10-bit output (wrapper only supports yuv420p/yuv420p10le anyway)
 		"-preset", strconv.Itoa(config.Preset),
@@ -392,7 +392,7 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 	// Auto-detect NVDEC compatibility from input codec
 	nvdec := false
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
-		if video := stats.VideoTrack(); video != nil {
+		if video := stats.VideoTrackSkippingCovers(); video != nil {
 			nvdec = IsNVDecCompatible(video.CodecName)
 		}
 	} else if config.RuntimeError != nil {
@@ -422,7 +422,7 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 	}
 	//// flux selection
 	args = append(args,
-		"-map", "0:v:0", // the video alone: see HEVCLibx265EncodeQP
+		"-map", "0:V:0", // the video alone: see HEVCLibx265EncodeQP
 	)
 	//// nvenc
 	args = append(args,
@@ -555,7 +555,7 @@ func AV1VAAPIEncodeQP(ctx context.Context, config AV1VAAPIEncodeQPConfig) (err e
 	// Auto-detect VA-API decode compatibility from input codec
 	vaapidec := false
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
-		if video := stats.VideoTrack(); video != nil {
+		if video := stats.VideoTrackSkippingCovers(); video != nil {
 			vaapidec = IsVAAPIDecCompatible(video.CodecName)
 		}
 	} else if config.RuntimeError != nil {
@@ -588,7 +588,7 @@ func AV1VAAPIEncodeQP(ctx context.Context, config AV1VAAPIEncodeQPConfig) (err e
 	}
 	// // flux selection
 	args = append(args,
-		"-map", "0:v:0", // the video alone: see HEVCLibx265EncodeQP
+		"-map", "0:V:0", // the video alone: see HEVCLibx265EncodeQP
 	)
 	// // vaapi
 	args = append(args,

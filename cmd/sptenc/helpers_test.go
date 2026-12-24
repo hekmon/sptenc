@@ -1507,9 +1507,9 @@ func TestCheckOutputFramesUncounted(t *testing.T) {
 
 // TestOriginalVideo selects the video of the original file whose frames are compared on literal
 // probes: none without a video stream, none when the only video streams are attached pictures (the
-// cover art of an audio file, which ffmpeg exposes as a video stream of one frame), none when the
-// first one is an attached picture whatever follows (the counts decode the first video stream), and
-// the first video stream otherwise.
+// cover art of an audio file, which ffmpeg exposes as a video stream of one frame), and otherwise the
+// first video stream that is not one, wherever the covers are listed: the one the counts decode
+// (0:V:0).
 func TestOriginalVideo(t *testing.T) {
 	audio := &ffmpeg.FFProbeBinaryStream{CodecType: "audio"}
 	cover := &ffmpeg.FFProbeBinaryStream{CodecType: "video", CodecName: "png"}
@@ -1527,8 +1527,7 @@ func TestOriginalVideo(t *testing.T) {
 			"\tThe original file holds no video stream but an attached picture: its frames are not compared with the segments'."},
 		{"two attached pictures", []*ffmpeg.FFProbeBinaryStream{audio, cover, cover}, nil,
 			"\tThe original file holds no video stream but an attached picture: its frames are not compared with the segments'."},
-		{"an attached picture first", []*ffmpeg.FFProbeBinaryStream{cover, video, audio}, nil,
-			"\tThe first video stream of the original file is an attached picture: its frames are not compared with the segments'."},
+		{"an attached picture first", []*ffmpeg.FFProbeBinaryStream{cover, video, audio}, video, ""},
 		{"a video stream", []*ffmpeg.FFProbeBinaryStream{audio, video, cover}, video, ""},
 	} {
 		got, line := originalVideo(ffmpeg.FFProbeStats{Streams: tc.streams})

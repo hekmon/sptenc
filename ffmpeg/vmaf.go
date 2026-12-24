@@ -620,7 +620,7 @@ func runVMAFProbe(ctx context.Context, pictures string, pass vmafPass, reportDir
 	args := []string{
 		"-loglevel", "error", "-nostats", "-nostdin", "-y",
 		"-f", "lavfi", "-i", pictures,
-		"-filter_complex", "[0:v]format=yuv420p10le,split[distorted][reference];[distorted][reference]" + pass.filter(reportPath, 1),
+		"-filter_complex", "[0:V:0]format=yuv420p10le,split[distorted][reference];[distorted][reference]" + pass.filter(reportPath, 1),
 		"-f", "null", "-",
 	}
 	if debug != nil {
@@ -908,7 +908,9 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 	}
 	args = append(args,
 		"-filter_complex",
-		"[0:v]"+inputFilters(distortedFormat, config.DistortedRGBToYUV, "", "")+"[distorted];[1:v]"+
+		// each input's first video stream that is not a cover, as every command reads a file (see
+		// FFProbeStats.VideoTrackSkippingCovers): [0:v] took a cover listed before the video
+		"[0:V:0]"+inputFilters(distortedFormat, config.DistortedRGBToYUV, "", "")+"[distorted];[1:V:0]"+
 			inputFilters(referenceFormat, config.ReferenceRGBToYUV, config.ReferenceColorFilter, referenceChroma)+
 			"[reference];[distorted][reference]"+pass.filter(config.ReportPath, NbThreadsToUse),
 	)
@@ -1168,7 +1170,7 @@ func softwarePixelFormat(dec HWDecoderConfig, video *FFProbeBinaryStream) (HWDec
 // decode, nil when it can not tell.
 func probeVideoStream(ctx context.Context, path string) *FFProbeBinaryStream {
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: path}); err == nil {
-		return stats.VideoTrack()
+		return stats.VideoTrackSkippingCovers()
 	}
 	return nil
 }

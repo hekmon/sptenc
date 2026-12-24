@@ -38,7 +38,8 @@ type ReadFrames struct {
 	LongestDuration  time.Duration
 }
 
-// CountFrames decodes the first video stream of the file entirely to count its frames exactly
+// CountFrames decodes the first video stream of the file that is not a cover (0:V:0, see
+// FFProbeStats.VideoTrackSkippingCovers) entirely to count its frames exactly
 // and to measure how long each of them lasts. The count is the number of frames ffmpeg reports
 // in its last progress block, the durations come from the timestamps of the decoded frames.
 //
@@ -103,7 +104,7 @@ func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFram
 	}
 	args = append(args,
 		"-i", config.Path,
-		"-map", "0:v:0", // only the first video stream is decoded
+		"-map", "0:V:0", // only the first video stream that is not a cover is decoded
 		"-vf", strings.Join([]string{
 			// express the timestamps in microseconds whatever the container time base: the
 			// metadata filter prints them as integers of its input time base (pts_time is

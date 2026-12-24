@@ -86,8 +86,8 @@ func liveProbeVideoCF(ctx context.Context, inputFilePath string, debug bool, dec
 		return
 	}
 	duration = mediaInfos.Format.Duration
-	if videoInfos = mediaInfos.VideoTrack(); videoInfos == nil {
-		err = errors.New("input file has no video stream")
+	if videoInfos = mediaInfos.VideoTrackSkippingCovers(); videoInfos == nil {
+		err = errors.New("input file has no video stream" + onlyCovers(mediaInfos))
 		return
 	}
 	frames, err := liveCountFrames(ctx, inputFilePath, videoInfos.CodecName, duration, debug, dec)
@@ -462,7 +462,10 @@ func liveSplitScenes(ctx context.Context, path, outputDir string, totalDuration 
  * Encode
  */
 
-func liveConcatDuration(ctx context.Context, workingDir, outputFile string, segments []string, segmentsDurations []time.Duration, frameRate string, totalDuration time.Duration, debug bool) (err error) {
+// liveConcatDuration merges the files of the concat command, each lasting its duration, their video
+// alone, the stream of index videoStreamIndex in each (see ffmpeg.ConcatConfig.VideoStreamIndex).
+func liveConcatDuration(ctx context.Context, workingDir, outputFile string, segments []string, segmentsDurations []time.Duration, frameRate string,
+	videoStreamIndex int, totalDuration time.Duration, debug bool) (err error) {
 	concatList, err := ffmpeg.GenerateConcatList(workingDir, segments, segmentsDurations)
 	if err != nil {
 		err = fmt.Errorf("failed to generate concat list file: %w", err)
@@ -496,8 +499,9 @@ func liveConcatDuration(ctx context.Context, workingDir, outputFile string, segm
 		// compared between them and one thing is written. Audio cut on video keyframes is
 		// another matter, and the audio of the output is to come from the original media file,
 		// with the remux command (see the concat command's description)
-		VideoOnly: true,
-		FrameRate: frameRate,
+		VideoOnly:        true,
+		VideoStreamIndex: videoStreamIndex,
+		FrameRate:        frameRate,
 		Debug: func(s string) {
 			if debug {
 				fmt.Fprintf(liveprogress.Bypass(), "DEBUG: %s\n", s)
@@ -1057,9 +1061,10 @@ func liveVMAF(ctx context.Context, config ffmpeg.VMAFComputeConfig, totalFrames 
 
 // liveConcat merges the segments of the encode pipeline, each lasting its duration, their video
 // timestamps snapped to the frame grid of frameRate when it is given (see ffmpeg.Concat), and
-// keeps their video alone when videoOnly is set.
+// keeps their video alone when videoOnly is set, the stream of index videoStreamIndex in each (see
+// ffmpeg.ConcatConfig.VideoStreamIndex).
 func liveConcat(ctx context.Context, workingDir, outputFile string, segments []string, segmentsDurations []time.Duration, frameRate string,
-	videoOnly bool, totalFrames int, debug bool) (err error) {
+	videoOnly bool, videoStreamIndex int, totalFrames int, debug bool) (err error) {
 	concatList, err := ffmpeg.GenerateConcatList(workingDir, segments, segmentsDurations)
 	if err != nil {
 		err = fmt.Errorf("failed to generate concat list file: %w", err)
@@ -1089,11 +1094,12 @@ func liveConcat(ctx context.Context, workingDir, outputFile string, segments []s
 		concatBar.CurrentSet(uint64(stats.CurrentFrame))
 	}
 	return ffmpeg.Concat(ctx, ffmpeg.ConcatConfig{
-		ConcatListPath: concatList,
-		ConcatUnsafe:   true,
-		OutputPath:     outputFile,
-		VideoOnly:      videoOnly,
-		FrameRate:      frameRate,
+		ConcatListPath:   concatList,
+		ConcatUnsafe:     true,
+		OutputPath:       outputFile,
+		VideoOnly:        videoOnly,
+		VideoStreamIndex: videoStreamIndex,
+		FrameRate:        frameRate,
 		Debug: func(s string) {
 			if debug {
 				fmt.Fprintf(liveprogress.Bypass(), "DEBUG: %s\n", s)

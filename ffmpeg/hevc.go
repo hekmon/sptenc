@@ -83,7 +83,9 @@ type HEVCLibx265EncodeQPConfig struct {
 //
 // # WHY THE VIDEO ALONE
 //
-// Every encoder function maps the video of its input and nothing else (-map 0:v:0). They used
+// Every encoder function maps the video of its input and nothing else (-map 0:V:0, the first video
+// stream that is not a cover, as every command reading a source: see
+// FFProbeStats.VideoTrackSkippingCovers: the segments sptenc cuts hold none, a user's may). They used
 // to map every stream and copy the others (-map 0 -c copy), which changed nothing for the
 // segments sptenc cuts, video only, and broke the timing of a user's own: the segments of a
 // pre-split directory may hold audio, their video starting some time after it. An encoder
@@ -129,7 +131,7 @@ func HEVCLibx265EncodeQP(ctx context.Context, config HEVCLibx265EncodeQPConfig) 
 		"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
 		strconv.FormatFloat(float64(StatsPeriod)/float64(time.Second), 'f', -1, 64),
 		"-i", config.Input,
-		"-map", "0:v:0", // the video alone, DO NOT map the other streams back: see WHY THE VIDEO ALONE above
+		"-map", "0:V:0", // the video alone, DO NOT map the other streams back: see WHY THE VIDEO ALONE above
 		"-c:v", "libx265",
 		"-profile:v", "main10",
 		"-pix_fmt", "yuv420p10le",
@@ -261,7 +263,7 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	// Auto-detect NVDEC compatibility from input codec
 	nvdec := false
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
-		if video := stats.VideoTrack(); video != nil {
+		if video := stats.VideoTrackSkippingCovers(); video != nil {
 			nvdec = IsNVDecCompatible(video.CodecName)
 		}
 	} else if config.RuntimeError != nil {
@@ -290,7 +292,7 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	}
 	//// flux selection
 	args = append(args,
-		"-map", "0:v:0", // the video alone: see HEVCLibx265EncodeQP
+		"-map", "0:V:0", // the video alone: see HEVCLibx265EncodeQP
 	)
 	//// nvenc
 	args = append(args,
@@ -437,7 +439,7 @@ func HEVCVAAPIEncodeQP(ctx context.Context, config HEVCVAAPIEncodeQPConfig) (err
 	// Auto-detect VA-API decode compatibility from input codec
 	vaapidec := false
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
-		if video := stats.VideoTrack(); video != nil {
+		if video := stats.VideoTrackSkippingCovers(); video != nil {
 			vaapidec = IsVAAPIDecCompatible(video.CodecName)
 		}
 	} else if config.RuntimeError != nil {
@@ -469,7 +471,7 @@ func HEVCVAAPIEncodeQP(ctx context.Context, config HEVCVAAPIEncodeQPConfig) (err
 	}
 	//// flux selection
 	args = append(args,
-		"-map", "0:v:0", // the video alone: see HEVCLibx265EncodeQP
+		"-map", "0:V:0", // the video alone: see HEVCLibx265EncodeQP
 	)
 	//// vaapi
 	args = append(args,
@@ -592,7 +594,7 @@ func HEVCD3D12VAEncodeQP(ctx context.Context, config HEVCD3D12VAEncodeQPConfig) 
 	d3d12dec := false
 	pixFmt := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
-		if video := stats.VideoTrack(); video != nil {
+		if video := stats.VideoTrackSkippingCovers(); video != nil {
 			d3d12dec = IsD3D12DecCompatible(video.CodecName)
 			pixFmt = video.PixFmt
 		}
@@ -637,7 +639,7 @@ func HEVCD3D12VAEncodeQP(ctx context.Context, config HEVCD3D12VAEncodeQPConfig) 
 	}
 	//// flux selection
 	args = append(args,
-		"-map", "0:v:0", // the video alone: see HEVCLibx265EncodeQP
+		"-map", "0:V:0", // the video alone: see HEVCLibx265EncodeQP
 	)
 	//// d3d12va
 	args = append(args,
@@ -757,7 +759,7 @@ func HEVCVideoToolboxEncodeQP(ctx context.Context, config HEVCVideoToolboxEncode
 	vtdec := false
 	pixFmt := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
-		if video := stats.VideoTrack(); video != nil {
+		if video := stats.VideoTrackSkippingCovers(); video != nil {
 			vtdec = IsVideoToolboxDecCompatible(video.CodecName)
 			pixFmt = video.PixFmt
 		}
@@ -789,7 +791,7 @@ func HEVCVideoToolboxEncodeQP(ctx context.Context, config HEVCVideoToolboxEncode
 	}
 	//// flux selection
 	args = append(args,
-		"-map", "0:v:0", // the video alone: see HEVCLibx265EncodeQP
+		"-map", "0:V:0", // the video alone: see HEVCLibx265EncodeQP
 	)
 	//// videotoolbox
 	args = append(args,

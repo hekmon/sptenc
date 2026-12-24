@@ -224,7 +224,7 @@ func (e *EncoderAdapter) ProbeStream(ctx context.Context, path string, debug fun
 	if err != nil {
 		return core.VideoStream{}, err
 	}
-	video := stats.VideoTrack()
+	video := stats.VideoTrackSkippingCovers()
 	if video == nil {
 		return core.VideoStream{}, fmt.Errorf("no video track found in %s", path)
 	}

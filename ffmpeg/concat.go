@@ -117,6 +117,25 @@ type ConcatConfig struct {
 	// of. Without it, every stream ffmpeg selects by default is copied. With it and a Matroska
 	// output, the snap computes on the output's millisecond (see frameGridSnap, ON WHICH CLOCK).
 	VideoOnly bool
+	// VideoStreamIndex is, with VideoOnly, the index of the video stream written among the streams
+	// of the files: the stream FFProbeStats.VideoTrackSkippingCovers gives for the first file, the
+	// concat demuxer giving its output the first file's streams and taking every other file's by
+	// index (a caller checks they all hold their video there). Above 0 that stream is mapped by its
+	// index (0:<index>). 0, the zero value, maps the first video stream of the demuxer's output
+	// (0:v:0), as a caller setting VideoOnly alone always got: the video wherever it sits among the
+	// streams, so files holding their audio first still have their video written, which mapping
+	// stream 0 would replace by their audio, without an error. Where sptenc gives 0, the first file
+	// holds its video first and 0:v:0 is that stream. A caller whose files list a cover before their
+	// video gives the video's index: with 0, 0:v:0 takes the cover (below).
+	//
+	// # WHY AN INDEX, NOT 0:V:0
+	//
+	// Every other command maps the first video stream that is not a cover (0:V:0), but the concat
+	// demuxer does not carry the attached_pic disposition of a stream over to its output: given MP4
+	// files listing their cover before their video, ffprobe reads the demuxer's output as a png
+	// stream with attached_pic 0, then the h264 one, and 0:V:0 and 0:v:0 alike wrote the two
+	// covers as the video (two packets), with ffmpeg 9.0.2 and its master build of 2026-12.
+	VideoStreamIndex int
 	// FrameRate of the video, as ffprobe writes r_frame_rate ("24000/1001", "25"): the video
 	// timestamps are snapped to its frame grid, see Concat (and frameGridSnap for which rate, and
 	// for what the files must have in common). Empty, they are copied as the demuxer computes
@@ -249,7 +268,14 @@ func concatArgs(config ConcatConfig) (args []string, err error) {
 	}
 	args = append(args, "-i", string(config.ConcatListPath))
 	if config.VideoOnly {
-		args = append(args, "-map", "0:v:0")
+		videoMap := "0:v:0" // see VideoStreamIndex
+		switch {
+		case config.VideoStreamIndex < 0:
+			return nil, fmt.Errorf("negative video stream index %d", config.VideoStreamIndex)
+		case config.VideoStreamIndex > 0:
+			videoMap = "0:" + strconv.Itoa(config.VideoStreamIndex)
+		}
+		args = append(args, "-map", videoMap)
 	}
 	args = append(args, "-c", "copy")
 	if snap != "" {

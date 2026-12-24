@@ -3,9 +3,13 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -169,5 +173,320 @@ func TestEncodePreSplitOriginalCoverFirst(t *testing.T) {
 	}
 	if len(videos) != 1 || videos[0] != "hevc tv" {
 		t.Errorf("expected the output to hold the encoded video alone, limited range, got %q", videos)
+	}
+}
+
+// coverFirstSource returns the clip of cutsClip given, its cuts known to brightnessScorer, as an MP4
+// file holding its video alone (plain) and as the same file with a cover listed before its video
+// (coverFirst, see coverFirstMP4): the video ffmpeg's 0:v:0 maps in coverFirst is the cover.
+func coverFirstSource(t *testing.T, ctx context.Context, clip string) (plain, coverFirst string) {
+	t.Helper()
+	dir := t.TempDir()
+	plain, coverFirst = filepath.Join(dir, "plain.mp4"), filepath.Join(dir, "coverfirst.mp4")
+	// encoded again, losslessly, at the rate cutsClip writes: copied from Matroska's millisecond
+	// timestamps, the MP4 file declares an average rate of 40000/1667, which sptenc refuses
+	if output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-i", clip,
+		"-map", "0:v:0", "-c:v", "ffv1", "-r", "24", plain).CombinedOutput(); err != nil {
+		t.Fatalf("failed to make %s: %s\n%s", plain, err, output)
+	}
+	coverFirstMP4(t, ctx, plain, coverFirst)
+	return
+}
+
+// videoPackets returns the timestamps, size and flags of every packet of the first video stream of
+// path that is not a cover, with the number of such video streams and of every video stream.
+func videoPackets(t *testing.T, path string) (packets string, videos, covers int) {
+	t.Helper()
+	stats, err := ffmpeg.GetStreamsInfos(t.Context(), ffmpeg.GetStreamsInfosConfig{Path: path})
+	if err != nil {
+		t.Fatalf("failed to probe %s: %s", path, err)
+	}
+	for _, stream := range stats.Streams {
+		if stream.CodecType == "video" {
+			if stream.Disposition.AttachedPic == 0 {
+				videos++
+			} else {
+				covers++
+			}
+		}
+	}
+	return strings.Join(probeLines(t, path, "-select_streams", "V:0", "-show_entries", "packet=pts,dts,duration,size,flags",
+		"-of", "compact=p=0"), "\n"), videos, covers
+}
+
+// TestSourceCoverFirstSplit runs split --list-scenes and master for real on a source whose cover
+// ffmpeg lists before its video, the network replaced by brightnessScorer: both read its video, as
+// they read the same file without the cover, the scenes listed and the master's packets the same.
+// With the first video stream probed and mapped (0:v:0), every command refused such a source as of
+// a variable frame rate, the cover declaring 90000/1 fps and no average.
+func TestSourceCoverFirstSplit(t *testing.T) {
+	const n = 40
+	clip := cutsClip(t, n, map[int]byte{12: 255, 27: 200})
+	plain, coverFirst := coverFirstSource(t, t.Context(), clip)
+	scenes := func(source string) string {
+		t.Helper()
+		log, err := runSptenc(t, []string{sptencBrightnessScorerEnv + "=1"}, "split", "--"+listScenesFlagName, source)
+		if err != nil {
+			t.Fatalf("split --%s %s: %s\n%s", listScenesFlagName, filepath.Base(source), err, log)
+		}
+		var list []string
+		for line := range strings.SplitSeq(log, "\n") {
+			if strings.HasPrefix(line, "│") || strings.Contains(line, " boundar") {
+				list = append(list, line)
+			}
+		}
+		return strings.Join(list, "\n")
+	}
+	want := scenes(plain)
+	if !strings.Contains(want, "3 scenes, 2 boundaries") {
+		t.Fatalf("expected 3 scenes in the source without its cover, got:\n%s", want)
+	}
+	if got := scenes(coverFirst); got != want {
+		t.Errorf("the scenes of the source with its cover first:\n%s\nwant those of the source without it:\n%s", got, want)
+	}
+	master := func(source string) string {
+		t.Helper()
+		output := filepath.Join(t.TempDir(), "master.mkv")
+		if log, err := runSptenc(t, nil, "master", source, output); err != nil {
+			t.Fatalf("master %s: %s\n%s", filepath.Base(source), err, log)
+		}
+		packets, videos, covers := videoPackets(t, output)
+		if videos != 1 || covers != 0 {
+			t.Fatalf("expected the master of %s to hold one video stream and no cover, got %d and %d", filepath.Base(source), videos, covers)
+		}
+		return packets
+	}
+	if got, want := master(coverFirst), master(plain); got != want {
+		t.Errorf("the master of the source with its cover first differs from the one without it")
+	}
+}
+
+// TestSourceCoverFirstEncode runs encode for real with libx265 on a source whose cover ffmpeg lists
+// before its video, the network replaced by brightnessScorer: the output holds the source's video,
+// its frames on the source's video timestamps to the millisecond, and its packets are those of the
+// encode of the same file without the cover. With 0:v:0, encode refused it as of a variable frame
+// rate.
+func TestSourceCoverFirstEncode(t *testing.T) {
+	const n = 40
+	clip := cutsClip(t, n, map[int]byte{12: 255, 27: 200})
+	encodeTools(t)
+	plain, coverFirst := coverFirstSource(t, t.Context(), clip)
+	output, _ := encodeClip(t, coverFirst)
+	got, videos, covers := videoPackets(t, output)
+	if videos != 1 || covers != 0 {
+		t.Fatalf("expected the output to hold one video stream and no cover, got %d and %d", videos, covers)
+	}
+	// to the millisecond: the output is Matroska, the source an MP4 file holding exact timestamps
+	milliseconds := func(path string) []int64 {
+		t.Helper()
+		var values []int64
+		for _, line := range probeLines(t, path, "-select_streams", "V:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0") {
+			seconds, err := strconv.ParseFloat(line, 64)
+			if err != nil {
+				t.Fatalf("unreadable timestamp %q in %s", line, path)
+			}
+			values = append(values, int64(math.Round(seconds*1000)))
+		}
+		slices.Sort(values)
+		return values
+	}
+	if gotTimestamps, wantTimestamps := milliseconds(output), milliseconds(plain); len(wantTimestamps) != n || !slices.Equal(gotTimestamps, wantTimestamps) {
+		t.Errorf("expected the %d video timestamps of the source, in ms, got:\n%v\nwant:\n%v", n, gotTimestamps, wantTimestamps)
+	}
+	plainOutput, _ := encodeClip(t, plain)
+	if want, _, _ := videoPackets(t, plainOutput); got != want {
+		t.Errorf("the video of the encode of the source with its cover first differs from the one without it")
+	}
+}
+
+// TestSourceCoverFirstVMAF runs vmaf for real with a file whose cover ffmpeg lists before its
+// video as the reference, then as the distorted file: the report is figure for figure the one of
+// the same file without the cover. With 0:v:0, vmaf refused it as of a variable frame rate, the one
+// frame of the cover counted.
+func TestSourceCoverFirstVMAF(t *testing.T) {
+	clip := cutsClip(t, 40, map[int]byte{12: 255, 27: 200})
+	encodeTools(t)
+	ctx := t.Context()
+	plain, coverFirst := coverFirstSource(t, ctx, clip)
+	lossy := filepath.Join(t.TempDir(), "lossy.mkv")
+	if output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-i", clip,
+		"-c:v", "mpeg4", "-q:v", "8", lossy).CombinedOutput(); err != nil {
+		t.Fatalf("failed to make %s: %s\n%s", lossy, err, output)
+	}
+	report := func(reference, distorted string) string {
+		t.Helper()
+		log, err := runSptenc(t, nil, "vmaf", "--"+tmpDirFlagName, t.TempDir(), reference, distorted)
+		if err != nil {
+			t.Fatalf("vmaf %s %s: %s\n%s", filepath.Base(reference), filepath.Base(distorted), err, log)
+		}
+		_, figures, found := strings.Cut(log, "\nFidelity:\n")
+		if !found {
+			t.Fatalf("no report in:\n%s", log)
+		}
+		figures, _, _ = strings.Cut(figures, "\nComplete VMAF computation took")
+		return figures
+	}
+	for _, tc := range []struct {
+		name                 string
+		reference, distorted string
+		plainReference       string
+		plainDistorted       string
+	}{
+		{"the reference", coverFirst, lossy, plain, lossy},
+		{"the distorted file", lossy, coverFirst, lossy, plain},
+	} {
+		want := report(tc.plainReference, tc.plainDistorted)
+		if got := report(tc.reference, tc.distorted); got != want {
+			t.Errorf("%s with its cover first: the report\n%s\nwant the one without it:\n%s", tc.name, got, want)
+		}
+	}
+}
+
+// coverFirstSegments returns the three segments in dir, seg_01.mkv to seg_03.mkv (one per range of
+// everyFrame, as testCutSegments writes them), as MP4 files holding their video alone, in plainDir, and as the same files with a cover listed before
+// their video, in coverFirstDir (see coverFirstMP4).
+func coverFirstSegments(t *testing.T, ctx context.Context, dir string) (plainDir, coverFirstDir string) {
+	t.Helper()
+	plainDir, coverFirstDir = t.TempDir(), t.TempDir()
+	for i := range everyFrame {
+		name := fmt.Sprintf("seg_%02d", i+1)
+		plain, coverFirst := filepath.Join(plainDir, name+".mp4"), filepath.Join(coverFirstDir, name+".mp4")
+		// encoded again, losslessly, at their rate: copied from Matroska's millisecond timestamps,
+		// segments of 12 frames declared an average rate of 12000/499 with ffmpeg 9.0.2, which sptenc
+		// refuses (24/1 with its master build of 2026-12)
+		if output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y",
+			"-i", filepath.Join(dir, name+".mkv"), "-map", "0:v:0", "-c:v", "ffv1", "-r", "24", plain).CombinedOutput(); err != nil {
+			t.Fatalf("failed to make %s: %s\n%s", plain, err, output)
+		}
+		coverFirstMP4(t, ctx, plain, coverFirst)
+	}
+	return
+}
+
+// TestConcatCoverFirst runs the concat command for real on files whose cover ffmpeg lists before
+// their video: the output holds their video, packet for packet the merge of the same files without
+// the cover. The concat demuxer does not carry the attached_pic disposition over to its output, and
+// mapping its first video stream wrote the covers alone as the video, with status 0.
+func TestConcatCoverFirst(t *testing.T) {
+	encodeTools(t)
+	ctx := t.Context()
+	source := testOriginalFile(t, ctx, originalFramesSource, "yuv420p")
+	segments := testCutSegments(t, ctx, source, everyFrame)
+	plainDir, coverFirstDir := coverFirstSegments(t, ctx, segments)
+	merge := func(dir string) string {
+		t.Helper()
+		outputPath, log, err := concatRun(t, dir)
+		if err != nil {
+			t.Fatalf("concat of %s: %s\n%s", dir, err, log)
+		}
+		packets, videos, covers := videoPackets(t, outputPath)
+		if videos != 1 || covers != 0 {
+			t.Fatalf("expected the merge to hold one video stream and no cover, got %d and %d", videos, covers)
+		}
+		return packets
+	}
+	want := merge(plainDir)
+	if frames := strings.Count(want, "\n") + 1; frames != 36 {
+		t.Fatalf("expected 36 frames in the merge of the files without their cover, got %d", frames)
+	}
+	if got := merge(coverFirstDir); got != want {
+		t.Errorf("the merge of the files with their cover first (%d packets) differs from the one without it (%d packets)",
+			strings.Count(got, "\n")+1, strings.Count(want, "\n")+1)
+	}
+}
+
+// TestEncodePreSplitSegmentsCoverFirst runs encode for real on a pre-split directory whose
+// segments list their cover before their video: their video is encoded and merged as the reference
+// of the final VMAF, the output packet for packet the one of the same segments without the cover.
+// With 0:v:0 the directory was refused as of RGB pictures, the cover's.
+func TestEncodePreSplitSegmentsCoverFirst(t *testing.T) {
+	encodeTools(t)
+	ctx := t.Context()
+	source := testOriginalFile(t, ctx, originalFramesSource, "yuv420p")
+	segments := testCutSegments(t, ctx, source, everyFrame)
+	plainDir, coverFirstDir := coverFirstSegments(t, ctx, segments)
+	run := func(dir string) (packets, fidelity string) {
+		t.Helper()
+		log, work, err := runPreSplit(t, source, dir)
+		if err != nil {
+			t.Fatalf("encode of %s: %s\n%s", dir, err, log)
+		}
+		packets, videos, covers := videoPackets(t, filepath.Join(work, "output.mkv"))
+		if videos != 1 || covers != 0 {
+			t.Fatalf("expected the output to hold one video stream and no cover, got %d and %d", videos, covers)
+		}
+		_, fidelity, _ = strings.Cut(log, "\nFidelity:\n")
+		fidelity, _, _ = strings.Cut(fidelity, "\nOriginal score")
+		return packets, fidelity
+	}
+	wantPackets, wantFidelity := run(plainDir)
+	gotPackets, gotFidelity := run(coverFirstDir)
+	if gotPackets != wantPackets {
+		t.Errorf("the video of the output of the segments with their cover first differs from the one without it")
+	}
+	if gotFidelity != wantFidelity || wantFidelity == "" {
+		t.Errorf("the final VMAF of the segments with their cover first:\n%s\nwant the one without it:\n%s", gotFidelity, wantFidelity)
+	}
+}
+
+// TestEncodePreSplitSegmentsCoverFirstPictureSize runs encode for real on a pre-split directory
+// whose segments list the same cover before their video, the second segment's video 320x176 among
+// 320x192 ones: the directory is refused, naming the sizes of the videos, before anything is
+// encoded. The chain comparing the segments probed their first video stream until 2026-12-24, so
+// it compared the covers, which agree, and the run completed with status 0, the final VMAF of its
+// output a harmonic mean of 2.19.
+func TestEncodePreSplitSegmentsCoverFirstPictureSize(t *testing.T) {
+	encodeTools(t)
+	ctx := t.Context()
+	mixed := t.TempDir()
+	testSegmentSized(t, ctx, mixed, "seg_01.mkv", 320, 192)
+	testSegmentSized(t, ctx, mixed, "seg_02.mkv", 320, 176)
+	testSegmentSized(t, ctx, mixed, "seg_03.mkv", 320, 192)
+	_, coverFirstDir := coverFirstSegments(t, ctx, mixed)
+	original := testOriginalFile(t, ctx, originalFramesSource, "yuv420p")
+	log, work, err := runPreSplit(t, original, coverFirstDir)
+	if err == nil {
+		t.Fatalf("expected the directory refused, the run completed\n%s", log)
+	}
+	if want := "segment seg_02.mp4 holds 320x176 pictures where seg_01.mp4 holds 320x192 ones"; !strings.Contains(log, want) {
+		t.Errorf("expected %q in:\n%s", want, log)
+	}
+	if encoded, _ := filepath.Glob(filepath.Join(work, "sptenc-*", "*qp*")); len(encoded) > 0 {
+		t.Errorf("expected no encode, found %v", encoded)
+	}
+	if _, statErr := os.Stat(filepath.Join(work, "output.mkv")); statErr == nil {
+		t.Error("expected no output")
+	}
+}
+
+// TestCheckSourceVideoSkipsCovers holds the video stream checkSourceVideo gives on literal probes:
+// the first one that is not a cover, wherever the covers are listed, and the refusal of a file
+// holding covers alone naming them, one cover in the singular and two in the plural. With the first video stream, a cover listed first was refused
+// as of a variable frame rate (it declares 90000/1 fps and no average, 0/0).
+func TestCheckSourceVideoSkipsCovers(t *testing.T) {
+	cover := &ffmpeg.FFProbeBinaryStream{CodecType: "video", CodecName: "png", RFrameRate: "90000/1", AvgFrameRate: "0/0"}
+	cover.Disposition.AttachedPic = 1
+	video := &ffmpeg.FFProbeBinaryStream{CodecType: "video", CodecName: "h264", RFrameRate: "24000/1001", AvgFrameRate: "24000/1001"}
+	audio := &ffmpeg.FFProbeBinaryStream{CodecType: "audio", CodecName: "aac"}
+	for _, tc := range []struct {
+		name    string
+		streams []*ffmpeg.FFProbeBinaryStream
+		want    *ffmpeg.FFProbeBinaryStream
+		err     string
+	}{
+		{"the cover first", []*ffmpeg.FFProbeBinaryStream{cover, video, audio}, video, ""},
+		{"the cover last", []*ffmpeg.FFProbeBinaryStream{video, audio, cover}, video, ""},
+		{"a cover alone", []*ffmpeg.FFProbeBinaryStream{audio, cover}, nil, "no video stream found in source, only an attached picture (a cover)"},
+		{"two covers alone", []*ffmpeg.FFProbeBinaryStream{cover, audio, cover}, nil, "no video stream found in source, only attached pictures (2 covers)"},
+		{"no video stream", []*ffmpeg.FFProbeBinaryStream{audio}, nil, "no video stream found in source"},
+	} {
+		got, err := checkSourceVideo(ffmpeg.FFProbeStats{Streams: tc.streams})
+		var message string
+		if err != nil {
+			message = err.Error()
+		}
+		if got != tc.want || message != tc.err {
+			t.Errorf("%s: got %+v and %q, want %+v and %q", tc.name, got, message, tc.want, tc.err)
+		}
 	}
 }

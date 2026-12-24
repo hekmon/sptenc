@@ -203,12 +203,12 @@ func describe(path string) (er encodeResult, err error) {
 		return
 	}
 	er.size = info.Size()
-	md5, err := childprocess.Command(ffmpeg.FFMPEGBinary, "-loglevel", "error", "-i", path, "-map", "0:v:0", "-f", "md5", "-").Output()
+	md5, err := childprocess.Command(ffmpeg.FFMPEGBinary, "-loglevel", "error", "-i", path, "-map", "0:V:0", "-f", "md5", "-").Output()
 	if err != nil {
 		return er, fmt.Errorf("failed to decode %s: %w", path, err)
 	}
 	er.pictures = strings.TrimPrefix(strings.TrimSpace(string(md5)), "MD5=")
-	flags, err := childprocess.Command(ffmpeg.FFProbeBinary, "-v", "error", "-select_streams", "v:0",
+	flags, err := childprocess.Command(ffmpeg.FFProbeBinary, "-v", "error", "-select_streams", "V:0",
 		"-show_entries", "packet=flags", "-of", "csv=p=0", path).Output()
 	if err != nil {
 		return er, fmt.Errorf("failed to read the packets of %s: %w", path, err)

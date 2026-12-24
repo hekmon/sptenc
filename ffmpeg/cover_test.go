@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // mp4Boxes returns the offset and size of each box of data, read as a sequence of ISO BMFF boxes.
@@ -101,6 +102,66 @@ func TestVideoTrackSkippingCovers(t *testing.T) {
 		if got := stats.VideoTrack(); got != tc.inOrder {
 			t.Errorf("%s: VideoTrack gave %+v, want %+v", tc.name, got, tc.inOrder)
 		}
+	}
+}
+
+// TestVideoStartInFileSkipsCovers holds the gap VideoStartInFile gives, the one the concat command
+// requires every file to share before it snaps (concatSnapFrameRate): its video's, past a cover
+// listed first. On literal probes, a video 123 ms after a file whose cover and audio start at 0,
+// the cover listed first and last, and no gap known for a file of covers alone; for real, an MP4
+// file whose video starts 123 ms after its audio, its cover listed first, against the same file
+// with its cover listed last. Read from the first video stream, the gap was the cover's, 0, in
+// every file whose cover starts with it, so that concatSnapFrameRate could see no difference
+// between the videos of such files (read in its code, not run).
+func TestVideoStartInFileSkipsCovers(t *testing.T) {
+	cover := &FFProbeBinaryStream{CodecType: "video", CodecName: "png", StartTime: "0.000000", Disposition: FFProbeBinaryStreamDisposition{AttachedPic: 1}}
+	video := &FFProbeBinaryStream{CodecType: "video", CodecName: "mpeg4", StartTime: "0.123000"}
+	audio := &FFProbeBinaryStream{CodecType: "audio", CodecName: "ac3", StartTime: "0.000000"}
+	format := &FFProbeFormat{StartTime: "0.000000"}
+	for _, tc := range []struct {
+		name    string
+		streams []*FFProbeBinaryStream
+		gap     time.Duration
+		known   bool
+	}{
+		{"the cover first", []*FFProbeBinaryStream{cover, video, audio}, 123 * time.Millisecond, true},
+		{"the cover last", []*FFProbeBinaryStream{video, audio, cover}, 123 * time.Millisecond, true},
+		{"a cover alone", []*FFProbeBinaryStream{cover, audio}, 0, false},
+	} {
+		stats := FFProbeStats{Streams: tc.streams, Format: format}
+		if gap, known := stats.VideoStartInFile(); gap != tc.gap || known != tc.known {
+			t.Errorf("%s: VideoStartInFile gave %s and %t, want %s and %t", tc.name, gap, known, tc.gap, tc.known)
+		}
+	}
+	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	ctx := context.Background()
+	dir := t.TempDir()
+	_, _, videoLate, coverImage := remuxCoverFiles(t, ctx, dir)
+	coverLast := filepath.Join(dir, "coverlast.mp4")
+	withCoverMP4(t, ctx, videoLate, coverImage, coverLast)
+	coverFirst := filepath.Join(dir, "coverfirst.mp4")
+	coverFirstMP4(t, ctx, coverLast, coverFirst)
+	gaps := make(map[string]time.Duration)
+	for _, path := range []string{coverLast, coverFirst} {
+		stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: path})
+		if err != nil {
+			t.Fatalf("probe %s: %s", path, err)
+		}
+		gap, known := stats.VideoStartInFile()
+		if !known {
+			t.Fatalf("%s: no gap known for its video", filepath.Base(path))
+		}
+		gaps[path] = gap
+	}
+	if gaps[coverLast] < 122*time.Millisecond || gaps[coverLast] > 124*time.Millisecond {
+		t.Fatalf("the file with its cover last: its video %s after its start, want about 123 ms", gaps[coverLast])
+	}
+	if gaps[coverFirst] != gaps[coverLast] {
+		t.Errorf("the file with its cover first: its video %s after its start, want %s as with its cover last", gaps[coverFirst], gaps[coverLast])
 	}
 }
 

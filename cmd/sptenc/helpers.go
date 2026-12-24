@@ -55,7 +55,8 @@ func newSceneCuts(threshold float64) *metadata.SceneCuts {
 }
 
 // checkSourceVideo returns the video stream sptenc is going to work on, or the reason why it
-// can not: no video stream at all, a variable frame rate or interlaced content.
+// can not: no video stream at all (a cover is none, see ffmpeg.FFProbeStats.VideoTrackSkippingCovers),
+// a variable frame rate or interlaced content.
 //
 // # WHY SPLIT AND MASTER CHECK THE SOURCE TOO, NOT ONLY THE ENCODING ONES
 //
@@ -66,8 +67,8 @@ func newSceneCuts(threshold float64) *metadata.SceneCuts {
 // (checked: an interlaced source gives a master declared as interlaced), so the verdict is the
 // same at both ends: better to give it first.
 func checkSourceVideo(stats ffmpeg.FFProbeStats) (videoStream *ffmpeg.FFProbeBinaryStream, err error) {
-	if videoStream = stats.VideoTrack(); videoStream == nil {
-		return nil, errors.New("no video stream found in source")
+	if videoStream = stats.VideoTrackSkippingCovers(); videoStream == nil {
+		return nil, errors.New("no video stream found in source" + onlyCovers(stats))
 	}
 	if !videoStream.IsConstantFrameRate() {
 		return nil, errors.New("variable frame rate (VFR) content is not supported: VMAF requires CFR for frame-exact alignment")
@@ -76,6 +77,30 @@ func checkSourceVideo(stats ffmpeg.FFProbeStats) (videoStream *ffmpeg.FFProbeBin
 		return nil, err
 	}
 	return
+}
+
+// onlyCovers returns what to add to the refusal of a file holding no video stream sptenc reads when
+// its video streams are covers (attached pictures, which no command reads: see
+// ffmpeg.FFProbeStats.VideoTrackSkippingCovers), in the singular for one and the plural for more,
+// nothing otherwise.
+func onlyCovers(stats ffmpeg.FFProbeStats) string {
+	if stats.VideoTrackSkippingCovers() != nil {
+		return ""
+	}
+	var covers int
+	for _, stream := range stats.Streams {
+		if stream.CodecType == "video" {
+			covers++
+		}
+	}
+	switch covers {
+	case 0:
+		return ""
+	case 1:
+		return ", only an attached picture (a cover)"
+	default:
+		return fmt.Sprintf(", only attached pictures (%d covers)", covers)
+	}
 }
 
 // checkSDRSource refuses the video stream encode is about to work on when it declares an HDR
@@ -547,9 +572,10 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // # WHY A VIDEO STREAM AT ANOTHER INDEX IS REFUSED
 //
 // The concat demuxer matches the streams of its files by index, and the merge of the segments is
-// the reference of the final VMAF (see ffmpeg.ConcatConfig and its VideoOnly): its -map 0:v:0 takes
-// the first video stream of the demuxer's output, which is each file's stream at the first file's
-// video index. So a segment holding its audio first among segments holding their video first has
+// the reference of the final VMAF (see ffmpeg.ConcatConfig and its VideoOnly): it maps the stream at
+// the first file's video index (ffmpeg.ConcatConfig.VideoStreamIndex; the first video stream of the
+// demuxer's output, -map 0:v:0, the measurements below, until it read a cover listed first), which
+// is each file's stream at that index. So a segment holding its audio first among segments holding their video first has
 // that audio poured into the reference's video track and its own video left out. Measured on three
 // Matroska segments of 24 video and 47 audio packets each (FFV1 10-bit 4:2:0 and FLAC, 320x192 at
 // 24 fps), cut from one source and declaring everything alike, with libx265: the search chose QP
@@ -577,7 +603,7 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // video stream beside its own where every segment's video sits at the same index: it is still
 // compared on its first and its others are dropped, and there the demuxer's stream at that common
 // index is the video of every file, so the merge takes the right one — read in the code, not run. The encodes are right
-// whatever the index, each encoder call mapping 0:v:0 of the segment file: measured on the
+// whatever the index, each encoder call mapping the video of the segment file (0:v:0 then, 0:V:0 now): measured on the
 // directory above that completed, an inference for the two that failed, which wrote no output
 // (BENCHMARKS.md, Pre-split segments holding their video at another index).
 //
@@ -649,7 +675,7 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, debug boo
 			err = fmt.Errorf("failed to get stream info for segment %s: %w", path, err)
 			return
 		}
-		video := stats.VideoTrack()
+		video := stats.VideoTrackSkippingCovers()
 		segmentRGB := video != nil && ffmpeg.IsRGBPixelFormat(video.PixFmt)
 		name, firstName := shellescape.Quote(filepath.Base(path)), shellescape.Quote(filepath.Base(segmentPaths[0]))
 		if i == 0 {
@@ -677,7 +703,7 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, debug boo
 			}
 			switch {
 			case video == nil:
-				err = fmt.Errorf("segment %s holds no video stream: every segment of a directory must hold one", name)
+				err = fmt.Errorf("segment %s holds no video stream%s: every segment of a directory must hold one", name, onlyCovers(stats))
 			// before the kind of pictures: a segment whose video does not reach the merge makes
 			// every later comparison meaningless about what that merge holds. It sits before the
 			// case switching the others off, so it carries that guard itself: a first segment
@@ -898,14 +924,14 @@ func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *f
 		fmt.Fprintf(bypass, "WARNING: could not verify output color metadata: %s\n", err)
 		return nil
 	}
-	outStream := outputStats.VideoTrack()
+	outStream := outputStats.VideoTrackSkippingCovers()
 	if outStream == nil {
 		fmt.Fprintf(bypass, "WARNING: output file has no video stream, can not verify color metadata\n")
 		return nil
 	}
 	var encodedStream *ffmpeg.FFProbeBinaryStream
 	if encodedStats, err := getStreamsInfos(ctx, encodedPath, debug); err == nil {
-		encodedStream = encodedStats.VideoTrack()
+		encodedStream = encodedStats.VideoTrackSkippingCovers()
 	} else {
 		if countCancelled(ctx, err) {
 			return err
@@ -1051,8 +1077,8 @@ func checkSegmentsFrames(ctx context.Context, out io.Writer, originalPath string
 // ffmpeg exposes a cover image as a video stream of one frame (a Matroska attachment, an MP4 cover):
 // an audio original carrying its cover art would be compared as one frame against the whole of the
 // segments, a warning of their whole duration on a sound run. The count decodes the first video
-// stream (see ffmpeg.CountFrames), so an original whose first video stream is a cover is not compared
-// either, whatever follows it.
+// stream that is not a cover (0:V:0, see ffmpeg.CountFrames), so an original listing a cover before
+// its video is compared on its video, as the probe here reads it (originalVideo).
 //
 // # WHY A VARIABLE FRAME RATE ORIGINAL IS NOT COMPARED
 //
@@ -1106,20 +1132,15 @@ func countOriginalFrames(ctx context.Context, out io.Writer, path string, stats 
 }
 
 // originalVideo returns the video stream of the original file whose frames are compared with the
-// segments' (see countOriginalFrames): its first video stream, unless it is an attached picture.
-// Otherwise video is nil and notCompared the line saying why.
+// segments' (see countOriginalFrames): its first video stream that is not an attached picture, the
+// one its count decodes (0:V:0, see ffmpeg.FFProbeStats.VideoTrackSkippingCovers), wherever its
+// covers are listed. Otherwise video is nil and notCompared the line saying why.
 func originalVideo(stats ffmpeg.FFProbeStats) (video *ffmpeg.FFProbeBinaryStream, notCompared string) {
-	first := stats.VideoTrack()
-	if first == nil {
+	if video = stats.VideoTrackSkippingCovers(); video != nil {
+		return video, ""
+	}
+	if stats.VideoTrack() == nil {
 		return nil, "\tThe original file holds no video stream: its frames are not compared with the segments'."
-	}
-	if first.Disposition.AttachedPic == 0 {
-		return first, ""
-	}
-	for _, stream := range stats.Streams {
-		if stream.CodecType == "video" && stream.Disposition.AttachedPic == 0 {
-			return nil, "\tThe first video stream of the original file is an attached picture: its frames are not compared with the segments'."
-		}
 	}
 	return nil, "\tThe original file holds no video stream but an attached picture: its frames are not compared with the segments'."
 }

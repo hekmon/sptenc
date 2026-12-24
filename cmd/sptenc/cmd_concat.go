@@ -189,10 +189,7 @@ var concatCommand = &cli.Command{
 			// its video, not a cover listed before it (see ffmpeg.FFProbeStats.VideoTrackSkippingCovers)
 			originalVideoStream := originalStats.VideoTrackSkippingCovers()
 			if originalVideoStream == nil {
-				if originalStats.VideoTrack() != nil {
-					return errors.New("no video stream found in the original file, only an attached picture (a cover)")
-				}
-				return errors.New("no video stream found in the original file")
+				return errors.New("no video stream found in the original file" + onlyCovers(originalStats))
 			}
 			originalFrameRate = originalVideoStream.RFrameRate
 		}
@@ -224,12 +221,13 @@ var concatCommand = &cli.Command{
 				return fmt.Errorf("failed to probe %s: %w", shellescape.Quote(filepath.Base(path)), probeErr)
 			}
 			segmentsStats[i] = stats
-			videoStream := stats.VideoTrack()
+			videoStream := stats.VideoTrackSkippingCovers()
 			if videoStream == nil {
-				return fmt.Errorf("no video stream found in %s", shellescape.Quote(filepath.Base(path)))
+				return fmt.Errorf("no video stream found in %s%s", shellescape.Quote(filepath.Base(path)), onlyCovers(stats))
 			}
-			// One stream of each file is written, its first video one: every other stream it
-			// holds is left behind, a second video stream as much as its audio
+			// One stream of each file is written, its first video stream that is not a cover:
+			// every other stream it holds is left behind, a second video stream, a cover and
+			// its audio alike
 			for _, stream := range stats.Streams {
 				if stream != videoStream {
 					otherStreams = true
@@ -308,7 +306,9 @@ var concatCommand = &cli.Command{
 
 		// concat
 		start := time.Now()
-		if err = liveConcatDuration(ctx, workingDir, outputPath, segmentsPaths, segmentsDurations, frameRate, totalDuration, cmd.Bool(debugFlagName)); err != nil {
+		// the index of the first file's video, which every file shares (see concatSameDeclarations)
+		if err = liveConcatDuration(ctx, workingDir, outputPath, segmentsPaths, segmentsDurations, frameRate,
+			firstVideoStream.Index, totalDuration, cmd.Bool(debugFlagName)); err != nil {
 			return fmt.Errorf("failed to concatenate segments: %w", err)
 		}
 		duration := time.Since(start)
@@ -395,9 +395,10 @@ var concatCommand = &cli.Command{
 //     the file's duration either.
 //   - Two files declaring the same properties can still hold parameter sets (SPS/PPS) that
 //     disagree, and nothing here would show it: no packet is read.
-//   - A file holding more than one video stream is compared on its first, which is the one the
-//     output holds, the mapping taking the demuxer's first video stream: its other video streams
-//     are left behind like its audio, and the line naming the streams that are not copied says so.
+//   - A file holding more than one video stream is compared on its first that is not a cover,
+//     which is the one the output holds, the mapping taking the stream at its index (see
+//     ffmpeg.ConcatConfig.VideoStreamIndex): its other video streams, its covers included, are left
+//     behind like its audio, and the line naming the streams that are not copied says so.
 func concatSameDeclarations(path, firstPath string, video, first *ffmpeg.FFProbeBinaryStream) error {
 	var (
 		name        = shellescape.Quote(filepath.Base(path))
@@ -525,7 +526,7 @@ func concatSnapFrameRate(paths []string, stats []ffmpeg.FFProbeStats, originalFr
 	}
 	for i := range stats {
 		name := shellescape.Quote(filepath.Base(paths[i]))
-		videoStream := stats[i].VideoTrack()
+		videoStream := stats[i].VideoTrackSkippingCovers()
 		if videoStream == nil {
 			return "", fmt.Sprintf("%s has no video stream", name)
 		}

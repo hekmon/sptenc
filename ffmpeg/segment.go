@@ -60,7 +60,7 @@ func Segment(ctx context.Context, config SegmentConfig) (err error) {
 		"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
 		strconv.FormatFloat(float64(StatsPeriod)/float64(time.Second), 'f', -1, 64),
 		"-i", config.Input,
-		"-map", "0:v:0",
+		"-map", "0:V:0",
 		"-c:v", "copy",
 	}
 	args = append(args, segmentsOutputArgs(config.ScenesFrames, config.OutputDir)...)

@@ -125,26 +125,34 @@ func TestFrameGridSnap_InvalidFrameRate(t *testing.T) {
 
 // TestConcatArgs holds where the snap computes: on the millisecond of the output (-time_base:v
 // before the filter) for the video alone written to Matroska, in the time base of the files
-// otherwise, and nothing of it without a frame rate.
+// otherwise, and nothing of it without a frame rate; and which stream the video alone is (see
+// ConcatConfig.VideoStreamIndex): the first video stream (0:v:0) for an index of 0, the zero value
+// a caller setting VideoOnly alone leaves, the stream of the index above 0, a negative index
+// refused.
 func TestConcatArgs(t *testing.T) {
 	snap, err := frameGridSnap("24000/1001")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name       string
-		videoOnly  bool
-		outputPath string
-		frameRate  string
-		want       []string // the arguments after "-c copy"
+		name        string
+		videoOnly   bool
+		videoStream int
+		outputPath  string
+		frameRate   string
+		want        []string // the arguments after "-c copy"
+		wantMap     string   // the stream mapped, none for every stream
 	}{
-		{"video alone, Matroska", true, "out.mkv", "24000/1001", []string{"-time_base:v", "1/1000", "-bsf:v", snap, "out.mkv"}},
-		{"every stream, Matroska", false, "out.mkv", "24000/1001", []string{"-bsf:v", snap, "out.mkv"}},
-		{"video alone, MP4", true, "out.mp4", "24000/1001", []string{"-bsf:v", snap, "out.mp4"}},
-		{"video alone, Matroska, no frame rate", true, "out.mkv", "", []string{"out.mkv"}},
+		{"video alone, Matroska", true, 0, "out.mkv", "24000/1001", []string{"-time_base:v", "1/1000", "-bsf:v", snap, "out.mkv"}, "0:v:0"},
+		{"every stream, Matroska", false, 0, "out.mkv", "24000/1001", []string{"-bsf:v", snap, "out.mkv"}, ""},
+		{"video alone, MP4", true, 0, "out.mp4", "24000/1001", []string{"-bsf:v", snap, "out.mp4"}, "0:v:0"},
+		{"video alone, Matroska, no frame rate", true, 0, "out.mkv", "", []string{"out.mkv"}, "0:v:0"},
+		{"video alone, after a cover", true, 1, "out.mkv", "", []string{"out.mkv"}, "0:1"},
+		{"every stream, an index given", false, 2, "out.mkv", "", []string{"out.mkv"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			args, err := concatArgs(ConcatConfig{ConcatListPath: "list.txt", OutputPath: tc.outputPath, VideoOnly: tc.videoOnly, FrameRate: tc.frameRate})
+			args, err := concatArgs(ConcatConfig{ConcatListPath: "list.txt", OutputPath: tc.outputPath, VideoOnly: tc.videoOnly,
+				VideoStreamIndex: tc.videoStream, FrameRate: tc.frameRate})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -155,10 +163,31 @@ func TestConcatArgs(t *testing.T) {
 			if got := args[copyAt+1:]; !slices.Equal(got, tc.want) {
 				t.Errorf("arguments after -c copy: %q, want %q", got, tc.want)
 			}
-			if mapped := slices.Contains(args, "0:v:0"); mapped != tc.videoOnly {
-				t.Errorf("-map 0:v:0 in %q: %t, want %t", args, mapped, tc.videoOnly)
+			var mapped []string
+			for i, arg := range args {
+				if arg == "-map" && i+1 < len(args) {
+					mapped = append(mapped, args[i+1])
+				}
+			}
+			if want := []string{tc.wantMap}; tc.wantMap == "" && len(mapped) != 0 || tc.wantMap != "" && !slices.Equal(mapped, want) {
+				t.Errorf("-map %q in %q, want %q", mapped, args, tc.wantMap)
 			}
 		})
+	}
+	if _, err := concatArgs(ConcatConfig{ConcatListPath: "list.txt", OutputPath: "out.mkv", VideoOnly: true, VideoStreamIndex: -1}); err == nil {
+		t.Error("expected a negative video stream index refused")
+	}
+	// a caller setting VideoOnly alone, the index left out: the first video stream, every argument
+	// as before the index existed, not stream 0 (the audio of files holding it first)
+	args, err := concatArgs(ConcatConfig{ConcatListPath: "list.txt", OutputPath: "out.mkv", VideoOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
+		strconv.FormatFloat(float64(StatsPeriod)/float64(time.Second), 'f', -1, 64),
+		"-i", "list.txt", "-map", "0:v:0", "-c", "copy", "out.mkv"}
+	if !slices.Equal(args, want) {
+		t.Errorf("the index left out: %q, want %q", args, want)
 	}
 }
 

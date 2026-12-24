@@ -56,9 +56,9 @@ type FeedFramesConfig struct {
 //
 // # WHY THE FIRST VIDEO STREAM ALONE
 //
-// The command names the stream it reads (-map 0:v:0): the one the master is made of (see
-// FFV1VideoMaster), and nothing else. Without a -map, ffmpeg picks the streams of an output by
-// itself:
+// The command names the stream it reads (-map 0:V:0, the first video stream that is not a cover:
+// see FFProbeStats.VideoTrackSkippingCovers): the one the master is made of (see FFV1VideoMaster),
+// and nothing else. Without a -map, ffmpeg picks the streams of an output by itself:
 //   - The video it ranks first, which is not always the first one: in a file whose second video
 //     stream is flagged as the default one, the frames fed were that stream's, and the cuts found
 //     its own (the -map removed, a test clip: the cut of the second video instead of the two of
@@ -68,6 +68,9 @@ type FeedFramesConfig struct {
 //     (the audio mapped and decoded, a test clip): split and encode would stop at their first step,
 //     on a stream they only ever copy. ffmpeg's scdet filter, the detector sptenc had before, did
 //     fail there: its null output took an audio stream, until it was given -map 0:v:0 too.
+//
+// 0:v:0 read a cover listed before the video as the video (an MP4 file holding its udta box before
+// its trak boxes): 0:V:0 leaves the attached pictures out.
 //
 // # WHY -fps_mode passthrough
 //
@@ -228,7 +231,7 @@ func FeedFrames(ctx context.Context, config FeedFramesConfig) (frames int, err e
 	args = append(args,
 		"-reinit_filter", "0", // the changes must be logged: see WHY ONE FILTER GRAPH FOR EVERY FRAME
 		"-i", config.Path,
-		"-map", "0:v:0", // the video the master is made of, and nothing else: see WHY THE FIRST VIDEO STREAM ALONE
+		"-map", "0:V:0", // the video the master is made of, and nothing else: see WHY THE FIRST VIDEO STREAM ALONE
 		"-fps_mode", "passthrough", // each frame written once: see WHY -fps_mode passthrough
 		// no filter of our own, the frames converted as they declare: see WHY NO RELABELLING
 		"-f", "rawvideo",
