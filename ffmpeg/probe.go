@@ -461,7 +461,9 @@ type FFProbeBinaryStreamDisposition struct {
 	StillImage      int `json:"still_image"`
 }
 
-// FFProbeBinaryDataType carries side-data information for a stream.
+// FFProbeBinaryDataType carries side-data information for a stream or a frame. The fields of the
+// three kinds of HDR side data are filled for an entry of their kind alone (see UnmarshalJSON), and
+// hold what ffprobe prints: ReadHDRSideData turns them into values.
 type FFProbeBinaryDataType struct {
 	SideDataType string `json:"side_data_type"`
 	MaxBitrate   int    `json:"max_bitrate"`
@@ -469,4 +471,79 @@ type FFProbeBinaryDataType struct {
 	AvgBitrate   int    `json:"avg_bitrate"`
 	BufferSize   int    `json:"buffer_size"`
 	VbvDelay     int    `json:"vbv_delay"`
+	// MasteringDisplay is filled for a SideDataMasteringDisplay entry.
+	MasteringDisplay FFProbeMasteringDisplay `json:"-"`
+	// LightLevel is filled for a SideDataLightLevel entry.
+	LightLevel FFProbeLightLevel `json:"-"`
+	// DOVIRecord is filled for a SideDataDOVIRecord entry.
+	DOVIRecord FFProbeDOVIRecord `json:"-"`
+	// kindError is why the fields of the entry's HDR kind could not be read, for ReadHDRSideData.
+	kindError error
+}
+
+// FFProbeMasteringDisplay is a mastering display metadata entry as ffprobe prints it: rationals
+// written as strings ("17/25"), each chromaticity and luminance absent when the entry declares
+// none (ffprobe prints the primaries and the white point only when they are set, and the two
+// luminances likewise).
+type FFProbeMasteringDisplay struct {
+	RedX         string `json:"red_x"`
+	RedY         string `json:"red_y"`
+	GreenX       string `json:"green_x"`
+	GreenY       string `json:"green_y"`
+	BlueX        string `json:"blue_x"`
+	BlueY        string `json:"blue_y"`
+	WhitePointX  string `json:"white_point_x"`
+	WhitePointY  string `json:"white_point_y"`
+	MinLuminance string `json:"min_luminance"`
+	MaxLuminance string `json:"max_luminance"`
+}
+
+// FFProbeLightLevel is a content light level metadata entry as ffprobe prints it: two integers in
+// cd/m², each nil when the entry lacks it.
+type FFProbeLightLevel struct {
+	MaxContent *int `json:"max_content"`
+	MaxAverage *int `json:"max_average"`
+}
+
+// FFProbeDOVIRecord is a Dolby Vision configuration record entry as ffprobe prints it, each field
+// nil when the entry lacks it.
+type FFProbeDOVIRecord struct {
+	VersionMajor        *int   `json:"dv_version_major"`
+	VersionMinor        *int   `json:"dv_version_minor"`
+	Profile             *int   `json:"dv_profile"`
+	Level               *int   `json:"dv_level"`
+	RPUPresent          *int   `json:"rpu_present_flag"`
+	ELPresent           *int   `json:"el_present_flag"`
+	BLPresent           *int   `json:"bl_present_flag"`
+	BLCompatibilityID   *int   `json:"dv_bl_signal_compatibility_id"`
+	MetadataCompression string `json:"dv_md_compression"`
+}
+
+// UnmarshalJSON implements json.Unmarshaler: the fields of the coded picture buffer (max_bitrate to
+// vbv_delay) are read from every entry, and the fields of an HDR kind from an entry of that kind
+// only. An entry whose HDR fields can not be read fails nothing here: ReadHDRSideData says why.
+//
+// # WHY BY KIND, AND WHY NOT HERE
+//
+// A side data list is read with every probe of a stream (GetStreamsInfos), and a frame's holds
+// entries of many types, the Dolby Vision metadata of a frame alone holding dozens of keys and
+// nested lists. Read from every entry, a key an HDR kind shares by name with another type printing
+// it otherwise (a number where the kind prints a string) would make the probe of the file fail;
+// read from the entries of its kind, the keys of the other types are not looked at. And every
+// command probes its files, HDR or not: an entry of an HDR kind printed otherwise than sptenc reads
+// it fails the reading of the HDR metadata, which only the commands reading it do, not the probe.
+func (d *FFProbeBinaryDataType) UnmarshalJSON(data []byte) (err error) {
+	type plain FFProbeBinaryDataType
+	if err = json.Unmarshal(data, (*plain)(d)); err != nil {
+		return
+	}
+	switch d.SideDataType {
+	case SideDataMasteringDisplay:
+		d.kindError = json.Unmarshal(data, &d.MasteringDisplay)
+	case SideDataLightLevel:
+		d.kindError = json.Unmarshal(data, &d.LightLevel)
+	case SideDataDOVIRecord:
+		d.kindError = json.Unmarshal(data, &d.DOVIRecord)
+	}
+	return nil
 }
