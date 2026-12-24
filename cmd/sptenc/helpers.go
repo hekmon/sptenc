@@ -281,7 +281,7 @@ func hdrStaticMetadataRefusal(what string, encoder ffmpeg.Encoder, data ffmpeg.H
 	var does string
 	switch encoder {
 	case ffmpeg.HEVCEncoderNVEnc:
-		does = "hevc_nvenc writes as zeros in its short segments, an ffmpeg defect"
+		does = "hevc_nvenc writes as zeros on every keyframe it encodes at the end of a segment, every one of a segment of 28 frames or fewer, an ffmpeg defect"
 	case ffmpeg.AV1EncoderNVEnc:
 		does = "av1_nvenc writes in the container only, not in the AV1 stream"
 	default:

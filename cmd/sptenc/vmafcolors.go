@@ -61,9 +61,10 @@ type vmafColors struct {
 // meaningful; a model sptenc does not know is not called either, the warning saying what an SDR model
 // does with HDR pictures. Where the run measures banding, it adds that CAMBI reads the pictures with
 // the transfer of SDR ones, its default. Two HDR files of the same transfer get it too. The score is
-// computed, where encode refuses an HDR source (see checkSDRSource): vmaf gates nothing, and
-// comparing two files is what it is asked. The warnings on what differs then leave out what the
-// score is worth, which that first warning has said already: one verdict, not one per line.
+// computed, where encode scores a PQ source with the HDR models and refuses an HLG one (see
+// checkHDRSource): vmaf gates nothing, and comparing two files is what it is asked. The warnings on
+// what differs then leave out what the score is worth, which that first warning has said already:
+// one verdict, not one per line.
 //
 // # EDGE CASES
 //

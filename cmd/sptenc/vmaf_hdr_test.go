@@ -268,37 +268,52 @@ func TestCheckVMAFPicturesHDRModelUnknown(t *testing.T) {
 	}
 }
 
-// fakeFFmpegAliasesEnv makes the test binary, started under the name of ffmpeg (aliasFFmpeg), an
-// ffmpeg running the real one with VMAF models renamed (runFFmpegWithAliases): it gives a model
-// libvmaf knows a name sptenc does not, which the preflight classifies by what libvmaf does with it.
-// Its value is the path of the real ffmpeg, the file every run appends its arguments to, then each
-// alias and the model it stands for, one per line ("alias=model"). The name keeps the variable from
-// turning the test binary run as sptenc, which inherits it, into that ffmpeg.
+// fakeFFmpegAliasesEnv makes the test binary, started under the name of ffmpeg or of ffprobe
+// (aliasFFmpeg), that program running the real one: ffmpeg with VMAF models renamed
+// (runFFmpegWithAliases), which gives a model libvmaf knows a name sptenc does not, for the preflight
+// to classify by what libvmaf does with it; ffprobe as it is, for a sptenc that finds its programs in
+// its working directory (Windows: see ffmpeg.FFMPEGBinary), where the fake ffmpeg is. Its value is
+// one entry per line: the file every run appends its arguments to ("calls=<path>"), the real program
+// of each name ("program:<name>=<path>"), then each alias and the model it stands for
+// ("alias:<alias>=<model>"). The name a program is started under keeps the variable from turning
+// the test binary run as sptenc, which inherits it, into one of them.
 const fakeFFmpegAliasesEnv = "SPTENC_TEST_FAKE_FFMPEG_ALIASES"
 
-// startedAsFFmpeg reports whether the test binary was started under the name of ffmpeg (aliasFFmpeg).
-func startedAsFFmpeg() bool {
-	return strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == ffmpeg.FFMPEGBinary
-}
-
-// runFFmpegWithAliases runs the fake ffmpeg of fakeFFmpegAliasesEnv: it records its arguments, runs
-// the real ffmpeg with every "version=<alias>" of them written "version=<model>", its standard
-// streams the fake's, and exits with its status. It does not return.
-func runFFmpegWithAliases(spec string) {
-	lines := strings.Split(spec, "\n")
-	args := slices.Clone(os.Args[1:])
-	for _, alias := range lines[2:] {
-		name, model, _ := strings.Cut(alias, "=")
-		for i := range args {
-			args[i] = strings.ReplaceAll(args[i], "version="+name, "version="+model)
+// aliasedProgram returns the real program the test binary stands for under fakeFFmpegAliasesEnv,
+// read from spec by the name it was started under, its extension aside: empty under another name.
+func aliasedProgram(spec string) (name, real string) {
+	name = strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
+	for line := range strings.SplitSeq(spec, "\n") {
+		if program, path, ok := strings.Cut(strings.TrimPrefix(line, "program:"), "="); ok && strings.HasPrefix(line, "program:") && program == name {
+			return name, path
 		}
 	}
-	if log, err := os.OpenFile(lines[1], os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
-		fmt.Fprintln(log, strings.Join(os.Args[1:], " "))
+	return "", ""
+}
+
+// runFFmpegWithAliases runs the fake program of fakeFFmpegAliasesEnv standing for real: it records
+// its arguments, runs real with every "version=<alias>" of them written "version=<model>", its
+// standard streams the fake's, and exits with its status. It does not return.
+func runFFmpegWithAliases(spec, real string) {
+	args := slices.Clone(os.Args[1:])
+	var calls string
+	for line := range strings.SplitSeq(spec, "\n") {
+		switch {
+		case strings.HasPrefix(line, "calls="):
+			calls = strings.TrimPrefix(line, "calls=")
+		case strings.HasPrefix(line, "alias:"):
+			name, model, _ := strings.Cut(strings.TrimPrefix(line, "alias:"), "=")
+			for i := range args {
+				args[i] = strings.ReplaceAll(args[i], "version="+name, "version="+model)
+			}
+		}
+	}
+	if log, err := os.OpenFile(calls, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+		fmt.Fprintln(log, filepath.Base(os.Args[0]), strings.Join(os.Args[1:], " "))
 		log.Close()
 	}
-	// childprocess: the real ffmpeg ends with the fake when a cancel kills it
-	cmd := childprocess.Command(lines[0], args...)
+	// childprocess: the real program ends with the fake when a cancel kills it
+	cmd := childprocess.Command(real, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		var exit *exec.ExitError
@@ -311,33 +326,51 @@ func runFFmpegWithAliases(spec string) {
 	os.Exit(0)
 }
 
-// aliasFFmpeg sets up the fake ffmpeg of fakeFFmpegAliasesEnv for the test, the aliases given
-// ("alias=model"): the test binary linked under the name of ffmpeg in a directory of its own, which
-// it returns, the variable set for the test. It returns the file the fake records its runs in, and
-// skips the test without ffmpeg.
-func aliasFFmpeg(t *testing.T, aliases ...string) (dir, calls string) {
+// aliasFFmpeg sets up the fake programs of fakeFFmpegAliasesEnv for the test, the aliases given
+// ("alias=model"): copies of the test binary under the names of ffmpeg and of ffprobe in a
+// directory of its own, the variable set for the test. It returns the path of the fake ffmpeg, that
+// directory, which a sptenc started by the test is given as its working directory and first in its
+// PATH, and the file the fakes record their runs in; it skips the test without ffmpeg or ffprobe.
+// Copies, not links: Windows does not delete a link to a running executable, which the test binary
+// is when the test ends, and a link can not cross volumes.
+func aliasFFmpeg(t *testing.T, aliases ...string) (fake, dir, calls string) {
 	t.Helper()
-	real, err := exec.LookPath(ffmpeg.FFMPEGBinary)
-	if err != nil {
-		t.Skipf("%s not found: %s", ffmpeg.FFMPEGBinary, err)
-	}
-	if real, err = filepath.Abs(real); err != nil {
-		t.Fatal(err)
-	}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
+	binary, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir = t.TempDir()
-	name := ffmpeg.FFMPEGBinary
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	if err := os.Link(self, filepath.Join(dir, name)); err != nil {
-		t.Fatalf("failed to link the test binary as %s: %s", name, err)
-	}
 	calls = filepath.Join(t.TempDir(), "calls")
-	t.Setenv(fakeFFmpegAliasesEnv, strings.Join(append([]string{real, calls}, aliases...), "\n"))
+	spec := []string{"calls=" + calls}
+	for _, program := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary} {
+		real, err := exec.LookPath(program)
+		if err != nil {
+			t.Skipf("%s not found: %s", program, err)
+		}
+		if real, err = filepath.Abs(real); err != nil {
+			t.Fatal(err)
+		}
+		name := strings.TrimSuffix(filepath.Base(program), ".exe")
+		path := filepath.Join(dir, name)
+		if runtime.GOOS == "windows" {
+			path += ".exe"
+		}
+		if err := os.WriteFile(path, binary, 0o755); err != nil {
+			t.Fatalf("failed to copy the test binary as %s: %s", path, err)
+		}
+		if program == ffmpeg.FFMPEGBinary {
+			fake = path
+		}
+		spec = append(spec, "program:"+name+"="+real)
+	}
+	for _, alias := range aliases {
+		spec = append(spec, "alias:"+alias)
+	}
+	t.Setenv(fakeFFmpegAliasesEnv, strings.Join(spec, "\n"))
 	return
 }
 
@@ -347,13 +380,14 @@ func aliasFFmpeg(t *testing.T, aliases ...string) (dir, calls string) {
 // colours, is classified an SDR model and refused to encode for a PQ source, and one standing for
 // hdr_vmaf_v1.1.8_3d0h (an ffmpeg running the HDR models only), classified an HDR model and refused
 // for an SDR source, each before setupVMAF starts ffmpeg; each taken for a source of its family.
+// Neither name starts as the HDR models' names do: only libvmaf's answer tells them apart.
 func TestSetupVMAFRefusesTheOtherFamily(t *testing.T) {
 	hdr := hdrModelsRun(t)
-	const sdrAlias, hdrAlias = "vmaf_sptenc_test_sdr", "hdr_sptenc_test"
-	dir, calls := aliasFFmpeg(t, sdrAlias+"="+string(ffmpeg.VMAFModelFHD), hdrAlias+"="+string(ffmpeg.VMAFModelHDRFHD))
+	const sdrAlias, hdrAlias = "vmaf_sptenc_test_sdr", "sptenc_test_hdr"
+	fake, _, calls := aliasFFmpeg(t, sdrAlias+"="+string(ffmpeg.VMAFModelFHD), hdrAlias+"="+string(ffmpeg.VMAFModelHDRFHD))
 	binary := ffmpeg.FFMPEGBinary
 	t.Cleanup(func() { ffmpeg.FFMPEGBinary = binary })
-	ffmpeg.FFMPEGBinary = filepath.Join(dir, ffmpeg.FFMPEGBinary)
+	ffmpeg.FFMPEGBinary = fake
 	countCalls := func() int {
 		data, err := os.ReadFile(calls)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -389,7 +423,7 @@ func TestSetupVMAFRefusesTheOtherFamily(t *testing.T) {
 		{sdrAlias, true, false, pqColors, vmafPQ{},
 			"the VMAF model vmaf_sptenc_test_sdr scores pictures declaring no colours, as an SDR model does, whose scores on HDR pictures are not meaningful, and the source declares the smpte2084 transfer (PQ): an HDR model scores it (hdr_vmaf_v1.1.8_3d0h for its height)"},
 		{hdrAlias, hdr, true, vmafPQ{}, pqColors,
-			"the VMAF model hdr_sptenc_test refuses pictures declaring no colours and scores PQ ones, as an HDR model does, and the source does not declare the PQ transfer: an SDR model scores it (vmaf_v1.0.16_3d0h for its height)"},
+			"the VMAF model sptenc_test_hdr refuses pictures declaring no colours and scores PQ ones, as an HDR model does, and the source does not declare the PQ transfer: an SDR model scores it (vmaf_v1.0.16_3d0h for its height)"},
 	} {
 		if !tc.run {
 			t.Logf("%s: not run, the libvmaf of ffmpeg has no HDR model", tc.alias)

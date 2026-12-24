@@ -238,11 +238,15 @@ func holdAsFakeFFmpeg(mark string) {
 }
 
 // TestMain runs, by the first argument or the environment of the test binary, the child process
-// of a detection (runChild), a fake ffmpeg (fakeFFmpegHoldEnv), the child holding its threads
-// (sptencHoldThreadsEnv), sptenc itself (sptencMainEnv), the start-up of a command
-// (sptencBeforeEnv), the parent of a process acting as sptenc (sptencParentEnv), or the tests. The child comes first, whatever the environment: a
-// detection run by a test starts the test binary itself (os.Executable), which must run the child
-// command and never the tests, again and again.
+// of a detection (runChild), a fake ffmpeg holding still (fakeFFmpegHoldEnv), a fake ffmpeg
+// renaming VMAF models or a fake ffprobe beside it (fakeFFmpegAliasesEnv, a copy of the test binary
+// started under the name of either, the variable alone not enough: the test binary run as sptenc
+// inherits it), the child
+// holding its threads (sptencHoldThreadsEnv), sptenc itself (sptencMainEnv), the start-up of a
+// command (sptencBeforeEnv), the parent of a process acting as sptenc (sptencParentEnv), or the
+// tests. The child comes first, whatever the environment: a detection run by a test starts the test
+// binary itself (os.Executable), which must run the child command and never the tests, again and
+// again.
 //
 // Before the start-up of a command, the parent and the tests, it sets the process up as main does
 // (childprocess.SetUpProcess: on Windows, the job ending every process it starts when it ends), so
@@ -250,8 +254,9 @@ func holdAsFakeFFmpeg(mark string) {
 // acting as sptenc with it. Not before sptenc itself, the child, the fake ffmpeg and the threads:
 // sptenc runs main, which sets itself up, and a set-up here would hide the one main makes from the
 // test of it (TestChildrenEndWithSptenc); the child runs main too, which sets up nothing for it,
-// sptenc's job holding it already (setsUpProcess); the fake ffmpeg starts no process, and is in the
-// job of the tests that start it already, as ffmpeg is in sptenc's.
+// sptenc's job holding it already (setsUpProcess); the fake ffmpeg holding still starts no
+// process, and the ones of fakeFFmpegAliasesEnv start the real program through childprocess, all in the job
+// of the tests or of the sptenc that start them already, as ffmpeg is in sptenc's.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == probabilitiesCommandName {
 		runChild()
@@ -259,8 +264,10 @@ func TestMain(m *testing.M) {
 	if mark := os.Getenv(fakeFFmpegHoldEnv); mark != "" {
 		holdAsFakeFFmpeg(mark)
 	}
-	if aliases := os.Getenv(fakeFFmpegAliasesEnv); aliases != "" && startedAsFFmpeg() {
-		runFFmpegWithAliases(aliases)
+	if spec := os.Getenv(fakeFFmpegAliasesEnv); spec != "" {
+		if _, real := aliasedProgram(spec); real != "" {
+			runFFmpegWithAliases(spec, real)
+		}
 	}
 	if value := os.Getenv(sptencHoldThreadsEnv); value != "" {
 		holdThreads(value)

@@ -832,7 +832,7 @@ func TestCheckHDRSource(t *testing.T) {
 		// 4. static metadata with an encoder not keeping it: see TestHDRStaticMetadataRefusal
 		{name: "static metadata, hevc_nvenc", stream: stream(hdrTestPQColors), frame: frame(hdrTestMastering, hdrTestLightLevel),
 			encoder: ffmpeg.HEVCEncoderNVEnc, forced: ffmpeg.VMAFModelFHD, read: true,
-			refusal: "the source x.mkv declares a mastering display and a content light level, which hevc_nvenc writes as zeros in its short segments, an ffmpeg defect: use libx265 or libsvtav1 for this source"},
+			refusal: "the source x.mkv declares a mastering display and a content light level, which hevc_nvenc writes as zeros on every keyframe it encodes at the end of a segment, every one of a segment of 28 frames or fewer, an ffmpeg defect: use libx265 or libsvtav1 for this source"},
 		{name: "static metadata in the stream alone, av1_nvenc", stream: stream(hdrTestPQColors, hdrTestLightLevel), frame: frame(),
 			encoder: ffmpeg.AV1EncoderNVEnc, read: true,
 			refusal: "the source x.mkv declares a content light level, which av1_nvenc writes in the container only, not in the AV1 stream: use libx265 or libsvtav1 for this source"},
@@ -921,7 +921,7 @@ func TestHDRStaticMetadataRefusal(t *testing.T) {
 	does := map[ffmpeg.Encoder]string{ // empty: keeps them
 		ffmpeg.HEVCEncoderLibx265:      "",
 		ffmpeg.AV1EncoderSVTAV1:        "",
-		ffmpeg.HEVCEncoderNVEnc:        "hevc_nvenc writes as zeros in its short segments, an ffmpeg defect",
+		ffmpeg.HEVCEncoderNVEnc:        "hevc_nvenc writes as zeros on every keyframe it encodes at the end of a segment, every one of a segment of 28 frames or fewer, an ffmpeg defect",
 		ffmpeg.AV1EncoderNVEnc:         "av1_nvenc writes in the container only, not in the AV1 stream",
 		ffmpeg.HEVCEncoderVAAPI:        "hevc_vaapi is not measured to keep in every segment",
 		ffmpeg.HEVCEncoderD3D12VA:      "hevc_d3d12va is not measured to keep in every segment",
@@ -1057,7 +1057,9 @@ func finalVMAFLines(log string) (lines []string) {
 // selected and tagged, the output keeping the source's mastering display and light level, no pass
 // measuring an HDR model's score and the banding at once, the final VMAF measuring the banding read
 // with the PQ transfer in a pass of its own, and the end check of the HDR metadata reading the
-// output's bitstream and saying nothing. Without them (ffmpeg 9.0.2), that clip is refused
+// output's bitstream and saying nothing; and an RGB clip declaring PQ and BT.2020's primaries is
+// encoded whole, its passes relabelled with the bt2020nc matrix it is converted with. Without them
+// (ffmpeg 9.0.2), the first clip is refused
 // with what the HDR models need, before its scenes are detected and its master written. On either
 // build, refused before anything is written, naming the file: a clip declaring HLG's transfer, and
 // the PQ clip with an SDR model forced, a v1 one and a v0 one; with the HDR models, a clip declaring
@@ -1184,6 +1186,27 @@ func TestEncodeRefusesHDR(t *testing.T) {
 				t.Errorf("PQ: want nothing said of the output's metadata, got %q", line)
 			}
 		}
+		// an RGB PQ clip, encoded whole: its passes declare the matrix it is converted with, an RGB
+		// matrix being none libvmaf takes
+		rgb := testSegmentDeclaring(t, ctx, clips, "pqrgb.mkv",
+			"testsrc2=size=320x192:rate=24:duration=0.5,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=gbr:range=pc",
+			"-pix_fmt", "gbrp10le", "-c:v", "ffv1")
+		log, _, err = run(rgb)
+		if err != nil {
+			t.Fatalf("RGB PQ: want the clip encoded, got %s\n%s", err, log)
+		}
+		var scored bool
+		for line := range strings.SplitSeq(log, "\n") {
+			if strings.Contains(line, "Compute VMAF with") && strings.Contains(line, "version=hdr_") {
+				scored = true
+				if !strings.Contains(line, "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc") {
+					t.Errorf("RGB PQ: want the pass relabelled with the bt2020nc matrix: %s", line)
+				}
+			}
+		}
+		if !scored {
+			t.Errorf("RGB PQ: want passes with the HDR model, got\n%s", log)
+		}
 	}
 	// the control
 	log, work, err := run(sdr)
@@ -1208,30 +1231,51 @@ func TestEncodeRefusesHDR(t *testing.T) {
 
 // TestEncodeClassifiedHDRModel runs encode for real (libx265, --debug, the network replaced by
 // brightnessScorer, scratch cache and temporary directories) on a PQ clip with a forced HDR model
-// sptenc does not know, hdr_vmaf_v1.1.8_3d0h under another name (fakeFFmpegAliasesEnv): classified
+// sptenc does not know, hdr_vmaf_v1.1.8_3d0h under another name (fakeFFmpegAliasesEnv), which
+// does not start as the HDR models' names do, so that only libvmaf's answer tells it: classified
 // by the preflight, the model scores the run as hdr_vmaf_v1.1.8_3d0h would, its score and the
 // banding measured apart wherever a pass asks for both, in the search and in the final VMAF. The
-// CAMBI gate at a mean of 0 makes the search walk, the passes of the walk measuring both.
+// CAMBI gate at a mean of 0 makes the search walk, the passes of the walk measuring both. sptenc
+// is given the fakes of ffmpeg and ffprobe first in its PATH and as its working directory, where it
+// finds them on Windows, and must have run both.
 func TestEncodeClassifiedHDRModel(t *testing.T) {
 	encodeTools(t)
 	if !hdrModelsRun(t) {
 		t.Skip("the libvmaf of ffmpeg has no HDR model")
 	}
-	const alias = "hdr_sptenc_test"
-	dir, _ := aliasFFmpeg(t, alias+"="+string(ffmpeg.VMAFModelHDRFHD))
+	const alias = "sptenc_test_hdr"
+	_, dir, calls := aliasFFmpeg(t, alias+"="+string(ffmpeg.VMAFModelHDRFHD))
 	ctx := context.Background()
 	pq := testClipHDR10(t, ctx, t.TempDir(), "pq.mkv")
 	work := t.TempDir()
 	if err := os.Mkdir(filepath.Join(work, "tmp"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	log, err := runSptenc(t, []string{sptencBrightnessScorerEnv + "=1", "PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")},
+	// the fakes first in the PATH, and in the working directory, where sptenc finds its programs on
+	// Windows
+	cmd := sptencCommand(t.Context(), []string{sptencBrightnessScorerEnv + "=1", "PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")},
 		"--"+debugFlagName, "encode", "--"+encoderFlagName, string(ffmpeg.HEVCEncoderLibx265),
 		"--"+statsCacheDirFlagName, filepath.Join(work, "cache"), "--"+cacheProfileFlagName, "test",
 		"--"+tmpDirFlagName, filepath.Join(work, "tmp"), "--"+vmafModelFlagName, alias, "--"+cambiMeanFlagName, "0",
 		pq, filepath.Join(work, "output.mkv"))
+	cmd.Dir = dir
+	output, err := cmd.CombinedOutput()
+	log := string(output)
 	if err != nil {
 		t.Fatalf("want the clip encoded, got %s\n%s", err, log)
+	}
+	// sptenc ran the fakes, ffprobe's too, which stands in the working directory for the real one
+	ran, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, program := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary} {
+		name := strings.TrimSuffix(filepath.Base(program), ".exe")
+		if !slices.ContainsFunc(strings.Split(string(ran), "\n"), func(line string) bool {
+			return strings.HasPrefix(line, name+" ") || strings.HasPrefix(line, name+".exe ")
+		}) {
+			t.Errorf("want sptenc to have run the fake %s, it ran:\n%s", name, ran)
+		}
 	}
 	var split bool // a pass asking for both, measured in two
 	for line := range strings.SplitSeq(log, "\n") {
@@ -1307,7 +1351,7 @@ func TestEncodeHDRNVEnc(t *testing.T) {
 	if err == nil {
 		t.Fatalf("PQ declaring static metadata: want the clip refused, the run completed\n%s", log)
 	}
-	if want := "the source hdr10.mkv declares a mastering display and a content light level, which hevc_nvenc writes as zeros in its short segments, an ffmpeg defect: use libx265 or libsvtav1 for this source"; !strings.Contains(log, want) {
+	if want := "the source hdr10.mkv declares a mastering display and a content light level, which hevc_nvenc writes as zeros on every keyframe it encodes at the end of a segment, every one of a segment of 28 frames or fewer, an ffmpeg defect: use libx265 or libsvtav1 for this source"; !strings.Contains(log, want) {
 		t.Errorf("want %q in:\n%s", want, log)
 	}
 	if strings.Contains(log, "Detecting scenes") {
