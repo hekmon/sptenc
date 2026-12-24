@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -122,6 +123,108 @@ func TestEncodePreSplitRefusesHDR(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(work, "output.mkv")); statErr != nil {
 		t.Errorf("segments declaring BT.709's transfer: want the output written (%v)", statErr)
+	}
+}
+
+// TestEncodePreSplitDeclaresTheSegmentsColors runs encode for real (libx265, scratch cache and
+// temporary directories) on a pre-split directory of three segments declaring BT.709's primaries,
+// transfer and matrix, with an original file of their 36 frames declaring BT.2020's primaries and
+// PQ's transfer, as an upscaler's segments of another original would: the output holds the
+// segments' pictures and must declare their primaries and transfer, with no warning of its colors.
+// It declared the original's, PQ over BT.709 pictures, the end of the run warning that its
+// transfer did not match the first segment's.
+func TestEncodePreSplitDeclaresTheSegmentsColors(t *testing.T) {
+	encodeTools(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	for _, name := range []string{"seg_01.mkv", "seg_02.mkv", "seg_03.mkv"} {
+		testSegmentDeclaring(t, ctx, dir, name,
+			"testsrc2=size=320x192:rate=24:duration=0.5,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
+			"-pix_fmt", "yuv420p10le", "-c:v", "ffv1")
+	}
+	original := testSegmentDeclaring(t, ctx, t.TempDir(), "original.mkv",
+		"testsrc2=size=320x192:rate=24:duration=1.5,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv",
+		"-pix_fmt", "yuv420p10le", "-c:v", "ffv1")
+	for path, want := range map[string][2]string{
+		filepath.Join(dir, "seg_01.mkv"): {"bt709", "bt709"},
+		original:                         {"bt2020", "smpte2084"},
+	} {
+		stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: path})
+		if err != nil {
+			t.Fatalf("failed to probe %s: %s", path, err)
+		}
+		if video := stats.VideoTrack(); video == nil || [2]string{video.ColorPrimaries, video.ColorTransfer} != want {
+			t.Fatalf("%s: want primaries and transfer %v, got %+v", filepath.Base(path), want, video)
+		}
+	}
+	log, work, err := runPreSplit(t, original, dir)
+	if err != nil {
+		t.Fatalf("want the run completed, got %s\n%s", err, log)
+	}
+	stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: filepath.Join(work, "output.mkv")})
+	if err != nil {
+		t.Fatalf("failed to probe the output: %s\n%s", err, log)
+	}
+	video := stats.VideoTrack()
+	if video == nil {
+		t.Fatalf("the output holds no video stream\n%s", log)
+	}
+	if got, want := [4]string{video.ColorPrimaries, video.ColorTransfer, video.ColorSpace, video.ColorRange},
+		[4]string{"bt709", "bt709", "bt709", "tv"}; got != want {
+		t.Errorf("want the output declaring the segments' primaries, transfer, matrix and range %v, got %v", want, got)
+	}
+	for line := range strings.SplitSeq(log, "\n") {
+		if strings.HasPrefix(line, "WARNING: output color") || strings.HasPrefix(line, "WARNING: could not probe the encoded video") {
+			t.Errorf("want no warning of the output's colors, got %q", line)
+		}
+	}
+}
+
+// TestEncodePreSplitSaysTheOriginalColors runs encode for real (libx265, scratch cache and
+// temporary directories) on a pre-split directory of three segments declaring neither primaries nor
+// a transfer, with an original file of their 36 frames declaring BT.2020's primaries and PQ's
+// transfer: the remux declares the original's for want of the segments', with its matrix, and the
+// run says so, one line each, naming the value and where it comes from; not of the range, which
+// the segments declare. It completed without a word on an output declaring PQ.
+func TestEncodePreSplitSaysTheOriginalColors(t *testing.T) {
+	encodeTools(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	for _, name := range []string{"seg_01.mkv", "seg_02.mkv", "seg_03.mkv"} {
+		testSegmentDeclaring(t, ctx, dir, name, "testsrc2=size=320x192:rate=24:duration=0.5", "-pix_fmt", "yuv420p10le", "-c:v", "ffv1")
+	}
+	original := testSegmentDeclaring(t, ctx, t.TempDir(), "original.mkv",
+		"testsrc2=size=320x192:rate=24:duration=1.5,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv",
+		"-pix_fmt", "yuv420p10le", "-c:v", "ffv1")
+	stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: filepath.Join(dir, "seg_01.mkv")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if video := stats.VideoTrack(); video == nil || video.ColorPrimaries != "" || video.ColorTransfer != "" {
+		t.Fatalf("seg_01.mkv: want neither primaries nor a transfer declared, got %+v", video)
+	}
+	log, work, err := runPreSplit(t, original, dir)
+	if err != nil {
+		t.Fatalf("want the run completed, got %s\n%s", err, log)
+	}
+	if stats, err = ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: filepath.Join(work, "output.mkv")}); err != nil {
+		t.Fatalf("failed to probe the output: %s\n%s", err, log)
+	}
+	if video := stats.VideoTrack(); video == nil || [2]string{video.ColorPrimaries, video.ColorTransfer} != [2]string{"bt2020", "smpte2084"} {
+		t.Errorf("want the output declaring the original's primaries and transfer, got %+v", video)
+	}
+	var got []string
+	for line := range strings.SplitSeq(log, "\n") {
+		if strings.HasPrefix(line, "WARNING: output color") {
+			got = append(got, line)
+		}
+	}
+	if want := []string{
+		"WARNING: output colorspace (bt2020nc) is the original file's: the encoded video declares none",
+		"WARNING: output color_trc (smpte2084) is the original file's: the encoded video declares none",
+		"WARNING: output color_primaries (bt2020) is the original file's: the encoded video declares none",
+	}; !slices.Equal(got, want) {
+		t.Errorf("want the lines %q, got %q\n%s", want, got, log)
 	}
 }
 

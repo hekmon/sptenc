@@ -96,6 +96,169 @@ func TestRemuxColorSpace(t *testing.T) {
 	}
 }
 
+// The transfer declared for the output must be the new video's whenever it declares one, the
+// original's being only a fallback, for RGB and YUV pictures alike (see RemuxColorTransfer).
+func TestRemuxColorTransfer(t *testing.T) {
+	stream := func(pixFmt, transfer string) *FFProbeBinaryStream {
+		return &FFProbeBinaryStream{CodecType: "video", PixFmt: pixFmt, ColorTransfer: transfer}
+	}
+	rgb, yuv := "gbrp16le", "yuv420p10le"
+	tests := []struct {
+		name          string
+		originalVideo *FFProbeBinaryStream
+		newVideo      *FFProbeBinaryStream
+		want          string
+	}{
+		// a new video made from the original declares the original's transfer
+		{"same transfer", stream(yuv, "bt709"), stream(yuv, "bt709"), "bt709"},
+		{"RGB original, its YUV master", stream(rgb, "bt709"), stream(yuv, "bt709"), "bt709"},
+		// segments an upscaler converted, and the remux command given any new video
+		{"PQ original, BT.709 new video", stream(yuv, "smpte2084"), stream(yuv, "bt709"), "bt709"},
+		{"BT.709 original, PQ new video", stream(yuv, "bt709"), stream(yuv, "smpte2084"), "smpte2084"},
+		{"original declaring no transfer", stream(yuv, ""), stream(yuv, "bt709"), "bt709"},
+		{"original declaring an unknown transfer", stream(yuv, "unknown"), stream(yuv, "bt709"), "bt709"},
+		{"original not probed", nil, stream(yuv, "bt709"), "bt709"},
+		// fallbacks on the original's transfer, whatever the kind of pictures
+		{"new video declaring no transfer", stream(yuv, "smpte170m"), stream(yuv, ""), "smpte170m"},
+		{"new video declaring an unknown transfer", stream(yuv, "smpte170m"), stream(yuv, "unknown"), "smpte170m"},
+		{"new video declaring a reserved transfer", stream(yuv, "smpte170m"), stream(yuv, "reserved"), "smpte170m"},
+		{"new video not probed", stream(yuv, "smpte170m"), nil, "smpte170m"},
+		{"RGB original, YUV new video declaring no transfer", stream(rgb, "bt709"), stream(yuv, ""), "bt709"},
+		{"YUV original, RGB new video declaring no transfer", stream(yuv, "bt709"), stream(rgb, ""), "bt709"},
+		// nothing declared: ffmpeg's option refuses "reserved"
+		{"original declaring a reserved transfer", stream(yuv, "reserved"), stream(yuv, ""), ""},
+		{"original declaring an unknown transfer, new video none", stream(yuv, "unknown"), stream(yuv, ""), ""},
+		{"no transfer anywhere", stream(yuv, ""), stream(yuv, ""), ""},
+		{"nothing probed", nil, nil, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := RemuxColorTransfer(tt.originalVideo, tt.newVideo); got != tt.want {
+				t.Errorf("RemuxColorTransfer() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// The primaries declared for the output must be the new video's whenever it declares them, the
+// original's being only a fallback, for RGB and YUV pictures alike (see RemuxColorPrimaries).
+func TestRemuxColorPrimaries(t *testing.T) {
+	stream := func(pixFmt, primaries string) *FFProbeBinaryStream {
+		return &FFProbeBinaryStream{CodecType: "video", PixFmt: pixFmt, ColorPrimaries: primaries}
+	}
+	rgb, yuv := "gbrp16le", "yuv420p10le"
+	tests := []struct {
+		name          string
+		originalVideo *FFProbeBinaryStream
+		newVideo      *FFProbeBinaryStream
+		want          string
+	}{
+		// a new video made from the original declares the original's primaries
+		{"same primaries", stream(yuv, "bt709"), stream(yuv, "bt709"), "bt709"},
+		{"RGB original, its YUV master", stream(rgb, "bt709"), stream(yuv, "bt709"), "bt709"},
+		// segments an upscaler converted, and the remux command given any new video
+		{"SD original, BT.709 new video", stream(yuv, "smpte170m"), stream(yuv, "bt709"), "bt709"},
+		{"BT.709 original, BT.2020 new video", stream(yuv, "bt709"), stream(yuv, "bt2020"), "bt2020"},
+		{"original declaring no primaries", stream(yuv, ""), stream(yuv, "bt709"), "bt709"},
+		{"original declaring unknown primaries", stream(yuv, "unknown"), stream(yuv, "bt709"), "bt709"},
+		{"original not probed", nil, stream(yuv, "bt709"), "bt709"},
+		// fallbacks on the original's primaries, whatever the kind of pictures
+		{"new video declaring no primaries", stream(yuv, "smpte170m"), stream(yuv, ""), "smpte170m"},
+		{"new video declaring unknown primaries", stream(yuv, "smpte170m"), stream(yuv, "unknown"), "smpte170m"},
+		{"new video declaring reserved primaries", stream(yuv, "smpte170m"), stream(yuv, "reserved"), "smpte170m"},
+		{"new video not probed", stream(yuv, "smpte170m"), nil, "smpte170m"},
+		{"RGB original, YUV new video declaring no primaries", stream(rgb, "bt709"), stream(yuv, ""), "bt709"},
+		{"YUV original, RGB new video declaring no primaries", stream(yuv, "bt709"), stream(rgb, ""), "bt709"},
+		// nothing declared: ffmpeg's option refuses "reserved"
+		{"original declaring reserved primaries", stream(yuv, "reserved"), stream(yuv, ""), ""},
+		{"original declaring unknown primaries, new video none", stream(yuv, "unknown"), stream(yuv, ""), ""},
+		{"no primaries anywhere", stream(yuv, ""), stream(yuv, ""), ""},
+		{"nothing probed", nil, nil, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := RemuxColorPrimaries(tt.originalVideo, tt.newVideo); got != tt.want {
+				t.Errorf("RemuxColorPrimaries() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRemuxSwapVideoTransferPrimaries remuxes for real onto an original declaring PQ's transfer and
+// BT.2020's primaries a new video declaring BT.709's, as the BT.709 segments of an upscaler would
+// with such an original: the output must declare the new video's, where it declared the
+// original's. A new video declaring neither gets the original's. OriginalColor is told of each
+// value taken from the original, the range and the matrix included, and of nothing else: not of
+// what a new video declares itself, nor of the matrix of an RGB original, which a YUV new video
+// does not take.
+func TestRemuxSwapVideoTransferPrimaries(t *testing.T) {
+	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	ctx := context.Background()
+	dir := t.TempDir()
+	clip := func(name, filters string, options ...string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		args := []string{"-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x192:rate=24:duration=0.25"}
+		if filters != "" {
+			args = append(args, "-vf", filters)
+		}
+		args = append(append(args, options...), path)
+		if output, err := exec.CommandContext(ctx, FFMPEGBinary, args...).CombinedOutput(); err != nil {
+			t.Fatalf("failed to create %s: %s\n%s", name, err, output)
+		}
+		return path
+	}
+	ffv1 := []string{"-pix_fmt", "yuv420p10le", "-c:v", "ffv1"}
+	original := clip("original.mkv", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv", ffv1...)
+	rgbOriginal := clip("rgb.mkv", "format=gbrp10le,setparams=range=pc:colorspace=gbr:color_primaries=bt709:color_trc=bt709", "-c:v", "ffv1")
+	bt709 := clip("bt709.mkv", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv", ffv1...)
+	undeclared := clip("undeclared.mkv", "", ffv1...)                          // FFV1 declares its range, tv
+	noRange := clip("norange.mp4", "", "-pix_fmt", "yuv420p", "-c:v", "mpeg4") // mpeg4 in MP4 declares nothing
+	for path, want := range map[string][4]string{                              // range, matrix, primaries, transfer
+		original:    {"tv", "bt2020nc", "bt2020", "smpte2084"},
+		rgbOriginal: {"pc", "gbr", "bt709", "bt709"},
+		bt709:       {"tv", "bt709", "bt709", "bt709"},
+		undeclared:  {"tv", "", "", ""},
+		noRange:     {"", "", "", ""},
+	} {
+		video := probeVideo(t, ctx, path)
+		if got := [4]string{video.ColorRange, video.ColorSpace, video.ColorPrimaries, video.ColorTransfer}; got != want {
+			t.Fatalf("%s: want range, matrix, primaries and transfer %v, got %v", filepath.Base(path), want, got)
+		}
+	}
+	for _, tc := range []struct {
+		name, original, newVideo string
+		want                     [2]string // primaries, transfer
+		fromOriginal             []string  // what OriginalColor is told, property=value
+	}{
+		{"a new video declaring its own", original, bt709, [2]string{"bt709", "bt709"}, nil},
+		{"a new video declaring its range alone", original, undeclared, [2]string{"bt2020", "smpte2084"},
+			[]string{"colorspace=bt2020nc", "color_trc=smpte2084", "color_primaries=bt2020"}},
+		{"a new video declaring nothing", original, noRange, [2]string{"bt2020", "smpte2084"},
+			[]string{"color_range=tv", "colorspace=bt2020nc", "color_trc=smpte2084", "color_primaries=bt2020"}},
+		{"an RGB original, a YUV new video declaring its range alone", rgbOriginal, undeclared, [2]string{"bt709", "bt709"},
+			[]string{"color_trc=bt709", "color_primaries=bt709"}},
+	} {
+		output := filepath.Join(dir, "output.mkv")
+		var told []string
+		if err := RemuxSwapVideo(ctx, RemuxSwapVideoConfig{OriginalFile: tc.original, NewVideoFile: tc.newVideo, OutputFilePath: output,
+			OriginalColor: func(property, value string) { told = append(told, property+"="+value) }}); err != nil {
+			t.Fatalf("%s: %s", tc.name, err)
+		}
+		video := probeVideo(t, ctx, output)
+		if got := [2]string{video.ColorPrimaries, video.ColorTransfer}; got != tc.want {
+			t.Errorf("%s: want primaries and transfer %v, got %v", tc.name, tc.want, got)
+		}
+		if !slices.Equal(told, tc.fromOriginal) {
+			t.Errorf("%s: want OriginalColor told %q, got %q", tc.name, tc.fromOriginal, told)
+		}
+	}
+}
+
 // TestRemuxSwapVideoRGBOriginal remuxes for real onto an RGB original, which declares the identity
 // matrix: its master converted to YUV comes out with the matrix it declares, an RGB video with the
 // identity. Both failed before, ffmpeg refusing the identity under the name ffprobe gives it.

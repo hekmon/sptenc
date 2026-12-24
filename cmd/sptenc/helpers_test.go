@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/hekmon/sptenc/core"
 	"github.com/hekmon/sptenc/ffmpeg"
 
+	"github.com/hekmon/liveterm/v2"
 	"github.com/urfave/cli/v3"
 )
 
@@ -291,6 +293,166 @@ func testClipTransfer(t *testing.T, ctx context.Context, dir, name, transfer str
 		t.Fatalf("%s does not declare the %s transfer: %+v", name, transfer, video)
 	}
 	return path
+}
+
+// TestEncodeDeclaresTheSourceColors runs encode for real (libx265, the network replaced by
+// brightnessScorer, scratch cache and temporary directories) on a file declaring SMPTE 170M's
+// primaries, transfer and matrix: its encodes keep them, so the output declares the source's, as it
+// did when the remux wrote the source's over whatever the encodes declared, and nothing warns of its
+// colors.
+func TestEncodeDeclaresTheSourceColors(t *testing.T) {
+	encodeTools(t)
+	ctx := context.Background()
+	work := t.TempDir()
+	source := testSegmentDeclaring(t, ctx, t.TempDir(), "source.mkv",
+		"testsrc2=size=320x192:rate=24:duration=0.5,setparams=color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m:range=tv",
+		"-pix_fmt", "yuv420p10le", "-c:v", "ffv1")
+	output := filepath.Join(work, "output.mkv")
+	log, err := runSptenc(t, []string{sptencBrightnessScorerEnv + "=1"}, "encode", "--"+encoderFlagName, string(ffmpeg.HEVCEncoderLibx265),
+		"--"+statsCacheDirFlagName, filepath.Join(work, "cache"), "--"+cacheProfileFlagName, "test",
+		"--"+tmpDirFlagName, work, source, output)
+	if err != nil {
+		t.Fatalf("encode: %s\n%s", err, log)
+	}
+	for _, path := range []string{source, output} {
+		stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: path})
+		if err != nil {
+			t.Fatalf("failed to probe %s: %s", path, err)
+		}
+		video := stats.VideoTrack()
+		if video == nil {
+			t.Fatalf("%s holds no video stream", path)
+		}
+		if got, want := [3]string{video.ColorPrimaries, video.ColorTransfer, video.ColorSpace},
+			[3]string{"smpte170m", "smpte170m", "smpte170m"}; got != want {
+			t.Errorf("%s: want primaries, transfer and matrix %v, got %v", filepath.Base(path), want, got)
+		}
+	}
+	for line := range strings.SplitSeq(log, "\n") {
+		if strings.HasPrefix(line, "WARNING: output color") || strings.HasPrefix(line, "WARNING: could not probe the encoded video") {
+			t.Errorf("want no warning of the output's colors, got %q", line)
+		}
+	}
+}
+
+// TestVerifyColorMetadata checks the output's transfer and primaries against what the remux is
+// meant to declare (see ffmpeg.RemuxColorTransfer and ffmpeg.RemuxColorPrimaries), on files ffmpeg
+// writes: the encoded video's when it declares them, the source's otherwise, each warning naming
+// where the value it expected comes from. For a pre-split directory, an output declaring the
+// encoded video's, which differ from the first segment's, is what the remux writes and is not
+// warned about. For a file, whose source declares the colors of the pictures, an output declaring
+// other values than the source's is warned about as well, an encoder having written them, and a
+// line the first comparison printed is not printed twice.
+func TestVerifyColorMetadata(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	clip := func(name, params string) string {
+		source := "testsrc2=size=64x64:rate=24:duration=0.25"
+		if params != "" {
+			source += ",setparams=" + params
+		}
+		return testSegmentDeclaring(t, ctx, dir, name, source, "-pix_fmt", "yuv420p10le", "-c:v", "ffv1")
+	}
+	bt709 := clip("bt709.mkv", "color_primaries=bt709:color_trc=bt709")
+	pq := clip("pq.mkv", "color_primaries=bt2020:color_trc=smpte2084")
+	undeclared := clip("undeclared.mkv", "")
+	// the first segment of a directory of BT.709 segments, or a BT.709 source
+	source := &ffmpeg.FFProbeBinaryStream{CodecType: "video", PixFmt: "yuv420p10le", ColorPrimaries: "bt709", ColorTransfer: "bt709"}
+	encodedOverSource := []string{
+		"WARNING: output color_trc (bt709) does not match the encoded video (smpte2084)",
+		"WARNING: output color_primaries (bt709) does not match the encoded video (bt2020)",
+	}
+	notTheSource := []string{
+		"WARNING: output color_trc (smpte2084) does not match the source (bt709)",
+		"WARNING: output color_primaries (bt2020) does not match the source (bt709)",
+	}
+	for _, tc := range []struct {
+		name            string
+		singleFile      bool
+		output, encoded string
+		warnings        []string
+	}{
+		{"directory, output declaring the source's, as the encoded video", false, bt709, bt709, nil},
+		{"directory, output declaring the encoded video's", false, pq, pq, nil},
+		{"directory, output declaring the source's over the encoded video's", false, bt709, pq, encodedOverSource},
+		{"directory, encoded video declaring none", false, pq, undeclared, notTheSource},
+		{"file, output declaring the source's, as the encoded video", true, bt709, bt709, nil},
+		// an encoder writing other values than its input's, which the remux declares
+		{"file, output declaring the encoded video's", true, pq, pq, notTheSource},
+		{"file, output declaring the source's over the encoded video's", true, bt709, pq, encodedOverSource},
+		// the first comparison expects the source's already: one line each, not two
+		{"file, encoded video declaring none", true, pq, undeclared, notTheSource},
+	} {
+		var out bytes.Buffer
+		previous := liveterm.Output
+		liveterm.Output = &out
+		verifyColorMetadata(ctx, tc.output, source, tc.encoded, tc.singleFile, false)
+		liveterm.Output = previous
+		var got []string
+		for line := range strings.SplitSeq(strings.TrimSpace(out.String()), "\n") {
+			if line != "" {
+				got = append(got, line)
+			}
+		}
+		if !slices.Equal(got, tc.warnings) {
+			t.Errorf("%s: want the warnings %q, got %q", tc.name, tc.warnings, got)
+		}
+	}
+}
+
+// TestRemuxSaysTheOriginalColors runs the remux command for real onto an original declaring the
+// limited range, BT.2020's matrix and primaries and PQ's transfer: given a new video declaring
+// none of the four, the output declares the original's and the command says so, one line each;
+// given a new video declaring BT.709's and the limited range, the output declares those and
+// nothing is said.
+func TestRemuxSaysTheOriginalColors(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	clip := func(name, source string) string {
+		return testSegmentDeclaring(t, ctx, dir, name, source, "-pix_fmt", "yuv420p10le", "-c:v", "ffv1")
+	}
+	original := clip("original.mkv", "testsrc2=size=64x64:rate=24:duration=0.25,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv")
+	// mpeg4 in MP4 declares no range, where FFV1 always declares one
+	undeclared := testSegmentDeclaring(t, ctx, dir, "undeclared.mp4", "testsrc2=size=64x64:rate=24:duration=0.25",
+		"-pix_fmt", "yuv420p", "-c:v", "mpeg4")
+	for _, tc := range []struct {
+		name, newVideo string
+		want           [2]string // primaries, transfer
+		lines          []string
+	}{
+		{"a new video declaring its own",
+			clip("bt709.mkv", "testsrc2=size=64x64:rate=24:duration=0.25,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"),
+			[2]string{"bt709", "bt709"}, nil},
+		{"a new video declaring none", undeclared,
+			[2]string{"bt2020", "smpte2084"}, []string{
+				"WARNING: output color_range (tv) is the original file's: the new video declares none",
+				"WARNING: output colorspace (bt2020nc) is the original file's: the new video declares none",
+				"WARNING: output color_trc (smpte2084) is the original file's: the new video declares none",
+				"WARNING: output color_primaries (bt2020) is the original file's: the new video declares none",
+			}},
+	} {
+		output := filepath.Join(t.TempDir(), "output.mkv")
+		log, err := runSptenc(t, nil, "remux", original, tc.newVideo, output)
+		if err != nil {
+			t.Fatalf("%s: %s\n%s", tc.name, err, log)
+		}
+		stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: output})
+		if err != nil {
+			t.Fatalf("%s: failed to probe the output: %s", tc.name, err)
+		}
+		if video := stats.VideoTrack(); video == nil || [2]string{video.ColorPrimaries, video.ColorTransfer} != tc.want {
+			t.Errorf("%s: want primaries and transfer %v, got %+v", tc.name, tc.want, video)
+		}
+		var got []string
+		for line := range strings.SplitSeq(log, "\n") {
+			if strings.HasPrefix(line, "WARNING:") {
+				got = append(got, line)
+			}
+		}
+		if !slices.Equal(got, tc.lines) {
+			t.Errorf("%s: want the lines %q, got %q\n%s", tc.name, tc.lines, got, log)
+		}
+	}
 }
 
 // TestCheckSDRSource holds the refusal of an HDR source on literal streams: the two HDR transfers

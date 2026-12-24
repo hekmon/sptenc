@@ -825,10 +825,22 @@ func formatPercent(v float64) string {
 }
 
 // verifyColorMetadata probes the output file and warns via liveprogress.Bypass if its
-// container-level color metadata is not what ffmpeg.RemuxSwapVideo writes: the color range and the
-// matrix of the encoded video when it declares them (see ffmpeg.RemuxColorRange and
-// ffmpeg.RemuxColorSpace), the values of the source video stream for the rest.
-func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *ffmpeg.FFProbeBinaryStream, encodedPath string, debug bool) {
+// container-level color metadata is not what ffmpeg.RemuxSwapVideo writes: the color range, the
+// matrix, the transfer and the primaries of the encoded video when it declares them, the values of
+// the source video stream otherwise (see ffmpeg.RemuxColorRange, ffmpeg.RemuxColorSpace,
+// ffmpeg.RemuxColorTransfer and ffmpeg.RemuxColorPrimaries). Each warning names where the value it
+// expected comes from: the source when the encoded video declares the same or none, the encoded
+// video otherwise.
+//
+// singleFile is true for the encode of a file, whose source is the original file itself: its master
+// and its encodes convert no colors, so the transfer and the primaries the source declares are
+// those of the pictures the output holds, and an output declaring others is warned about too, even
+// when it declares what the encoded video does: an encoder writing another transfer or other
+// primaries than its input's would otherwise go unseen, the remux declaring the encoded video's.
+// The segments of a pre-split directory are compared with what the remux was meant to declare
+// alone: an upscaler may have converted them, and the first segment's values are theirs.
+func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *ffmpeg.FFProbeBinaryStream, encodedPath string,
+	singleFile, debug bool) {
 	bypass := liveprogress.Bypass()
 	outputStats, err := getStreamsInfos(ctx, outputPath, debug)
 	if err != nil {
@@ -844,7 +856,7 @@ func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *f
 	if encodedStats, err := getStreamsInfos(ctx, encodedPath, debug); err == nil {
 		encodedStream = encodedStats.VideoTrack()
 	} else {
-		fmt.Fprintf(bypass, "WARNING: could not probe the encoded video for its color range and matrix: %s\n", err)
+		fmt.Fprintf(bypass, "WARNING: could not probe the encoded video for its color metadata: %s\n", err)
 	}
 	if expectedRange := ffmpeg.RemuxColorRange(sourceStream, encodedStream); expectedRange != "" && outStream.ColorRange != expectedRange {
 		origin := "encoded video"
@@ -860,11 +872,32 @@ func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *f
 		}
 		fmt.Fprintf(bypass, "WARNING: output colorspace (%s) does not match the %s (%s)\n", outStream.ColorSpace, origin, expectedMatrix)
 	}
-	if sourceStream.ColorTransfer != "" && outStream.ColorTransfer != sourceStream.ColorTransfer {
-		fmt.Fprintf(bypass, "WARNING: output color_trc (%s) does not match source (%s)\n", outStream.ColorTransfer, sourceStream.ColorTransfer)
+	if expectedTransfer := ffmpeg.RemuxColorTransfer(sourceStream, encodedStream); expectedTransfer != "" && outStream.ColorTransfer != expectedTransfer {
+		origin := "encoded video"
+		if expectedTransfer == sourceStream.ColorTransfer {
+			origin = "source" // same value, or the encoded video declares none
+		}
+		fmt.Fprintf(bypass, "WARNING: output color_trc (%s) does not match the %s (%s)\n", outStream.ColorTransfer, origin, expectedTransfer)
 	}
-	if sourceStream.ColorPrimaries != "" && outStream.ColorPrimaries != sourceStream.ColorPrimaries {
-		fmt.Fprintf(bypass, "WARNING: output color_primaries (%s) does not match source (%s)\n", outStream.ColorPrimaries, sourceStream.ColorPrimaries)
+	if expectedPrimaries := ffmpeg.RemuxColorPrimaries(sourceStream, encodedStream); expectedPrimaries != "" && outStream.ColorPrimaries != expectedPrimaries {
+		origin := "encoded video"
+		if expectedPrimaries == sourceStream.ColorPrimaries {
+			origin = "source" // same value, or the encoded video declares none
+		}
+		fmt.Fprintf(bypass, "WARNING: output color_primaries (%s) does not match the %s (%s)\n", outStream.ColorPrimaries, origin, expectedPrimaries)
+	}
+	if !singleFile {
+		return
+	}
+	// the source's values against the output's, unless the comparison above printed that very line
+	source := declaredColors(sourceStream)
+	if source.Transfer != "" && outStream.ColorTransfer != source.Transfer &&
+		ffmpeg.RemuxColorTransfer(sourceStream, encodedStream) != source.Transfer {
+		fmt.Fprintf(bypass, "WARNING: output color_trc (%s) does not match the source (%s)\n", outStream.ColorTransfer, source.Transfer)
+	}
+	if source.Primaries != "" && outStream.ColorPrimaries != source.Primaries &&
+		ffmpeg.RemuxColorPrimaries(sourceStream, encodedStream) != source.Primaries {
+		fmt.Fprintf(bypass, "WARNING: output color_primaries (%s) does not match the source (%s)\n", outStream.ColorPrimaries, source.Primaries)
 	}
 }
 

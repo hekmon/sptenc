@@ -664,8 +664,15 @@ var encodeCommand = &cli.Command{
 		tags := metadata.GenerateTags(vmafAuditor, setup.cambi, ffmpeg.Encoder(cmd.String(encoderFlagName)),
 			results, finalVMAFStats, setup.model, len(segmentsPaths), sceneCuts)
 		start = time.Now()
+		// the color range, matrix, transfer and primaries a pre-split directory leaves undeclared
+		// are said to come from the original file, which is not what was encoded; the encodes of a
+		// file are made of the original file itself
+		var newVideoName string
+		if inputInfos.IsDir() {
+			newVideoName = "the encoded video"
+		}
 		if err = liveRemuxSwapVideo(ctx, originalFile, encodedSegmentsMerged, outputPath, encodeToFlac, tags,
-			totalDuration, cmd.Bool(debugFlagName)); err != nil {
+			totalDuration, newVideoName, cmd.Bool(debugFlagName)); err != nil {
 			return fmt.Errorf("failed to remux encoded video with original file: %w", err)
 		}
 		duration = time.Since(start)
@@ -718,7 +725,7 @@ var encodeCommand = &cli.Command{
 		// checkSDRSource). If this fails (e.g. due to an ffmpeg muxer
 		// regression), a future fallback could use mkvpropedit to fix the
 		// container tags.
-		verifyColorMetadata(ctx, outputPath, videoStream, encodedSegmentsMerged, cmd.Bool(debugFlagName))
+		verifyColorMetadata(ctx, outputPath, videoStream, encodedSegmentsMerged, !inputInfos.IsDir(), cmd.Bool(debugFlagName))
 
 		// Done
 		fmt.Fprintf(bypass, "Complete split encoding took %s\n", time.Since(globalStart).Round(time.Second))

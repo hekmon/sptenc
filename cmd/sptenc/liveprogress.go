@@ -1136,8 +1136,14 @@ func liveFinalVMAF(ctx context.Context, source, distorted string, videoStream *f
  * Post-processing
  */
 
+// liveRemuxSwapVideo runs ffmpeg.RemuxSwapVideo under a progress bar. newVideoName names the new
+// video in the line printed for each of the color range, the matrix, the transfer and the
+// primaries the output takes from the original file because the new video declares none ("the
+// encoded video" for a pre-split directory, "the new video" for the remux command); empty, nothing
+// is printed, which is the case of an encode of a file, whose encodes are made of the original
+// file itself.
 func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputFile string, encodeToFLAC bool, tags ffmpeg.FFMEGTags,
-	expectedDuration time.Duration, debug bool) (err error) {
+	expectedDuration time.Duration, newVideoName string, debug bool) (err error) {
 	var currentStats ffmpeg.ProgressStats
 	remuxBar := liveprogress.AddBar(
 		liveprogress.WithTotal(uint64(expectedDuration)),
@@ -1158,6 +1164,13 @@ func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputF
 		currentStats = stats
 		remuxBar.CurrentSet(uint64(stats.Time))
 	}
+	var originalColor func(property, value string)
+	if newVideoName != "" {
+		originalColor = func(property, value string) {
+			fmt.Fprintf(liveprogress.Bypass(), "WARNING: output %s (%s) is the original file's: %s declares none\n",
+				property, value, newVideoName)
+		}
+	}
 	return ffmpeg.RemuxSwapVideo(ctx, ffmpeg.RemuxSwapVideoConfig{
 		OriginalFile:   originalFile,
 		NewVideoFile:   newVideoFile,
@@ -1173,6 +1186,7 @@ func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputF
 			printRuntimeError(ctx, liveprogress.Bypass(), "", err)
 		},
 		FFMPEGStatsReport: progress,
+		OriginalColor:     originalColor,
 	})
 }
 

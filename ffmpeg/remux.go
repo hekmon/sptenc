@@ -40,6 +40,16 @@ type RemuxSwapVideoConfig struct {
 	Debug             func(msg string)
 	RuntimeError      func(err error) // non fatal errors
 	FFMPEGStatsReport func(stats ProgressStats)
+	// OriginalColor, when set, is called before ffmpeg starts for each of the color range, the
+	// matrix, the transfer and the primaries the output takes from the original's video because the
+	// new video declares none (see RemuxColorRange, RemuxColorSpace, RemuxColorTransfer and
+	// RemuxColorPrimaries): property is "color_range", "colorspace", "color_trc" or
+	// "color_primaries", the option names, and value the original's, as ffprobe names it. Not
+	// called for a property the new video declares, nor for one declared from neither file (the
+	// matrix of an original holding the other kind of pictures, RGB or YUV, is not declared). The
+	// output holds the new video's pictures, which the original's values may not describe: a
+	// caller that can not tell says so.
+	OriginalColor func(property, value string)
 }
 
 // RemuxSwapVideo replaces the video stream of OriginalFile with the video from
@@ -64,26 +74,22 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	if filepath.Ext(config.OutputFilePath) != ".mkv" {
 		return errors.New("output file path must have a .mkv extension")
 	}
-	// Extract container-level color metadata from the original file so we can
-	// propagate it onto the copied video stream. With -c:v copy ffmpeg copies
-	// encoded packets unchanged, but the output stream's codecpar (which the
-	// muxer uses to write container-level color tags / Matroska Colour elements)
-	// is inherited from the stream actually mapped. The mapped stream may have
-	// left these codecpar fields empty or wrong even when its bitstream SEIs are
-	// correct, because encoders write SEIs into the encoded frames while muxers
-	// write container tags from codecpar, and the two are independent. By probing
-	// the original file and passing output-side -color_* flags we override the
-	// mapped stream's codecpar with the original's authoritative values. This does
-	// not affect or create bitstream-level SEIs.
-	// The color range and the matrix are the exception: they are taken from the new video (see
-	// RemuxColorRange and RemuxColorSpace).
+	// Declare the color metadata of the copied video stream explicitly. With -c:v copy ffmpeg
+	// copies encoded packets unchanged, but the output stream's codecpar (which the muxer uses to
+	// write container-level color tags / Matroska Colour elements) is inherited from the stream
+	// actually mapped. The mapped stream may have left these codecpar fields empty or wrong even
+	// when its bitstream SEIs are correct, because encoders write SEIs into the encoded frames
+	// while muxers write container tags from codecpar, and the two are independent. By probing
+	// both files and passing output-side -color_* flags we override the mapped stream's codecpar
+	// with the values it is meant to carry: the new video's own when it declares them, since the
+	// output holds its pictures, the original's as a fallback for what it does not declare (see
+	// RemuxColorRange, RemuxColorSpace, RemuxColorTransfer and RemuxColorPrimaries). This does not
+	// affect or create bitstream-level SEIs.
 	// The same two probes tell where the video of each file starts: see RemuxVideoOffset.
 	var (
-		originalVideo  *FFProbeBinaryStream
-		newVideo       *FFProbeBinaryStream
-		colorTransfer  string
-		colorPrimaries string
-		videoOffset    time.Duration
+		originalVideo *FFProbeBinaryStream
+		newVideo      *FFProbeBinaryStream
+		videoOffset   time.Duration
 	)
 	originalStats, originalErr := GetStreamsInfos(ctx, GetStreamsInfosConfig{
 		Path:         config.OriginalFile,
@@ -91,10 +97,7 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 		RuntimeError: config.RuntimeError,
 	})
 	if originalErr == nil {
-		if originalVideo = originalStats.VideoTrack(); originalVideo != nil {
-			colorTransfer = originalVideo.ColorTransfer
-			colorPrimaries = originalVideo.ColorPrimaries
-		}
+		originalVideo = originalStats.VideoTrack()
 	} else if config.RuntimeError != nil {
 		config.RuntimeError(fmt.Errorf("failed to probe original file for color metadata and the start of its video: %w", originalErr))
 	}
@@ -106,10 +109,26 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	if newErr == nil {
 		newVideo = newStats.VideoTrack()
 	} else if config.RuntimeError != nil {
-		config.RuntimeError(fmt.Errorf("failed to probe the new video file for its color range and matrix, and the start of its video: %w", newErr))
+		config.RuntimeError(fmt.Errorf("failed to probe the new video file for its color metadata and the start of its video: %w", newErr))
 	}
 	colorRange := RemuxColorRange(originalVideo, newVideo)
 	colorSpace := RemuxColorSpace(originalVideo, newVideo)
+	colorTransfer := RemuxColorTransfer(originalVideo, newVideo)
+	colorPrimaries := RemuxColorPrimaries(originalVideo, newVideo)
+	if config.OriginalColor != nil {
+		// a value declared that is not the new video's own is the original's
+		var newColors [4]string
+		if newVideo != nil {
+			newColors = [4]string{newVideo.ColorRange, newVideo.ColorSpace, newVideo.ColorTransfer, newVideo.ColorPrimaries}
+		}
+		for i, declared := range [4]struct{ property, value string }{
+			{"color_range", colorRange}, {"colorspace", colorSpace}, {"color_trc", colorTransfer}, {"color_primaries", colorPrimaries},
+		} {
+			if declared.value != "" && declared.value != newColors[i] {
+				config.OriginalColor(declared.property, declared.value)
+			}
+		}
+	}
 	if originalErr == nil && newErr == nil {
 		videoOffset = RemuxVideoOffset(originalStats, newStats)
 	}
@@ -359,6 +378,92 @@ func RemuxColorSpace(originalVideo, newVideo *FFProbeBinaryStream) string {
 	newRGB := newVideo != nil && IsRGBPixelFormat(newVideo.PixFmt)
 	if originalVideo != nil && declared(originalVideo.ColorSpace) && IsRGBPixelFormat(originalVideo.PixFmt) == newRGB {
 		return originalVideo.ColorSpace
+	}
+	return ""
+}
+
+// RemuxColorTransfer returns the transfer RemuxSwapVideo declares for the video it takes from the
+// new video file, given the video streams of both files (nil when a file has none or could not be
+// probed), as ffprobe names it: the transfer of the new video when it declares one, the original's
+// otherwise.
+//
+// # WHY THE NEW VIDEO'S TRANSFER, NOT THE ORIGINAL'S
+//
+// The transfer tells how the values of the pictures turn into light: like the range and the matrix
+// (see RemuxColorRange and RemuxColorSpace), it describes a stream, and the stream is the new
+// video's. The output holds the pictures of the new video and takes everything else from the
+// original. A new video made from the original declares the original's transfer: the master keeps
+// the one of its source, an RGB source's included (TestFFV1VideoMasterRGB), and the encodes keep
+// their input's (checked with libx265, hevc_nvenc, libsvtav1 and av1_nvenc on a clip declaring
+// smpte170m, ffmpeg's master build of 2026-12-23, with plain ffmpeg command lines and not the
+// encoder functions of this package, which add no -color_* option), so the output of a source
+// declares what it did.
+// The segments of a pre-split directory are another matter: an upscaler delivers them, and may
+// have converted them on the way. Declaring the original's transfer over them wrote PQ
+// (smpte2084) in the container of an output whose segments, and so whose pictures, declared
+// BT.709's transfer, given an original file declaring PQ: encode ended with status 0, a warning at
+// the end of its run the only line saying so (libx265, three segments of 12 frames). What the
+// original still gives, for a new video declaring none, is told to OriginalColor.
+//
+// # EDGE CASES
+//
+//   - The new video declares no transfer: the original's is declared, as before, for RGB and YUV
+//     pictures alike. Unlike the matrix, which says how the YUV of a stream turns back into RGB and
+//     means nothing of RGB pictures, the transfer describes the colors of the pictures however
+//     they are coded: an RGB source's master, converted to YUV, keeps the source's transfer.
+//   - ffprobe leaves an unspecified transfer out, "unknown" and "reserved" declare nothing either.
+//     Neither is declared from the original then: ffmpeg's -color_trc option refuses "reserved"
+//     (checked with ffmpeg 9.0.2 and a master build of 2026-12-23), and the remux failed with exit
+//     status 234 on an MPEG-2 original that ffprobe 9.0.2 reports declaring it, when the
+//     original's transfer was declared whatever it was.
+//   - The remux command is given any new video: one declaring its own transfer is declared with
+//     it, where the original's used to be.
+func RemuxColorTransfer(originalVideo, newVideo *FFProbeBinaryStream) string {
+	declared := func(transfer string) bool {
+		return transfer != "" && transfer != "unknown" && transfer != "reserved"
+	}
+	if newVideo != nil && declared(newVideo.ColorTransfer) {
+		return newVideo.ColorTransfer
+	}
+	if originalVideo != nil && declared(originalVideo.ColorTransfer) {
+		return originalVideo.ColorTransfer
+	}
+	return ""
+}
+
+// RemuxColorPrimaries returns the primaries RemuxSwapVideo declares for the video it takes from the
+// new video file, given the video streams of both files (nil when a file has none or could not be
+// probed), as ffprobe names them: the primaries of the new video when it declares them, the
+// original's otherwise.
+//
+// # WHY THE NEW VIDEO'S PRIMARIES, NOT THE ORIGINAL'S
+//
+// The primaries tell which red, green and blue the values of the pictures stand for: like the
+// transfer (see RemuxColorTransfer), they describe the pictures of a stream, and the stream is the
+// new video's. A new video made from the original declares the original's primaries (the master
+// and the encodes keep them, checked as the transfer was), and the segments of a pre-split
+// directory are an upscaler's, which may have converted them: an SD original declaring smpte170m
+// primaries with segments upscaled to BT.709's would have its primaries written over pictures that
+// are not in them.
+//
+// # EDGE CASES
+//
+//   - The new video declares no primaries: the original's are declared, as before, for RGB and
+//     YUV pictures alike, as the transfer is (see RemuxColorTransfer).
+//   - ffprobe leaves unspecified primaries out, "unknown" and "reserved" declare nothing either.
+//     Neither is declared from the original then: ffmpeg's -color_primaries option refuses
+//     "reserved", as its -color_trc option does (see RemuxColorTransfer).
+//   - The remux command is given any new video: one declaring its own primaries is declared with
+//     them, where the original's used to be.
+func RemuxColorPrimaries(originalVideo, newVideo *FFProbeBinaryStream) string {
+	declared := func(primaries string) bool {
+		return primaries != "" && primaries != "unknown" && primaries != "reserved"
+	}
+	if newVideo != nil && declared(newVideo.ColorPrimaries) {
+		return newVideo.ColorPrimaries
+	}
+	if originalVideo != nil && declared(originalVideo.ColorPrimaries) {
+		return originalVideo.ColorPrimaries
 	}
 	return ""
 }
