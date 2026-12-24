@@ -321,7 +321,8 @@ func TestComputeCacheStatsFileName_Stability(t *testing.T) {
 }
 
 // TestComputeCacheStatsFileName_Golden pins the names: fidelity has no marker, so the files
-// sptenc v0.1.0 wrote (v0 models, whose single score is their fidelity score) keep theirs.
+// sptenc v0.1.0 wrote (v0 models, whose single score is their fidelity score) keep theirs, and an
+// HDR model's runs get files of their own by its name.
 func TestComputeCacheStatsFileName_Golden(t *testing.T) {
 	hmean93, err := NewVMAFChecker(VMAFOffValue, VMAFOffValue, VMAFOffValue, VMAFOffValue,
 		VMAFOffValue, VMAFOffValue, 93, VMAFOffValue)
@@ -338,6 +339,10 @@ func TestComputeCacheStatsFileName_Golden(t *testing.T) {
 		{"vmaf_v1.0.16_3d0h", false, "", "qphistory_libx265.model~vmaf_v1.0.16_3d0h_vmaf-LTF8LTF8LTF8LTF8LTF8LTF8OTN8LTE.json"},
 		{"vmaf_v1.0.16_3d0h", true, "", "qphistory_libx265.model~vmaf_v1.0.16_3d0h~original_vmaf-LTF8LTF8LTF8LTF8LTF8LTF8OTN8LTE.json"},
 		{"vmaf_v1.0.16_3d0h", true, "anime", "qphistory_libx265.model~vmaf_v1.0.16_3d0h~original_vmaf-LTF8LTF8LTF8LTF8LTF8LTF8OTN8LTE_YW5pbWU.json"},
+		// an HDR model: its name keeps the runs of PQ sources apart from the SDR ones, the transfer
+		// the banding is read with not in it (the caches learn the QP of the VMAF search)
+		{"hdr_vmaf_v1.1.8_3d0h", false, "", "qphistory_libx265.model~hdr_vmaf_v1.1.8_3d0h_vmaf-LTF8LTF8LTF8LTF8LTF8LTF8OTN8LTE.json"},
+		{"hdr_vmaf_v1.1.8_3d0h", true, "", "qphistory_libx265.model~hdr_vmaf_v1.1.8_3d0h~original_vmaf-LTF8LTF8LTF8LTF8LTF8LTF8OTN8LTE.json"},
 	} {
 		if got := computeCacheStatsFileName("libx265", tc.model, tc.originalScore, hmean93, tc.cacheProfile); got != tc.want {
 			t.Errorf("want %s, got %s", tc.want, got)

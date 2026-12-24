@@ -101,7 +101,7 @@ func TestGenerateTags(t *testing.T) {
 		},
 	} {
 		// no scene cuts: a pre-split directory, see TestGenerateTagsSceneCuts
-		tags := tagsOf(t, GenerateTags(vmafChecker, tc.cambi, ffmpeg.HEVCEncoderNVEnc, results, tc.summary, tc.model, 2, nil))
+		tags := tagsOf(t, GenerateTags(vmafChecker, tc.cambi, ffmpeg.HEVCEncoderNVEnc, results, tc.summary, tc.model, 2, nil, nil))
 		want := append(slices.Clone(v010), slices.Collect(maps.Keys(tc.extra))...)
 		slices.Sort(want)
 		if got := slices.Sorted(maps.Keys(tags)); !slices.Equal(got, want) {
@@ -119,7 +119,7 @@ func TestGenerateTags(t *testing.T) {
 	// counts of zero are left out
 	results.NbBestEfforts, results.NbCAMBIBestEfforts, results.VMAFSearchQPs = 0, 0, results.QPs
 	tags := tagsOf(t, GenerateTags(vmafChecker, meanGate, ffmpeg.HEVCEncoderNVEnc, results,
-		ffmpeg.VMAFSummary{Score: ffmpeg.VMAFScoreFidelity, Stats: stats, HasBanding: true, Banding: banding}, ffmpeg.VMAFModelFHD, 2, nil))
+		ffmpeg.VMAFSummary{Score: ffmpeg.VMAFScoreFidelity, Stats: stats, HasBanding: true, Banding: banding}, ffmpeg.VMAFModelFHD, 2, nil, nil))
 	for _, key := range []string{"sptenc_best_effort_segments", "sptenc_cambi_lowered_segments", "sptenc_cambi_best_effort_segments"} {
 		if _, found := tags[key]; found {
 			t.Errorf("%s should be left out at zero", key)
@@ -145,7 +145,7 @@ func TestGenerateTagsSceneCuts(t *testing.T) {
 	sceneKeys := []string{"sptenc_scene_detector", "sptenc_scene_threshold", "sptenc_scene_min_segment_length",
 		"sptenc_scene_detector_version", "sptenc_scene_detector_model_sha256"}
 	const weightsSHA256 = "bb8c838811a5e52e23be70e2794646a758d2bf4dcbd110dec8211ae7b8cbefdf" // transnetv2.safetensors
-	preSplit := tagsOf(t, GenerateTags(vmafChecker, cambi, ffmpeg.HEVCEncoderLibx265, results, summary, ffmpeg.VMAFModelFHD, 2, nil))
+	preSplit := tagsOf(t, GenerateTags(vmafChecker, cambi, ffmpeg.HEVCEncoderLibx265, results, summary, ffmpeg.VMAFModelFHD, 2, nil, nil))
 	for _, key := range sceneKeys {
 		if _, found := preSplit[key]; found {
 			t.Errorf("pre-split directory: %s should be left out", key)
@@ -175,7 +175,7 @@ func TestGenerateTagsSceneCuts(t *testing.T) {
 				"sptenc_scene_detector_model_sha256": weightsSHA256},
 		},
 	} {
-		tags := tagsOf(t, GenerateTags(vmafChecker, cambi, ffmpeg.HEVCEncoderLibx265, results, summary, ffmpeg.VMAFModelFHD, 2, &tc.cuts))
+		tags := tagsOf(t, GenerateTags(vmafChecker, cambi, ffmpeg.HEVCEncoderLibx265, results, summary, ffmpeg.VMAFModelFHD, 2, &tc.cuts, nil))
 		for key, value := range tc.expected {
 			if tags[key] != value {
 				t.Errorf("%s: %s: want %q, got %q", tc.name, key, value, tags[key])
@@ -202,4 +202,167 @@ func merge(a, b map[string]string) map[string]string {
 	merged := maps.Clone(a)
 	maps.Copy(merged, b)
 	return merged
+}
+
+// TestGenerateTagsSDRGolden pins every flag an SDR encode writes, in its order: a v1 model gating
+// fidelity with the CAMBI gate on a file, and a v0 model without it on a pre-split directory. The
+// tags of an HDR encode come on top of these (see TestGenerateTagsHDR), an SDR one writing none.
+func TestGenerateTagsSDRGolden(t *testing.T) {
+	vmafChecker, err := core.NewVMAFChecker(core.VMAFOffValue, core.VMAFOffValue, core.VMAFOffValue, core.VMAFOffValue,
+		core.VMAFOffValue, core.VMAFOffValue, 93, core.VMAFOffValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meanGate, _ := core.NewCAMBIChecker(1, core.CAMBIOffValue)
+	stats := ffmpeg.VMAFStats{Minimum: 88, Percentile1: 89, Percentile5: 90, Percentile10: 91, Percentile25: 92,
+		Median: 94, HarmonicMean: 93.5, Mean: 93.6, Maximum: 99}
+	banding := ffmpeg.VMAFBandingSummary{AddedMean: 0.25, AddedMax: 3.5, SourceMean: 6.5, EncodeMean: 6.75}
+	results := core.QPSearchResults{QPs: []int{20, 0}, VMAFSearchQPs: []int{22, 0}, GlobalWeightedQP: 10,
+		NbBestEfforts: 1, NbCAMBIBestEfforts: 1}
+	module, version := signature()
+	head := []string{"sptenc_url=" + module, "sptenc_version=" + version, "vendor_id=", "sptenc_segments_count=2"}
+	results9 := []string{"sptenc_vmaf_result_min=88", "sptenc_vmaf_result_p1=89", "sptenc_vmaf_result_p5=90",
+		"sptenc_vmaf_result_p10=91", "sptenc_vmaf_result_p25=92", "sptenc_vmaf_result_median=94",
+		"sptenc_vmaf_result_hmean=93.5", "sptenc_vmaf_result_mean=93.6", "sptenc_vmaf_result_max=99"}
+	for _, tc := range []struct {
+		name    string
+		cambi   core.CAMBIChecker
+		summary ffmpeg.VMAFSummary
+		model   ffmpeg.VMAFModel
+		cuts    *SceneCuts
+		want    []string
+	}{
+		{
+			name:  "v1, fidelity and the CAMBI gate, a file",
+			cambi: meanGate,
+			summary: ffmpeg.VMAFSummary{Score: ffmpeg.VMAFScoreFidelity, Stats: stats,
+				OtherScore: ffmpeg.VMAFScoreOriginal, OtherHarmonicMean: 91.25, HasBanding: true, Banding: banding},
+			model: ffmpeg.VMAFModelFHD,
+			cuts:  &SceneCuts{Threshold: 0.3},
+			want: slices.Concat(head, []string{
+				"sptenc_scene_detector=transnetv2", "sptenc_scene_threshold=0.3",
+				"sptenc_scene_detector_model_sha256=bb8c838811a5e52e23be70e2794646a758d2bf4dcbd110dec8211ae7b8cbefdf",
+				"sptenc_encoder=libx265", "sptenc_encoder_preset=slow",
+				"sptenc_stats_min_qp=0", "sptenc_stats_max_qp=20", "sptenc_stats_weighted_qp=10",
+				"sptenc_vmaf_model=vmaf_v1.0.16_3d0h", "sptenc_vmaf_score=fidelity", "sptenc_vmaf_conf_hmean=93",
+				"sptenc_best_effort_segments=1",
+			}, results9, []string{
+				"sptenc_vmaf_original_result_hmean=91.25",
+				"sptenc_cambi_conf_mean=1",
+				"sptenc_cambi_result_added_mean=0.25", "sptenc_cambi_result_added_max=3.5",
+				"sptenc_cambi_result_source_mean=6.5", "sptenc_cambi_result_encode_mean=6.75",
+				"sptenc_cambi_lowered_segments=1", "sptenc_cambi_best_effort_segments=1",
+			}),
+		},
+		{
+			name:    "v0, no gate, a pre-split directory",
+			summary: ffmpeg.VMAFSummary{Stats: stats},
+			model:   ffmpeg.VMAFModelV0FHD,
+			want: slices.Concat(head, []string{
+				"sptenc_encoder=libx265", "sptenc_encoder_preset=slow",
+				"sptenc_stats_min_qp=0", "sptenc_stats_max_qp=20", "sptenc_stats_weighted_qp=10",
+				"sptenc_vmaf_model=vmaf_v0.6.1", "sptenc_vmaf_conf_hmean=93", "sptenc_best_effort_segments=1",
+			}, results9),
+		},
+	} {
+		flags := GenerateTags(vmafChecker, tc.cambi, ffmpeg.HEVCEncoderLibx265, results, tc.summary, tc.model, 2, tc.cuts, nil)
+		var want ffmpeg.FFMEGTags
+		for _, tag := range tc.want {
+			want = append(want, "-metadata:s:v:0", tag)
+		}
+		if !slices.Equal(flags, want) {
+			t.Errorf("%s: want the flags\n%q\ngot\n%q", tc.name, want, flags)
+		}
+	}
+}
+
+// TestGenerateTagsHDR holds the tags of an HDR encode: the tags an SDR encode with the same results
+// writes, the HDR model named in sptenc_vmaf_model, and on top of them, each at its place,
+// sptenc_cambi_eotf=pq among the CAMBI tags when the gate is on (none with it off, the banding not
+// measured) and sptenc_hdr_dynamic_metadata_dropped after the encoder when the source carried Dolby
+// Vision or HDR10+.
+func TestGenerateTagsHDR(t *testing.T) {
+	vmafChecker, err := core.NewVMAFChecker(core.VMAFOffValue, core.VMAFOffValue, core.VMAFOffValue, core.VMAFOffValue,
+		core.VMAFOffValue, core.VMAFOffValue, 93, core.VMAFOffValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meanGate, _ := core.NewCAMBIChecker(1, core.CAMBIOffValue)
+	bothGates, _ := core.NewCAMBIChecker(1, 2.5)
+	stats := ffmpeg.VMAFStats{Minimum: 88, Percentile1: 89, Percentile5: 90, Percentile10: 91, Percentile25: 92,
+		Median: 94, HarmonicMean: 93.5, Mean: 93.6, Maximum: 99}
+	banding := ffmpeg.VMAFBandingSummary{AddedMean: 0.25, AddedMax: 3.5, SourceMean: 0.5, EncodeMean: 0.75}
+	withBanding := ffmpeg.VMAFSummary{Score: ffmpeg.VMAFScoreFidelity, Stats: stats,
+		OtherScore: ffmpeg.VMAFScoreOriginal, OtherHarmonicMean: 91.25, HasBanding: true, Banding: banding}
+	withoutBanding := ffmpeg.VMAFSummary{Score: ffmpeg.VMAFScoreFidelity, Stats: stats,
+		OtherScore: ffmpeg.VMAFScoreOriginal, OtherHarmonicMean: 91.25}
+	results := core.QPSearchResults{QPs: []int{20, 18}, VMAFSearchQPs: []int{22, 18}, GlobalWeightedQP: 19}
+	cuts := &SceneCuts{Threshold: 0.3}
+	const (
+		eotf    = "sptenc_cambi_eotf=pq"
+		dropped = "sptenc_hdr_dynamic_metadata_dropped="
+	)
+	for _, tc := range []struct {
+		name    string
+		cambi   core.CAMBIChecker
+		summary ffmpeg.VMAFSummary
+		model   ffmpeg.VMAFModel
+		hdr     *HDR
+		after   map[string]string // the tag written after the tag holding the key, for each key
+	}{
+		{
+			name: "PQ, the CAMBI gate on", cambi: meanGate, summary: withBanding, model: ffmpeg.VMAFModelHDRFHD,
+			hdr:   &HDR{BandingPQ: true},
+			after: map[string]string{"sptenc_cambi_conf_mean=": eotf},
+		},
+		{
+			name: "PQ, both CAMBI thresholds", cambi: bothGates, summary: withBanding, model: ffmpeg.VMAFModelHDRUHD,
+			hdr:   &HDR{BandingPQ: true},
+			after: map[string]string{"sptenc_cambi_conf_max=": eotf},
+		},
+		{
+			// both CAMBI thresholds at -1: no banding measured, no CAMBI tag
+			name: "PQ, the CAMBI gate off", summary: withoutBanding, model: ffmpeg.VMAFModelHDRFHD,
+			hdr: &HDR{BandingPQ: true},
+		},
+		{
+			name: "PQ, Dolby Vision", cambi: meanGate, summary: withBanding, model: ffmpeg.VMAFModelHDRFHD,
+			hdr: &HDR{BandingPQ: true, DynamicMetadataDropped: []string{DynamicMetadataDolbyVision}},
+			after: map[string]string{"sptenc_encoder_preset=": dropped + "Dolby Vision",
+				"sptenc_cambi_conf_mean=": eotf},
+		},
+		{
+			name: "PQ, HDR10+, the CAMBI gate off", summary: withoutBanding, model: ffmpeg.VMAFModelHDRFHD,
+			hdr:   &HDR{BandingPQ: true, DynamicMetadataDropped: []string{DynamicMetadataHDR10Plus}},
+			after: map[string]string{"sptenc_encoder_preset=": dropped + "HDR10+"},
+		},
+		{
+			name: "PQ, Dolby Vision and HDR10+", cambi: meanGate, summary: withBanding, model: ffmpeg.VMAFModelHDRFHD,
+			hdr: &HDR{BandingPQ: true, DynamicMetadataDropped: []string{DynamicMetadataDolbyVision, DynamicMetadataHDR10Plus}},
+			after: map[string]string{"sptenc_encoder_preset=": dropped + "Dolby Vision, HDR10+",
+				"sptenc_cambi_conf_mean=": eotf},
+		},
+	} {
+		// the tags of the same results without HDR, then the HDR tags inserted where they go
+		sdr := GenerateTags(vmafChecker, tc.cambi, ffmpeg.HEVCEncoderLibx265, results, tc.summary, tc.model, 2, cuts, nil)
+		var want ffmpeg.FFMEGTags
+		for i := 0; i+1 < len(sdr); i += 2 {
+			want = append(want, sdr[i], sdr[i+1])
+			for key, tag := range tc.after {
+				if strings.HasPrefix(sdr[i+1], key) {
+					want = append(want, "-metadata:s:v:0", tag)
+				}
+			}
+		}
+		if len(want) != len(sdr)+2*len(tc.after) {
+			t.Fatalf("%s: a tag the HDR tags follow is missing from %q", tc.name, sdr)
+		}
+		got := GenerateTags(vmafChecker, tc.cambi, ffmpeg.HEVCEncoderLibx265, results, tc.summary, tc.model, 2, cuts, tc.hdr)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: want the flags\n%q\ngot\n%q", tc.name, want, got)
+		}
+		if tags := tagsOf(t, got); tags["sptenc_vmaf_model"] != string(tc.model) {
+			t.Errorf("%s: want sptenc_vmaf_model=%s, got %q", tc.name, tc.model, tags["sptenc_vmaf_model"])
+		}
+	}
 }

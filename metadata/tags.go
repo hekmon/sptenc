@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"runtime/debug"
 	"strconv"
+	"strings"
 
 	"github.com/hekmon/sptenc/core"
 	"github.com/hekmon/sptenc/ffmpeg"
@@ -63,7 +64,40 @@ const (
 	sptencCAMBIResultEncodeMeanTagKey = "sptenc_cambi_result_encode_mean"
 	sptencCAMBILoweredTagKey          = "sptenc_cambi_lowered_segments"
 	sptencCAMBIBestEffortTagKey       = "sptenc_cambi_best_effort_segments"
+	// the transfer the banding was read with, for an HDR source (see HDR.BandingPQ)
+	sptencCAMBIEOTFTagKey = "sptenc_cambi_eotf"
+	// HDR: the dynamic metadata of the source the output does not carry (see HDR)
+	sptencHDRDynamicMetadataDroppedTagKey = "sptenc_hdr_dynamic_metadata_dropped"
 )
+
+// The dynamic metadata an HDR source can carry and an output of sptenc does not, as
+// sptenc_hdr_dynamic_metadata_dropped names them (see HDR.DynamicMetadataDropped).
+const (
+	DynamicMetadataDolbyVision = "Dolby Vision"
+	DynamicMetadataHDR10Plus   = "HDR10+"
+)
+
+// HDR tells what an encode of an HDR source (PQ) did with what is HDR in it, nil for an SDR source,
+// whose tags stay those an SDR encode always wrote.
+//
+// BandingPQ tells the banding of the run was read with the PQ transfer (CAMBI's cambi_eotf=pq, see
+// ffmpeg.VMAFComputeConfig.BandingPQ): sptenc_cambi_eotf=pq is written with the CAMBI tags, when
+// the CAMBI gate is on, and only then. The CAMBI tags hold values on the scale of that transfer,
+// which read with the transfer of SDR pictures (BT.1886, CAMBI's default) are not the same numbers
+// for the same pictures: CAMBI rated the master of a 2 s excerpt of a 2160p PQ upscale 2.1919 with
+// its default transfer and 0.0682 with PQ's (see BENCHMARKS.md, An HDR source through the SDR
+// models). A run with the CAMBI gate off measures no banding and writes no CAMBI tag, so nothing
+// to say which transfer it was read with.
+//
+// DynamicMetadataDropped names the dynamic metadata of the source the output does not carry
+// (DynamicMetadataDolbyVision, DynamicMetadataHDR10Plus, in that order), the ones encode warned
+// about: written as sptenc_hdr_dynamic_metadata_dropped, joined by ", ", nothing when it is empty.
+// The output is HDR10, the base layer of the source and its static metadata, and a file holding it
+// does not say it lost them otherwise.
+type HDR struct {
+	BandingPQ              bool
+	DynamicMetadataDropped []string
+}
 
 // SceneCuts tells how the segments of an encode were cut, when sptenc detected its scenes (encode
 // on a file): the threshold the scenes were detected with, which reproduces the cuts with encode
@@ -93,9 +127,13 @@ type SceneCuts struct {
 //
 // The scene tags are the detector, the threshold and the SHA-256 of TransNetV2's weights (see
 // SceneCuts).
+//
+// The HDR tags are written for an HDR source (hdr not nil, see HDR): the dynamic metadata the output
+// does not carry, and the transfer the banding was read with among the CAMBI tags. The VMAF model,
+// an HDR one, is in sptenc_vmaf_model as any model is.
 func GenerateTags(vc core.VMAFChecker, cambi core.CAMBIChecker, encoder ffmpeg.Encoder, statsQP core.QPSearchResults,
-	vmaf ffmpeg.VMAFSummary, model ffmpeg.VMAFModel, segmentsCount int, cuts *SceneCuts) (flags ffmpeg.FFMEGTags) {
-	flags = make(ffmpeg.FFMEGTags, 0, 82)
+	vmaf ffmpeg.VMAFSummary, model ffmpeg.VMAFModel, segmentsCount int, cuts *SceneCuts, hdr *HDR) (flags ffmpeg.FFMEGTags) {
+	flags = make(ffmpeg.FFMEGTags, 0, 86)
 	// Global
 	module, version := signature()
 	flags = append(flags,
@@ -123,6 +161,11 @@ func GenerateTags(vc core.VMAFChecker, cambi core.CAMBIChecker, encoder ffmpeg.E
 	case ffmpeg.AV1EncoderSVTAV1:
 		// SVT-AV1 presets are numbers, from 1 (slowest, best compression) to 13 (fastest)
 		flags = append(flags, "-metadata:s:v:0", fmt.Sprintf("%s=%d", sptencEncoderPresetTagKey, ffmpeg.AV1SVTAV1PresetDefault))
+	}
+	// HDR
+	if hdr != nil && len(hdr.DynamicMetadataDropped) > 0 {
+		flags = append(flags, "-metadata:s:v:0", fmt.Sprintf("%s=%s", sptencHDRDynamicMetadataDroppedTagKey,
+			strings.Join(hdr.DynamicMetadataDropped, ", ")))
 	}
 	// QP Stats
 	minQP, maxQP := statsQP.GetMinMaxQPs()
@@ -183,6 +226,9 @@ func GenerateTags(vc core.VMAFChecker, cambi core.CAMBIChecker, encoder ffmpeg.E
 	}
 	if max, ok := cambiThresholds["max"]; ok {
 		flags = append(flags, "-metadata:s:v:0", fmt.Sprintf("%s=%s", sptencCAMBIConfMaxTagKey, strconv.FormatFloat(max, 'f', -1, 64)))
+	}
+	if hdr != nil && hdr.BandingPQ {
+		flags = append(flags, "-metadata:s:v:0", fmt.Sprintf("%s=pq", sptencCAMBIEOTFTagKey))
 	}
 	//// CAMBI results: the final pass measures the banding with the gate on (see vmaf.HasBanding)
 	if vmaf.HasBanding {

@@ -697,7 +697,7 @@ var encodeCommand = &cli.Command{
 			fmt.Fprintf(bypass, "\tAll audio tracks are PCM, encoding to FLAC during video remuxing.\n")
 		}
 		tags := metadata.GenerateTags(vmafAuditor, setup.cambi, ffmpeg.Encoder(cmd.String(encoderFlagName)),
-			results, finalVMAFStats, setup.model, len(segmentsPaths), sceneCuts)
+			results, finalVMAFStats, setup.model, len(segmentsPaths), sceneCuts, hdr.metadataHDR(setup.bandingPQ))
 		start = time.Now()
 		// the color range, matrix, transfer and primaries a pre-split directory leaves undeclared
 		// are said to come from the original file, which is not what was encoded; the encodes of a
