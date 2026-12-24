@@ -12,11 +12,12 @@ import (
 	"testing"
 )
 
-// The passes of a PQ computation: the banding read with the PQ transfer, never beside a model.
+// The passes of PQ pictures: the banding read with the PQ transfer, never measured beside an HDR model.
 
-// TestVMAFPassPQ checks what a PQ pass asks libvmaf for: the banding feature with the PQ transfer and
-// its own report key, a model never loaded beside it (validate), and the split of a pass asking both
-// into the scores then the banding.
+// TestVMAFPassPQ checks what the two settings of a pass of PQ pictures ask libvmaf for, apart from
+// each other: the banding feature reading with the PQ transfer and its own report key (bandingPQ),
+// whatever the model; and an HDR model (hdrModel) never loaded beside the banding (validate), a pass
+// asking both split into the scores then the banding, whatever transfer the banding reads with.
 func TestVMAFPassPQ(t *testing.T) {
 	var (
 		fidelity        = VMAFMeasures{Fidelity: true}
@@ -25,37 +26,45 @@ func TestVMAFPassPQ(t *testing.T) {
 		originalBanding = VMAFMeasures{Original: true, Banding: true}
 		bothBanding     = VMAFMeasures{Fidelity: true, Original: true, Banding: true}
 	)
-	// a PQ pass loading a model and measuring the banding is refused, whichever model and score
+	// a pass loading an HDR model and measuring the banding is refused, whichever model, score and
+	// transfer the banding reads with
 	for _, pass := range []vmafPass{
-		{model: VMAFModelHDRFHD, modelCAMBI: true, measures: fidelityBanding, pq: true},
-		{model: VMAFModelHDRUHD, modelCAMBI: true, measures: originalBanding, pq: true},
-		{model: VMAFModelHDRFHD, modelCAMBI: true, measures: bothBanding, pq: true},
-		{model: VMAFModelV0FHD, measures: originalBanding, pq: true}, // a model without CAMBI, loaded as is
+		{model: VMAFModelHDRFHD, modelCAMBI: true, measures: fidelityBanding, hdrModel: true, bandingPQ: true},
+		{model: VMAFModelHDRUHD, modelCAMBI: true, measures: originalBanding, hdrModel: true, bandingPQ: true},
+		{model: VMAFModelHDRFHD, modelCAMBI: true, measures: bothBanding, hdrModel: true, bandingPQ: true},
+		{model: VMAFModelHDRFHD, modelCAMBI: true, measures: fidelityBanding, hdrModel: true},
+		{model: VMAFModelV0FHD, measures: originalBanding, hdrModel: true, bandingPQ: true}, // a model without CAMBI, loaded as is
 	} {
 		err := pass.validate()
 		if err == nil || !strings.Contains(err.Error(), "pass of its own") || !strings.Contains(err.Error(), string(pass.model)) {
-			t.Errorf("%+v: want the refusal of a model beside the banding of a PQ pass, got %v", pass, err)
+			t.Errorf("%+v: want the refusal of an HDR model beside the banding, got %v", pass, err)
 		}
 	}
-	// accepted: the banding alone, the scores alone, and both in an SDR pass
+	// accepted: the banding alone, the scores alone, and both beside a model that converts nothing,
+	// the banding read with the PQ transfer or not
 	for _, pass := range []vmafPass{
-		{model: VMAFModelHDRFHD, modelCAMBI: true, measures: banding, pq: true},
-		{model: VMAFModelHDRFHD, modelCAMBI: true, measures: fidelity, pq: true},
-		{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true, Original: true}, pq: true},
+		{model: VMAFModelHDRFHD, modelCAMBI: true, measures: banding, hdrModel: true, bandingPQ: true},
+		{model: VMAFModelHDRFHD, modelCAMBI: true, measures: fidelity, hdrModel: true, bandingPQ: true},
+		{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true, Original: true}, hdrModel: true, bandingPQ: true},
 		{model: VMAFModelFHD, modelCAMBI: true, measures: fidelityBanding},
+		{model: VMAFModelFHD, modelCAMBI: true, measures: fidelityBanding, bandingPQ: true},
 	} {
 		if err := pass.validate(); err != nil {
 			t.Errorf("%+v: %s", pass, err)
 		}
 	}
 	// the report key of the encode's CAMBI follows the transfer the feature reads
-	if key := (vmafPass{measures: banding, pq: true}).bandingEncodeKey(); key != "cambi_ceot_pq_hrs_1080_vlt_0.06" {
+	// alone, not the model
+	if key := (vmafPass{measures: banding, bandingPQ: true}).bandingEncodeKey(); key != "cambi_ceot_pq_hrs_1080_vlt_0.06" {
 		t.Errorf("PQ banding key: got %q", key)
 	}
 	if key := (vmafPass{measures: banding}).bandingEncodeKey(); key != "cambi_hrs_1080_vlt_0.06" {
 		t.Errorf("SDR banding key: got %q", key)
 	}
-	// the split of a PQ computation
+	if key := (vmafPass{model: VMAFModelHDRFHD, measures: banding, hdrModel: true}).bandingEncodeKey(); key != "cambi_hrs_1080_vlt_0.06" {
+		t.Errorf("banding key beside an HDR model, read with BT.1886's transfer: got %q", key)
+	}
+	// the split of a computation, on the HDR model alone
 	for _, tc := range []struct {
 		name   string
 		pass   vmafPass
@@ -63,32 +72,45 @@ func TestVMAFPassPQ(t *testing.T) {
 	}{
 		{
 			name: "fidelity and banding",
-			pass: vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: fidelityBanding, pq: true},
+			pass: vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: fidelityBanding, hdrModel: true, bandingPQ: true},
 			passes: []vmafPass{
-				{model: VMAFModelHDRFHD, modelCAMBI: true, measures: fidelity, pq: true},
-				{model: VMAFModelHDRFHD, modelCAMBI: true, measures: banding, pq: true},
+				{model: VMAFModelHDRFHD, modelCAMBI: true, measures: fidelity, hdrModel: true, bandingPQ: true},
+				{model: VMAFModelHDRFHD, modelCAMBI: true, measures: banding, hdrModel: true, bandingPQ: true},
 			},
 		},
 		{
 			name: "both scores and banding",
-			pass: vmafPass{model: VMAFModelHDRUHD, modelCAMBI: true, measures: bothBanding, pq: true},
+			pass: vmafPass{model: VMAFModelHDRUHD, modelCAMBI: true, measures: bothBanding, hdrModel: true, bandingPQ: true},
 			passes: []vmafPass{
-				{model: VMAFModelHDRUHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true, Original: true}, pq: true},
-				{model: VMAFModelHDRUHD, modelCAMBI: true, measures: banding, pq: true},
+				{model: VMAFModelHDRUHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true, Original: true}, hdrModel: true, bandingPQ: true},
+				{model: VMAFModelHDRUHD, modelCAMBI: true, measures: banding, hdrModel: true, bandingPQ: true},
 			},
 		},
 		{
 			name:   "fidelity alone",
-			pass:   vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: fidelity, pq: true},
-			passes: []vmafPass{{model: VMAFModelHDRFHD, modelCAMBI: true, measures: fidelity, pq: true}},
+			pass:   vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: fidelity, hdrModel: true, bandingPQ: true},
+			passes: []vmafPass{{model: VMAFModelHDRFHD, modelCAMBI: true, measures: fidelity, hdrModel: true, bandingPQ: true}},
 		},
 		{
 			name:   "banding alone",
-			pass:   vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: banding, pq: true},
-			passes: []vmafPass{{model: VMAFModelHDRFHD, modelCAMBI: true, measures: banding, pq: true}},
+			pass:   vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: banding, hdrModel: true, bandingPQ: true},
+			passes: []vmafPass{{model: VMAFModelHDRFHD, modelCAMBI: true, measures: banding, hdrModel: true, bandingPQ: true}},
+		},
+		{
+			name: "an HDR model, the banding read with BT.1886's transfer",
+			pass: vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: fidelityBanding, hdrModel: true},
+			passes: []vmafPass{
+				{model: VMAFModelHDRFHD, modelCAMBI: true, measures: fidelity, hdrModel: true},
+				{model: VMAFModelHDRFHD, modelCAMBI: true, measures: banding, hdrModel: true},
+			},
+		},
+		{
+			name:   "an SDR model, the banding read with the PQ transfer",
+			pass:   vmafPass{model: VMAFModelFHD, modelCAMBI: true, measures: fidelityBanding, bandingPQ: true},
+			passes: []vmafPass{{model: VMAFModelFHD, modelCAMBI: true, measures: fidelityBanding, bandingPQ: true}},
 		},
 	} {
-		passes := tc.pass.splitPQ()
+		passes := tc.pass.split()
 		if !slices.Equal(passes, tc.passes) {
 			t.Errorf("%s: want passes %+v, got %+v", tc.name, tc.passes, passes)
 		}
@@ -135,8 +157,8 @@ const pqBandingReportSample = `{
 // feature, and the merge of the two reports frame by frame, two reports of different lengths, or a
 // banding report holding no banding, refused.
 func TestVMAFReportPQ(t *testing.T) {
-	scoresPass := vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}, pq: true}
-	bandingPass := vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Banding: true}, pq: true}
+	scoresPass := vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}, hdrModel: true, bandingPQ: true}
+	bandingPass := vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Banding: true}, hdrModel: true, bandingPQ: true}
 	scores := decodeSample(t, pqScoresReportSample, scoresPass)
 	banding := decodeSample(t, pqBandingReportSample, bandingPass)
 	if !banding.HasBanding || banding.Frames[1].Banding != (VMAFBanding{Encode: 1, Source: 0.5, Added: 0.5}) ||
@@ -195,14 +217,15 @@ func TestVMAFReportPQ(t *testing.T) {
 	if _, err := mergeVMAFReports(scores, scores); err == nil {
 		t.Error("a banding report holding no banding should be refused")
 	}
-	if path := vmafBandingPQReportPath("/tmp/seg_000001.mkv_vmaf.json"); path != "/tmp/seg_000001.mkv_vmaf_banding_pq.json" {
+	if path := vmafHDRBandingReportPath("/tmp/seg_000001.mkv_vmaf.json"); path != "/tmp/seg_000001.mkv_vmaf_hdr_banding.json" {
 		t.Errorf("unexpected banding report path %q", path)
 	}
 }
 
-// TestVMAFColors checks the colours a PQ pass declares: setparams in its order, a name that can not
-// be handed to setparams refused, the three properties an HDR model needs required, and the range
-// of a probe's pictures limited when none is given.
+// TestVMAFColors checks the colours pictures are declared in for libvmaf: setparams in its order, a
+// name that can not be handed to setparams refused, the three properties an HDR model needs
+// required, the range of a probe's pictures limited when none is given, and a relabel declaring no
+// range.
 func TestVMAFColors(t *testing.T) {
 	if got := VMAFHDRProbeColors.setparams(); got != "setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc" {
 		t.Errorf("unexpected setparams %q", got)
@@ -233,33 +256,38 @@ func TestVMAFColors(t *testing.T) {
 	if got := (VMAFColors{Range: "pc"}).probeTags(); got.Range != "pc" {
 		t.Errorf("the range given should stay, got %+v", got)
 	}
+	relabel := VMAFRelabel{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}
+	if got := relabel.colors(); got != (VMAFColors{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}) {
+		t.Errorf("unexpected colours of a relabel: %+v", got)
+	}
+	if got := relabel.colors().setparams(); got != "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc" {
+		t.Errorf("a relabel declares no range: unexpected setparams %q", got)
+	}
 }
 
-// TestVMAFPQRelabel checks the relabel of each input of a PQ computation: the source's colours, the
-// limited range declared on an input declaring none unless a range is forced or a filter of the
-// input declares its own.
-func TestVMAFPQRelabel(t *testing.T) {
-	triple := VMAFColors{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}
+// TestVMAFRelabel checks the relabel of each input of a computation: the source's primaries,
+// transfer and matrix, each input keeping the range it declares, the limited range declared on an
+// input declaring none unless a filter of the input declares its own.
+func TestVMAFRelabel(t *testing.T) {
+	relabel := VMAFRelabel{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}
+	triple := relabel.colors()
 	for _, tc := range []struct {
-		name    string
-		relabel VMAFColors
-		video   *FFProbeBinaryStream
-		input   vmafInput
-		want    VMAFColors
+		name  string
+		video *FFProbeBinaryStream
+		input vmafInput
+		want  VMAFColors
 	}{
-		{"declaring no range", triple, &FFProbeBinaryStream{}, vmafInput{}, VMAFHDRProbeColors},
-		{"declaring unknown", triple, &FFProbeBinaryStream{ColorRange: "unknown"}, vmafInput{}, VMAFHDRProbeColors},
-		{"declaring limited", triple, &FFProbeBinaryStream{ColorRange: "tv"}, vmafInput{}, triple},
-		{"declaring full", triple, &FFProbeBinaryStream{ColorRange: "pc"}, vmafInput{}, triple},
-		{"not probed", triple, nil, vmafInput{}, triple},
-		{"range forced", VMAFColors{Range: "pc", Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"},
-			&FFProbeBinaryStream{}, vmafInput{}, VMAFColors{Range: "pc", Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}},
-		{"RGB converted", triple, &FFProbeBinaryStream{}, vmafInput{rgbToYUV: YUVMatrixBT2020NC}, triple},
-		{"colours converted", triple, &FFProbeBinaryStream{}, vmafInput{color: "colorspace=all=bt2020"}, triple},
-		{"chroma subsampled", triple, &FFProbeBinaryStream{}, vmafInput{chroma: "scale=out_chroma_loc=left"}, triple},
-		{"repacked", triple, &FFProbeBinaryStream{}, vmafInput{repack: "format=pix_fmts=yuv420p10le"}, VMAFHDRProbeColors},
+		{"declaring no range", &FFProbeBinaryStream{}, vmafInput{}, VMAFHDRProbeColors},
+		{"declaring unknown", &FFProbeBinaryStream{ColorRange: "unknown"}, vmafInput{}, VMAFHDRProbeColors},
+		{"declaring limited", &FFProbeBinaryStream{ColorRange: "tv"}, vmafInput{}, triple},
+		{"declaring full", &FFProbeBinaryStream{ColorRange: "pc"}, vmafInput{}, triple},
+		{"not probed", nil, vmafInput{}, triple},
+		{"RGB converted", &FFProbeBinaryStream{}, vmafInput{rgbToYUV: YUVMatrixBT2020NC}, triple},
+		{"colours converted", &FFProbeBinaryStream{}, vmafInput{color: "colorspace=all=bt2020"}, triple},
+		{"chroma subsampled", &FFProbeBinaryStream{}, vmafInput{chroma: "scale=out_chroma_loc=left"}, triple},
+		{"repacked", &FFProbeBinaryStream{}, vmafInput{repack: "format=pix_fmts=yuv420p10le"}, VMAFHDRProbeColors},
 	} {
-		if got := vmafPQRelabel(tc.relabel, tc.video, tc.input); got != tc.want {
+		if got := vmafRelabel(relabel, tc.video, tc.input); got != tc.want {
 			t.Errorf("%s: want %+v, got %+v", tc.name, tc.want, got)
 		}
 	}
@@ -267,31 +295,42 @@ func TestVMAFPQRelabel(t *testing.T) {
 
 // TestVMAFCAMBIWindowAtDisplaySize checks the window of CAMBI on the pictures an HDR model scales to
 // its display, where its CAMBI computes: the boundaries computed from cambiWindow, a 160-line picture
-// fitting natively up to 1870 samples wide.
+// fitting natively up to 1870 samples wide, the long side scaled rounded down and up, and a model
+// sptenc does not know checked for both displays.
 func TestVMAFCAMBIWindowAtDisplaySize(t *testing.T) {
-	fhd := vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}, pq: true}
-	uhd := vmafPass{model: VMAFModelHDRUHD, modelCAMBI: true, measures: VMAFMeasures{Original: true}, pq: true}
+	fhd := vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}, hdrModel: true, bandingPQ: true}
+	uhd := vmafPass{model: VMAFModelHDRUHD, modelCAMBI: true, measures: VMAFMeasures{Original: true}, hdrModel: true, bandingPQ: true}
+	unknown := vmafPass{model: "hdr_vmaf_v9", modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}, hdrModel: true}
 	for _, tc := range []struct {
 		name                        string
 		pass                        vmafPass
 		width, height               int
 		displayWidth, displayHeight int // the pictures the model computes on, 0 when the error is the native one
+		display                     int // the display of the error
 		fits                        bool
 	}{
-		{"1080-line display, fits", fhd, 1740, 160, 0, 0, true},
-		{"1080-line display, refused", fhd, 1741, 160, 11752, 1080, false},
-		{"1080-line display, portrait", fhd, 160, 1741, 1080, 11752, false},
-		{"2160-line display, fits", uhd, 1720, 160, 0, 0, true},
-		{"2160-line display, refused", uhd, 1721, 160, 23234, 2160, false},
-		{"natively refused first", fhd, 1920, 160, 0, 0, false},
-		{"a 1080p source", fhd, 1920, 1080, 0, 0, true},
-		{"a 320x192 clip", uhd, 320, 192, 0, 0, true},
+		{"1080-line display, fits", fhd, 1740, 160, 0, 0, 0, true},
+		{"1080-line display, refused", fhd, 1741, 160, 11751, 1080, 1080, false},
+		{"1080-line display, portrait", fhd, 160, 1741, 1080, 11751, 1080, false},
+		// 11750.4 samples: fits rounded down, not rounded up
+		{"1080-line display, refused rounded up", fhd, 2448, 225, 11751, 1080, 1080, false},
+		// 11750.6 samples: fits rounded down, not rounded to the nearest
+		{"1080-line display, refused rounded to the nearest", fhd, 2361, 217, 11751, 1080, 1080, false},
+		{"2160-line display, fits", uhd, 1720, 160, 0, 0, 0, true},
+		{"2160-line display, refused", uhd, 1721, 160, 23233, 2160, 2160, false},
+		{"natively refused first", fhd, 1920, 160, 0, 0, 0, false},
+		{"a 1080p source", fhd, 1920, 1080, 0, 0, 0, true},
+		{"a 320x192 clip", uhd, 320, 192, 0, 0, 0, true},
+		// a model sptenc does not know: refused where the stricter of the two displays refuses
+		{"unknown model, fits both displays", unknown, 1720, 160, 0, 0, 0, true},
+		{"unknown model, refused at 2160 lines", unknown, 1721, 160, 23233, 2160, 2160, false},
+		{"unknown model, refused at 1080 lines first", unknown, 1741, 160, 11751, 1080, 1080, false},
 		// not checked at display size: an SDR model, the banding alone (no model loaded), a model
-		// not known to feed on CAMBI, and a model sptenc does not know
-		{"SDR model", vmafPass{model: VMAFModelFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}}, 1741, 160, 0, 0, true},
-		{"banding alone", vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Banding: true}, pq: true}, 1741, 160, 0, 0, true},
-		{"model without CAMBI", vmafPass{model: VMAFModelHDRFHD, measures: VMAFMeasures{Original: true}, pq: true}, 1741, 160, 0, 0, true},
-		{"unknown model", vmafPass{model: "hdr_vmaf_v9", modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}, pq: true}, 1741, 160, 0, 0, true},
+		// not known to feed on CAMBI, and a model not taken for an HDR one
+		{"SDR model", vmafPass{model: VMAFModelFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}}, 1741, 160, 0, 0, 0, true},
+		{"banding alone", vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Banding: true}, hdrModel: true, bandingPQ: true}, 1741, 160, 0, 0, 0, true},
+		{"model without CAMBI", vmafPass{model: VMAFModelHDRFHD, measures: VMAFMeasures{Original: true}, hdrModel: true, bandingPQ: true}, 1741, 160, 0, 0, 0, true},
+		{"unknown model not taken for an HDR one", vmafPass{model: "hdr_vmaf_v9", modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}}, 1741, 160, 0, 0, 0, true},
 	} {
 		err := tc.pass.cambiWindowErrors(tc.width, tc.height)
 		if (err == nil) != tc.fits {
@@ -311,49 +350,110 @@ func TestVMAFCAMBIWindowAtDisplaySize(t *testing.T) {
 			continue
 		}
 		for _, figure := range []string{fmt.Sprintf("%dx%d pictures to %dx%d", tc.width, tc.height, tc.displayWidth, tc.displayHeight),
-			fmt.Sprintf("%d-line display", tc.pass.model.displayHeight()), string(tc.pass.model)} {
+			fmt.Sprintf("%d-line display", tc.display), string(tc.pass.model)} {
 			if !strings.Contains(err.Error(), figure) {
 				t.Errorf("%s: %q missing from the error: %v", tc.name, figure, err)
 			}
 		}
+		if known := tc.pass.model.displayHeight() != 0; known == strings.Contains(err.Error(), "does not know") {
+			t.Errorf("%s: the error should say whether sptenc knows the model's display: %v", tc.name, err)
+		}
 	}
-	// the boundaries hold whichever way libvmaf rounds the long side
+	// the boundaries, whichever way libvmaf rounds the long side
 	for _, tc := range []struct {
 		width, height int
 		fits          bool
-	}{{11745, 1080, true}, {11751, 1080, false}, {11752, 1080, false}, {23220, 2160, true}, {23233, 2160, false}, {23234, 2160, false}} {
+	}{{11750, 1080, true}, {11751, 1080, false}, {23224, 2160, true}, {23225, 2160, false}} {
 		if _, _, _, fits := cambiWindow(tc.width, tc.height); fits != tc.fits {
 			t.Errorf("%dx%d: want fits %t", tc.width, tc.height, tc.fits)
 		}
 	}
-	if w, h := vmafDisplaySize(320, 192, 2160); w != 3600 || h != 2160 {
-		t.Errorf("320x192 to a 2160-line display: got %dx%d", w, h)
+	// through VMAFProbe, before ffmpeg starts (one that does not exist): a model sptenc does not know,
+	// told to be an HDR one, refused at the 2160-line display
+	binary := FFMPEGBinary
+	t.Cleanup(func() { FFMPEGBinary = binary })
+	FFMPEGBinary = filepath.Join(t.TempDir(), "no-ffmpeg")
+	_, err := VMAFProbe(context.Background(), VMAFProbeConfig{Model: "hdr_vmaf_v9", ModelCAMBI: true, Measures: VMAFMeasures{Fidelity: true},
+		HDRModel: true, Width: 1721, Height: 160, Colors: VMAFHDRProbeColors, ReportDir: t.TempDir()})
+	if !errors.Is(err, ErrVMAFCAMBIWindow) || !strings.Contains(err.Error(), "1721x160 pictures to 23233x2160 for a 2160-line display") {
+		t.Errorf("an HDR model sptenc does not know, at 1721x160: want the refusal at the 2160-line display, got %v", err)
+	}
+	// the sizes scaled to a display: one when whole, rounded down then up otherwise
+	for _, tc := range []struct {
+		width, height, display int
+		sizes                  [][2]int
+	}{
+		{320, 192, 2160, [][2]int{{3600, 2160}}},
+		{2448, 225, 1080, [][2]int{{11750, 1080}, {11751, 1080}}},
+		{2361, 217, 1080, [][2]int{{11750, 1080}, {11751, 1080}}},
+		{217, 2361, 1080, [][2]int{{1080, 11750}, {1080, 11751}}},
+		{1741, 160, 1080, [][2]int{{11751, 1080}, {11752, 1080}}},
+	} {
+		if got := vmafDisplaySizes(tc.width, tc.height, tc.display); !slices.Equal(got, tc.sizes) {
+			t.Errorf("%dx%d to a %d-line display: want %v, got %v", tc.width, tc.height, tc.display, tc.sizes, got)
+		}
 	}
 }
 
-// Lines of ffmpeg's master build of 2026-12 (N-130592) and of 9.0.2, written by the probe of
-// hdr_vmaf_v1.1.8_3d0h on testsrc2 pictures of 320x192, given to fakeFFmpegFail.
+// The whole error outputs of ffmpeg's master build of 2026-12 (N-130592) and of 9.0.2, written by the
+// probe of hdr_vmaf_v1.1.8_3d0h on testsrc2 pictures of 1920x1080, given to fakeFFmpegFail, but
+// where said otherwise.
 const (
-	hdrUnavailableOutput = "[Parsed_libvmaf_3 @ 0x5e8e7c01b600] could not load libvmaf model with version: hdr_vmaf_v1.1.8_3d0h\n" +
-		"[AVFilterGraph @ 0x5e8e7c01a540] Error initializing filters\nError : Invalid argument\n"
+	// 9.0.2, whose libvmaf has no HDR model
+	hdrUnavailableOutput = "[Parsed_libvmaf_3 @ 0x634015426540] could not load libvmaf model with version: hdr_vmaf_v1.1.8_3d0h\n" +
+		"[AVFilterGraph @ 0x634015424b40] Error initializing filters\n" +
+		"Error : Invalid argument\n"
+	// the master build, pictures declaring no colours
 	hdrUntaggedOutput = "libvmaf ERROR the model requires source colorimetry, but the reference picture has unspecified: range primaries trc matrix. " +
 		"Set --color_range_ref, --color_primaries_ref, --color_trc_ref and --color_matrix_ref (--color_*_dist for the distorted input) on the CLI, or VmafPicture.color in the library.\n" +
-		"[Parsed_libvmaf_2 @ 0x794dfc003840] problem during vmaf_read_pictures.\n" +
-		"[fc#0 @ 0x5a49643abbc0] Error while filtering: Invalid argument\n"
+		"[Parsed_libvmaf_2 @ 0x713aa0003840] problem during vmaf_read_pictures.\n" +
+		"[fc#0 @ 0x5f0861affc40] Error while filtering: Invalid argument\n" +
+		"libvmaf ERROR vmaf_predict_score_at_index(): no feature 'cambi_ceot_pq_hrs_1080_cmxv_17_vlt_0.06' at index 0\n" +
+		"[Parsed_libvmaf_2 @ 0x713aa0003840] problem getting pooled vmaf score.\n" +
+		"[fc#0 @ 0x5f0861affc40] Task finished with error: Invalid argument\n" +
+		"[vost#0:0/wrapped_avframe @ 0x5f0861b09b00] [enc:wrapped_avframe @ 0x5f0861b09f00] Could not open encoder before EOF\n" +
+		"[vost#0:0/wrapped_avframe @ 0x5f0861b09b00] Task finished with error: Invalid argument\n" +
+		"[fc#0 @ 0x5f0861affc40] Terminating thread with error: Invalid argument\n" +
+		"[vost#0:0/wrapped_avframe @ 0x5f0861b09b00] Terminating thread with error: Invalid argument\n" +
+		"[out#0/null @ 0x5f0861b09740] Nothing was written into output file, because at least one of its streams received no packets.\n"
+	// the master build, pictures declaring the smpte431 primaries
 	hdrPrimariesOutput = "libvmaf ERROR the model requires source colorimetry, but the reference picture has unspecified: primaries. " +
 		"Set --color_range_ref, --color_primaries_ref, --color_trc_ref and --color_matrix_ref (--color_*_dist for the distorted input) on the CLI, or VmafPicture.color in the library.\n" +
-		"[Parsed_libvmaf_3 @ 0x7252dc003f00] problem during vmaf_read_pictures.\n"
-	// read in libvmaf's master (picture.c), not run
+		"[Parsed_libvmaf_3 @ 0x769604003f40] problem during vmaf_read_pictures.\n" +
+		"[fc#0 @ 0x592f707b0b80] Error while filtering: Invalid argument\n" +
+		"libvmaf ERROR vmaf_predict_score_at_index(): no feature 'cambi_ceot_pq_hrs_1080_cmxv_17_vlt_0.06' at index 0\n" +
+		"[Parsed_libvmaf_3 @ 0x769604003f40] problem getting pooled vmaf score.\n" +
+		"[fc#0 @ 0x592f707b0b80] Task finished with error: Invalid argument\n" +
+		"[fc#0 @ 0x592f707b0b80] Terminating thread with error: Invalid argument\n" +
+		"[vost#0:0/wrapped_avframe @ 0x592f707bb000] [enc:wrapped_avframe @ 0x592f707bb440] Could not open encoder before EOF\n" +
+		"[vost#0:0/wrapped_avframe @ 0x592f707bb000] Task finished with error: Invalid argument\n" +
+		"[vost#0:0/wrapped_avframe @ 0x592f707bb000] Terminating thread with error: Invalid argument\n" +
+		"[out#0/null @ 0x592f707b1cc0] Nothing was written into output file, because at least one of its streams received no packets.\n"
+	// libvmaf's line read in its master (picture.c), not run: the rest is the master build's output
+	// of the pictures declaring no colours
 	hdrWithoutZimgOutput = "libvmaf ERROR libvmaf was built without zimg support (configure with -Denable_zimg=true)\n" +
-		"[Parsed_libvmaf_3 @ 0x7252dc003f00] problem during vmaf_read_pictures.\n"
-	hdrOtherOutput = "[Parsed_libvmaf_3 @ 0x7252dc003f00] problem during vmaf_read_pictures.\n" +
-		"[fc#0 @ 0x5af5218e5b40] Error while filtering: Invalid argument\n"
+		"[Parsed_libvmaf_2 @ 0x713aa0003840] problem during vmaf_read_pictures.\n" +
+		"[fc#0 @ 0x5f0861affc40] Error while filtering: Invalid argument\n" +
+		"[out#0/null @ 0x5f0861b09740] Nothing was written into output file, because at least one of its streams received no packets.\n"
+	// the master build, a model option libvmaf refuses (cambi.cambi_max_val=foo): no line of
+	// libvmaf's
+	hdrOptionOutput = "[Parsed_libvmaf_3 @ 0x56e1c7c3c8c0] problem during vmaf_use_features_from_model\n" +
+		"[AVFilterGraph @ 0x56e1c7c3b580] Error initializing filters\n" +
+		"Error : Invalid argument\n"
+	// written for the test: a line of libvmaf's that is none of the above, before the master build's
+	// lines of a failed pass
+	hdrOtherOutput = "[Parsed_libvmaf_2 @ 0x713aa0003840] problem during vmaf_read_pictures.\n" +
+		"libvmaf ERROR an error of libvmaf's\n" +
+		"[fc#0 @ 0x5f0861affc40] Error while filtering: Invalid argument\n" +
+		"libvmaf ERROR vmaf_predict_score_at_index(): no feature 'cambi_ceot_pq_hrs_1080_cmxv_17_vlt_0.06' at index 0\n" +
+		"[out#0/null @ 0x5f0861b09740] Nothing was written into output file, because at least one of its streams received no packets.\n"
 )
 
 // TestVMAFHDRModelError checks what a failed probe of an HDR model is said to be, from ffmpeg's
-// error output (a fake ffmpeg printing the lines of the real ones and exiting with their status):
-// the model unknown to libvmaf, the colours not passed to libvmaf, a value libvmaf does not take,
-// libvmaf built without zimg, and anything else, by its last line.
+// error output (a fake ffmpeg printing the whole outputs of the real ones and exiting with their
+// status): the model unknown to libvmaf, the colours not passed to libvmaf, a value libvmaf does not
+// take, libvmaf built without zimg, and anything else, by libvmaf's first error line, or ffmpeg's
+// first line when libvmaf printed none. The sentence names no model: the caller does.
 func TestVMAFHDRModelError(t *testing.T) {
 	smpte431 := VMAFColors{Range: "tv", Primaries: "smpte431", Transfer: "smpte2084", Matrix: "bt2020nc"}
 	for _, tc := range []struct {
@@ -364,23 +464,25 @@ func TestVMAFHDRModelError(t *testing.T) {
 		sentence string
 	}{
 		{"model unknown", hdrUnavailableOutput, VMAFHDRProbeColors, ErrVMAFModelUnavailable,
-			"this ffmpeg's libvmaf has no HDR model (hdr_vmaf_v1.1.8_3d0h): HDR sources need an ffmpeg built from its master after 2026-10-27, " +
+			"this ffmpeg's libvmaf has no HDR model: HDR sources need an ffmpeg built from its master after 2026-10-27, " +
 				"whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR sources work with this ffmpeg"},
 		{"colours not passed", hdrUntaggedOutput, VMAFHDRProbeColors, ErrVMAFColorimetry,
 			"this ffmpeg's libvmaf filter does not pass the frames' colours to libvmaf: HDR sources need an ffmpeg built from its master after 2026-10-27, " +
 				"whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR sources work with this ffmpeg"},
 		{"primaries not taken", hdrPrimariesOutput, smpte431, ErrVMAFColorimetry,
-			"libvmaf does not take this source's primaries (smpte431), which the HDR model hdr_vmaf_v1.1.8_3d0h converts its pictures from"},
+			"libvmaf does not take this source's primaries (smpte431), which the HDR model converts its pictures from"},
 		{"without zimg", hdrWithoutZimgOutput, VMAFHDRProbeColors, ErrVMAFWithoutZimg,
 			"this ffmpeg's libvmaf was built without zimg, which the HDR models need"},
+		{"a model option refused", hdrOptionOutput, VMAFHDRProbeColors, nil,
+			"libvmaf can not run the HDR model: [Parsed_libvmaf_3 @ 0x56e1c7c3c8c0] problem during vmaf_use_features_from_model"},
 		{"anything else", hdrOtherOutput, VMAFHDRProbeColors, nil,
-			"libvmaf can not run the HDR model hdr_vmaf_v1.1.8_3d0h: [fc#0 @ 0x5af5218e5b40] Error while filtering: Invalid argument"},
+			"libvmaf can not run the HDR model: libvmaf ERROR an error of libvmaf's"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			useFakeFFmpeg(t, fakeFFmpegFail, "")
 			t.Setenv(fakeFFmpegStderrEnv, tc.output)
 			_, err := VMAFProbe(context.Background(), VMAFProbeConfig{Model: VMAFModelHDRFHD, Measures: VMAFMeasures{Original: true},
-				Width: 320, Height: 192, PQ: true, Colors: tc.colors, ReportDir: t.TempDir()})
+				Width: 320, Height: 192, Colors: tc.colors, ReportDir: t.TempDir()})
 			if err == nil {
 				t.Fatal("the probe should fail")
 			}
@@ -389,7 +491,7 @@ func TestVMAFHDRModelError(t *testing.T) {
 					t.Errorf("errors.Is(%v): want %t, got %v", sentinel, sentinel == tc.sentinel, err)
 				}
 			}
-			explained := VMAFHDRModelError(VMAFModelHDRFHD, tc.colors.probeTags(), err)
+			explained := VMAFHDRModelError(tc.colors.probeTags(), err)
 			if explained.Error() != tc.sentence {
 				t.Errorf("want\n%s\ngot\n%s", tc.sentence, explained)
 			}
@@ -411,10 +513,13 @@ func TestVMAFHDRModelError(t *testing.T) {
 	}
 }
 
-// TestVMAFComputePQPasses checks the two passes of a PQ computation asked for a score and the
-// banding, through a fake ffmpeg: the scores with the model then the banding alone, read with the
-// PQ transfer, each input relabelled with the source's colours, the second report written apart, the
-// two merged, and the progress of each pass reported from its first frame.
+// TestVMAFComputePQPasses checks the passes of a computation asked for a score and the banding,
+// through a fake ffmpeg: with an HDR model, the scores with the model then the banding alone, read
+// with the PQ transfer, each input relabelled with the source's colours, the second report written
+// apart, the two merged, and the progress of each pass reported from its first frame; with an HDR
+// model and the banding read with BT.1886's transfer, the same two passes, the banding without the PQ
+// transfer; with an SDR model and the banding read with the PQ transfer, one pass, its matrix
+// relabelled unspecified.
 func TestVMAFComputePQPasses(t *testing.T) {
 	dir := t.TempDir()
 	for name, content := range map[string]string{fakePassesScores: pqScoresReportSample, fakePassesBanding: pqBandingReportSample} {
@@ -431,7 +536,7 @@ func TestVMAFComputePQPasses(t *testing.T) {
 		ReferencePath: filepath.Join(dir, "reference.mkv"), DistortedPath: filepath.Join(dir, "distorted.mkv"),
 		InputFrameRate: "24", NbFrames: fakePassesFrames, ReportPath: reportPath,
 		Model: VMAFModelHDRFHD, ModelCAMBI: true, Measures: VMAFMeasures{Fidelity: true, Banding: true},
-		PQ: true, Relabel: VMAFColors{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"},
+		HDRModel: true, BandingPQ: true, Relabel: VMAFRelabel{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"},
 		Debug:             func(msg string) { commands = append(commands, msg) },
 		FFMPEGStatsReport: func(stats ProgressStats) { frames = append(frames, stats.CurrentFrame) },
 	})
@@ -456,13 +561,13 @@ func TestVMAFComputePQPasses(t *testing.T) {
 	for i, want := range []string{
 		`libvmaf=model=version=hdr_vmaf_v1.1.8_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=` + adaptVMAFPath(reportPath) + ":",
 		`libvmaf=model=:feature=name=cambi\\:full_ref=true\\:cambi_high_res_speedup=1080\\:cambi_vis_lum_threshold=0.06\\:cambi_eotf=pq:log_fmt=json:log_path=` +
-			adaptVMAFPath(vmafBandingPQReportPath(reportPath)) + ":",
+			adaptVMAFPath(vmafHDRBandingReportPath(reportPath)) + ":",
 	} {
 		if !strings.Contains(lines[i], want) || !strings.Contains(lines[i], relabel) || !strings.Contains(lines[i], strings.Replace(relabel, "distorted", "reference", 1)) {
 			t.Errorf("pass %d: want %s and the relabel of both inputs, got\n%s", i+1, want, lines[i])
 		}
 	}
-	for _, path := range []string{reportPath, vmafBandingPQReportPath(reportPath)} {
+	for _, path := range []string{reportPath, vmafHDRBandingReportPath(reportPath)} {
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("a report is missing: %s", err)
 		}
@@ -481,7 +586,7 @@ func TestVMAFComputePQPasses(t *testing.T) {
 		ReferencePath: filepath.Join(dir, "reference.mkv"), DistortedPath: filepath.Join(dir, "distorted.mkv"),
 		InputFrameRate: "24", NbFrames: fakePassesFrames, ReportPath: reportPath,
 		Model: VMAFModelHDRFHD, ModelCAMBI: true, Measures: VMAFMeasures{Fidelity: true},
-		PQ: true, Relabel: VMAFHDRProbeColors,
+		HDRModel: true, BandingPQ: true, Relabel: VMAFRelabel{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"},
 		Debug: func(msg string) { commands = append(commands, msg) },
 	}); err != nil || len(commands) != 1 {
 		t.Errorf("the scores alone: want one pass, got %d (%v)", len(commands), err)
@@ -490,9 +595,70 @@ func TestVMAFComputePQPasses(t *testing.T) {
 		ReferencePath: filepath.Join(dir, "reference.mkv"), DistortedPath: filepath.Join(dir, "distorted.mkv"),
 		InputFrameRate: "24", NbFrames: fakePassesFrames, ReportPath: reportPath,
 		Model: VMAFModelHDRFHD, ModelCAMBI: true, Measures: VMAFMeasures{Fidelity: true},
-		PQ: true, Relabel: VMAFColors{Primaries: "bt2020", Transfer: "smpte2084"},
+		HDRModel: true, BandingPQ: true, Relabel: VMAFRelabel{Primaries: "bt2020", Transfer: "smpte2084"},
 	}); err == nil || !strings.Contains(err.Error(), "relabel") {
 		t.Errorf("a relabel without a matrix: want a refusal, got %v", err)
+	}
+	// each setting apart: an HDR model with the banding read with BT.1886's transfer, then an SDR
+	// model with the banding read with the PQ transfer
+	for _, tc := range []struct {
+		name     string
+		config   VMAFComputeConfig
+		graphs   []string
+		absent   string
+		relabels bool
+	}{
+		{
+			name: "an HDR model, the banding read with BT.1886's transfer",
+			config: VMAFComputeConfig{Model: VMAFModelHDRFHD, ModelCAMBI: true, Measures: VMAFMeasures{Fidelity: true, Banding: true},
+				HDRModel: true, Relabel: VMAFRelabel{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}},
+			graphs: []string{
+				`libvmaf=model=version=hdr_vmaf_v1.1.8_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=` + adaptVMAFPath(reportPath) + ":",
+				`libvmaf=model=:feature=name=cambi\\:full_ref=true\\:cambi_high_res_speedup=1080\\:cambi_vis_lum_threshold=0.06:log_fmt=json:log_path=` +
+					adaptVMAFPath(vmafHDRBandingReportPath(reportPath)) + ":",
+			},
+			absent:   "cambi_eotf",
+			relabels: true,
+		},
+		{
+			name: "an SDR model, the banding read with the PQ transfer",
+			config: VMAFComputeConfig{Model: VMAFModelFHD, ModelCAMBI: true, Measures: VMAFMeasures{Fidelity: true, Banding: true},
+				BandingPQ: true},
+			graphs: []string{
+				`libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:feature=name=cambi\\:full_ref=true\\:cambi_high_res_speedup=1080\\:cambi_vis_lum_threshold=0.06\\:cambi_eotf=pq:log_fmt=json:log_path=` +
+					adaptVMAFPath(reportPath) + ":",
+			},
+			absent: "color_primaries",
+		},
+	} {
+		if err := os.Remove(filepath.Join(dir, fakePassesGraphs)); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		config := tc.config
+		config.ReferencePath, config.DistortedPath = filepath.Join(dir, "reference.mkv"), filepath.Join(dir, "distorted.mkv")
+		config.InputFrameRate, config.NbFrames, config.ReportPath = "24", fakePassesFrames, reportPath
+		// the reports of the fake hold the PQ key of the banding, and the scores alone: the second
+		// pass of the first case is read on the key of BT.1886's transfer, the one pass of the second
+		// on the banding, so both fail once their graphs are written
+		if _, err := VMAFCompute(context.Background(), config); err == nil || !strings.Contains(err.Error(), "cambi_hrs_1080_vlt_0.06") &&
+			len(tc.graphs) == 2 {
+			t.Errorf("%s: want the report read on the key of BT.1886's transfer, got %v", tc.name, err)
+		}
+		graphs, err := os.ReadFile(filepath.Join(dir, fakePassesGraphs))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(graphs)), "\n")
+		if len(lines) != len(tc.graphs) {
+			t.Errorf("%s: want %d passes, got:\n%s", tc.name, len(tc.graphs), graphs)
+			continue
+		}
+		for i, want := range tc.graphs {
+			if !strings.Contains(lines[i], want) || strings.Contains(lines[i], tc.absent) ||
+				strings.Contains(lines[i], relabel) != tc.relabels {
+				t.Errorf("%s, pass %d: want %s, without %s, relabelled %t, got\n%s", tc.name, i+1, want, tc.absent, tc.relabels, lines[i])
+			}
+		}
 	}
 }
 
@@ -500,9 +666,11 @@ func TestVMAFComputePQPasses(t *testing.T) {
  * Against the real ffmpeg
  */
 
-// hdrTools skips the test when ffmpeg or ffprobe is missing, or when ffmpeg can not run the HDR
-// models: no tagged release of libvmaf holds them, and no release branch of ffmpeg read, up to 9.1,
-// passes the colours of the frames to libvmaf (see VMAFHDRModelError).
+// hdrTools skips the test when ffmpeg or ffprobe is missing, or when the libvmaf of ffmpeg has no HDR
+// model (ErrVMAFModelUnavailable): no tagged release of libvmaf holds them. Any other failure of the
+// probe of an HDR model on pictures declaring PQ's colours fails the test: an ffmpeg whose libvmaf
+// has the HDR models and refuses those pictures is what the test is there to catch, not a missing
+// tool.
 func hdrTools(t *testing.T) {
 	t.Helper()
 	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
@@ -510,9 +678,14 @@ func hdrTools(t *testing.T) {
 			t.Skipf("%s not found: %s", bin, err)
 		}
 	}
-	if _, err := VMAFProbe(context.Background(), VMAFProbeConfig{Model: VMAFModelHDRFHD, Measures: VMAFMeasures{Original: true},
-		Width: 320, Height: 192, PQ: true, Colors: VMAFHDRProbeColors, ReportDir: t.TempDir()}); err != nil {
-		t.Skipf("%s can not run the HDR models: %s", FFMPEGBinary, VMAFHDRModelError(VMAFModelHDRFHD, VMAFHDRProbeColors, err))
+	_, err := VMAFProbe(context.Background(), VMAFProbeConfig{Model: VMAFModelHDRFHD, Measures: VMAFMeasures{Original: true},
+		Width: 320, Height: 192, Colors: VMAFHDRProbeColors, ReportDir: t.TempDir()})
+	switch {
+	case errors.Is(err, ErrVMAFModelUnavailable):
+		t.Skipf("%s has no HDR model: %s", FFMPEGBinary, VMAFHDRModelError(VMAFHDRProbeColors, err))
+	case err != nil:
+		t.Fatalf("%s has the HDR models and can not run them on pictures declaring %+v: %s", FFMPEGBinary, VMAFHDRProbeColors,
+			VMAFHDRModelError(VMAFHDRProbeColors, err))
 	}
 }
 
@@ -550,7 +723,7 @@ func TestVMAFComputePQ(t *testing.T) {
 	report, err := VMAFCompute(ctx, VMAFComputeConfig{
 		ReferencePath: clip, DistortedPath: clip, InputFrameRate: "24", NbFrames: 6, ReportPath: reportPath,
 		Model: VMAFModelHDRUHD, ModelCAMBI: true, Measures: VMAFMeasures{Fidelity: true, Banding: true},
-		PQ: true, Relabel: VMAFColors{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"},
+		HDRModel: true, BandingPQ: true, Relabel: VMAFRelabel{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"},
 		Debug: func(msg string) { commands = append(commands, msg) },
 	})
 	if err != nil {
@@ -568,7 +741,7 @@ func TestVMAFComputePQ(t *testing.T) {
 			t.Errorf("frame %d: want 100 and no banding added, got %+v", i, frame)
 		}
 	}
-	if _, err := os.Stat(vmafBandingPQReportPath(reportPath)); err != nil {
+	if _, err := os.Stat(vmafHDRBandingReportPath(reportPath)); err != nil {
 		t.Errorf("the report of the banding pass is missing: %s", err)
 	}
 }
@@ -591,7 +764,7 @@ func TestVMAFComputePQRelabel(t *testing.T) {
 			ReferencePath: source, DistortedPath: encode, InputFrameRate: "24", NbFrames: 6,
 			ReportPath: filepath.Join(dir, primaries+"_vmaf.json"),
 			Model:      VMAFModelHDRFHD, ModelCAMBI: true, Measures: VMAFMeasures{Fidelity: true},
-			PQ: true, Relabel: VMAFColors{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"},
+			HDRModel: true, Relabel: VMAFRelabel{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -609,6 +782,50 @@ func TestVMAFComputePQRelabel(t *testing.T) {
 	}
 }
 
+// TestVMAFComputePQFullRangeMaster checks that each input of a computation is read in its own range:
+// a full range PQ source against its master, which is limited range (see FFV1VideoMaster), scores 100
+// on every frame with hdr_vmaf_v1.1.8_3d0h, the two relabelled with the source's primaries, transfer
+// and matrix alone, as the final VMAF of an encode scores its encodes against the source.
+func TestVMAFComputePQFullRangeMaster(t *testing.T) {
+	hdrTools(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source.mkv")
+	if output, err := exec.CommandContext(ctx, FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=320x192:rate=24:duration=0.25",
+		"-vf", "scale=out_range=pc:out_color_matrix=bt2020nc,format=yuv420p10le,setparams=range=pc:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc",
+		"-color_range", "pc", "-c:v", "ffv1", source).CombinedOutput(); err != nil {
+		t.Fatalf("failed to write %s: %s\n%s", source, err, output)
+	}
+	if video := probeVideo(t, ctx, source); video.ColorRange != "pc" || video.ColorTransfer != "smpte2084" {
+		t.Fatalf("the source does not declare the full range and PQ: %+v", video)
+	}
+	master := filepath.Join(dir, "master.mkv")
+	if err := FFV1VideoMaster(ctx, FFV1VideoMasterConfig{InputFilePath: source, OutputFilePath: master}); err != nil {
+		t.Fatal(err)
+	}
+	if video := probeVideo(t, ctx, master); video.ColorRange != "tv" {
+		t.Fatalf("the master should be limited range: %+v", video)
+	}
+	report, err := VMAFCompute(ctx, VMAFComputeConfig{
+		ReferencePath: source, DistortedPath: master, InputFrameRate: "24", NbFrames: 6,
+		ReportPath: filepath.Join(dir, "master_vmaf.json"),
+		Model:      VMAFModelHDRFHD, ModelCAMBI: true, Measures: VMAFMeasures{Fidelity: true},
+		HDRModel: true, Relabel: VMAFRelabel{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Frames) != 6 {
+		t.Fatalf("want 6 frames, got %d", len(report.Frames))
+	}
+	for i, frame := range report.Frames {
+		if frame.Fidelity != 100 {
+			t.Errorf("frame %d: want 100, got %v", i, frame.Fidelity)
+		}
+	}
+}
+
 // TestVMAFProbePQ runs the probes of an HDR model for real on pictures declaring colours: the
 // primaries libvmaf takes scored, smpte431 refused for what it is, and both HDR models found to feed
 // on CAMBI and to take its clip.
@@ -619,18 +836,18 @@ func TestVMAFProbePQ(t *testing.T) {
 	for _, primaries := range []string{"bt2020", "bt709", "smpte432"} {
 		colors := VMAFColors{Primaries: primaries, Transfer: "smpte2084", Matrix: "bt2020nc"}
 		if _, err := VMAFProbe(ctx, VMAFProbeConfig{Model: VMAFModelHDRFHD, Measures: VMAFMeasures{Original: true},
-			Width: 320, Height: 192, PQ: true, Colors: colors, ReportDir: dir}); err != nil {
+			Width: 320, Height: 192, Colors: colors, ReportDir: dir}); err != nil {
 			t.Errorf("primaries %s: %s", primaries, err)
 		}
 	}
 	smpte431 := VMAFColors{Primaries: "smpte431", Transfer: "smpte2084", Matrix: "bt2020nc"}
 	_, err := VMAFProbe(ctx, VMAFProbeConfig{Model: VMAFModelHDRFHD, Measures: VMAFMeasures{Original: true},
-		Width: 320, Height: 192, PQ: true, Colors: smpte431, ReportDir: dir})
+		Width: 320, Height: 192, Colors: smpte431, ReportDir: dir})
 	if !errors.Is(err, ErrVMAFColorimetry) {
 		t.Fatalf("primaries smpte431: want ErrVMAFColorimetry, got %v", err)
 	}
-	if want := "libvmaf does not take this source's primaries (smpte431), which the HDR model hdr_vmaf_v1.1.8_3d0h converts its pictures from"; VMAFHDRModelError(VMAFModelHDRFHD, smpte431.probeTags(), err).Error() != want {
-		t.Errorf("want\n%s\ngot\n%s", want, VMAFHDRModelError(VMAFModelHDRFHD, smpte431.probeTags(), err))
+	if want := "libvmaf does not take this source's primaries (smpte431), which the HDR model converts its pictures from"; VMAFHDRModelError(smpte431.probeTags(), err).Error() != want {
+		t.Errorf("want\n%s\ngot\n%s", want, VMAFHDRModelError(smpte431.probeTags(), err))
 	}
 	// declaring nothing, as the probes of SDR models do
 	if _, err := VMAFProbe(ctx, VMAFProbeConfig{Model: VMAFModelHDRFHD, Measures: VMAFMeasures{Original: true},
@@ -638,14 +855,14 @@ func TestVMAFProbePQ(t *testing.T) {
 		t.Errorf("pictures declaring no colours: want ErrVMAFColorimetry, got %v", err)
 	}
 	for _, model := range VMAFHDRModels {
-		modelCAMBI, err := VMAFCAMBIProbe(ctx, VMAFCAMBIProbeConfig{Model: model, PQ: true, Colors: VMAFHDRProbeColors, ReportDir: dir})
+		modelCAMBI, err := VMAFCAMBIProbe(ctx, VMAFCAMBIProbeConfig{Model: model, Colors: VMAFHDRProbeColors, ReportDir: dir})
 		if err != nil || !modelCAMBI {
 			t.Errorf("%s should feed on CAMBI and take its clip: %t, %v", model, modelCAMBI, err)
 		}
 	}
 	// the banding probe of a PQ run, which loads no model
 	if _, err := VMAFProbe(ctx, VMAFProbeConfig{Model: VMAFModelHDRFHD, ModelCAMBI: true, Measures: VMAFMeasures{Banding: true},
-		Width: 320, Height: 192, PQ: true, Colors: VMAFHDRProbeColors, ReportDir: dir}); err != nil {
+		Width: 320, Height: 192, Colors: VMAFHDRProbeColors, ReportDir: dir}); err != nil {
 		t.Errorf("the PQ banding probe: %s", err)
 	}
 }

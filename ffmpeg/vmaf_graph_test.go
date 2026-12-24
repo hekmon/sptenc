@@ -195,7 +195,7 @@ func TestVMAFProbeGraph(t *testing.T) {
 }
 
 // vmafComputeGraphPQCases are the filter graphs of VMAFCompute passes of a PQ computation, on 8
-// threads: each input relabelled last with the colours of the source (see vmafPQRelabel), the
+// threads: each input relabelled last with the colours of the source (see vmafRelabel), the
 // unspecified matrix before any conversion kept, and the banding read with the PQ transfer in a pass
 // loading no model.
 var vmafComputeGraphPQCases = []struct {
@@ -208,14 +208,14 @@ var vmafComputeGraphPQCases = []struct {
 		name:      "score",
 		distorted: vmafInput{relabel: VMAFHDRProbeColors},
 		reference: vmafInput{relabel: VMAFHDRProbeColors},
-		pass:      vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}, pq: true},
+		pass:      vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}, hdrModel: true, bandingPQ: true},
 		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc[reference];[distorted][reference]libvmaf=model=version=hdr_vmaf_v1.1.8_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
 		name:      "banding",
 		distorted: vmafInput{relabel: VMAFHDRProbeColors},
 		reference: vmafInput{relabel: VMAFHDRProbeColors},
-		pass:      vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Banding: true}, pq: true},
+		pass:      vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Banding: true}, hdrModel: true, bandingPQ: true},
 		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc[reference];[distorted][reference]libvmaf=model=:feature=name=cambi\\:full_ref=true\\:cambi_high_res_speedup=1080\\:cambi_vis_lum_threshold=0.06\\:cambi_eotf=pq:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
@@ -223,7 +223,7 @@ var vmafComputeGraphPQCases = []struct {
 		name:      "range undeclared on the reference",
 		distorted: vmafInput{relabel: VMAFColors{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}},
 		reference: vmafInput{relabel: VMAFHDRProbeColors},
-		pass:      vmafPass{model: VMAFModelHDRUHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true, Original: true}, pq: true},
+		pass:      vmafPass{model: VMAFModelHDRUHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true, Original: true}, hdrModel: true, bandingPQ: true},
 		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc[reference];[distorted][reference]libvmaf=model=version=hdr_vmaf_v1.1.8_1d5h_2160\\:cambi.cambi_max_val=0\\:name=fidelity|version=hdr_vmaf_v1.1.8_1d5h_2160\\:name=original:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
@@ -232,7 +232,7 @@ var vmafComputeGraphPQCases = []struct {
 		name:      "RGB reference",
 		distorted: vmafInput{relabel: VMAFColors{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}},
 		reference: vmafInput{rgbToYUV: YUVMatrixBT2020NC, relabel: VMAFColors{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}},
-		pass:      vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}, pq: true},
+		pass:      vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}, hdrModel: true, bandingPQ: true},
 		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,scale=out_color_matrix=bt2020nc:out_range=tv:out_chroma_loc=left,format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc[reference];[distorted][reference]libvmaf=model=version=hdr_vmaf_v1.1.8_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 }
@@ -272,7 +272,7 @@ func TestVMAFProbeGraphPQ(t *testing.T) {
 		},
 		{
 			name:  "VMAFProbe, banding",
-			pass:  vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Banding: true}, pq: true},
+			pass:  vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Banding: true}, hdrModel: true, bandingPQ: true},
 			tags:  VMAFColors{Range: "pc", Primaries: "smpte432", Transfer: "smpte2084", Matrix: "bt709"},
 			graph: `[0:V:0]format=yuv420p10le,setparams=range=pc:color_primaries=smpte432:color_trc=smpte2084:colorspace=bt709,split[distorted][reference];[distorted][reference]libvmaf=model=:feature=name=cambi\\:full_ref=true\\:cambi_high_res_speedup=1080\\:cambi_vis_lum_threshold=0.06\\:cambi_eotf=pq:log_fmt=json:log_path=/tmp/sptenc-vmaf-probe-1.json:n_threads=1`,
 		},

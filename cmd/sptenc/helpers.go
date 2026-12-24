@@ -280,16 +280,16 @@ func checkLibVMAF(ctx context.Context, cmd *cli.Command) (context.Context, error
 			if _, err = ffmpeg.VMAFProbe(ctx, ffmpeg.VMAFProbeConfig{
 				Model:     model,
 				Measures:  ffmpeg.VMAFMeasures{Original: true},
-				PQ:        true,
+				HDRModel:  true,
 				Colors:    ffmpeg.VMAFHDRProbeColors,
 				ReportDir: cmd.String(tmpDirFlagName),
 			}); err != nil {
 				return ctx, fmt.Errorf("the VMAF model %s forced by --%s refuses pictures declaring no colours, as an HDR model does, and %w",
-					model, vmafModelFlagName, ffmpeg.VMAFHDRModelError(model, ffmpeg.VMAFHDRProbeColors, err))
+					model, vmafModelFlagName, ffmpeg.VMAFHDRModelError(ffmpeg.VMAFHDRProbeColors, err))
 			}
 			return context.WithValue(ctx, hdrModelKey{}, model), nil
 		case errors.Is(err, ffmpeg.ErrVMAFModelUnavailable) && model.IsHDR():
-			return ctx, fmt.Errorf("the VMAF model %s forced by --%s: %w", model, vmafModelFlagName, ffmpeg.VMAFHDRModelError(model, ffmpeg.VMAFHDRProbeColors, err))
+			return ctx, fmt.Errorf("the VMAF model %s forced by --%s: %w", model, vmafModelFlagName, ffmpeg.VMAFHDRModelError(ffmpeg.VMAFHDRProbeColors, err))
 		case errors.Is(err, ffmpeg.ErrVMAFModelUnavailable) && forced != "":
 			return ctx, fmt.Errorf("the libvmaf of this ffmpeg build does not know the VMAF model %s forced by --%s: check its name, or the version of libvmaf (run 'sptenc check' for details)",
 				model, vmafModelFlagName)
@@ -326,19 +326,26 @@ type vmafSetup struct {
 	// the CAMBI gate is on, or for the vmaf command, which gates nothing, when the model feeds on
 	// CAMBI. A model without CAMBI and no gate reports as sptenc v0.1.0 did: nothing about banding.
 	reportBanding bool
-	// pq makes the passes of the run PQ ones (see ffmpeg.VMAFComputeConfig.PQ), their pictures
-	// declaring colors (see vmafPQ).
-	pq     bool
-	colors ffmpeg.VMAFColors
+	// bandingPQ makes the banding of the run read with the PQ transfer (see
+	// ffmpeg.VMAFComputeConfig.BandingPQ).
+	bandingPQ bool
+	// tags are what the pictures of the run's probes declare: the source's colours, its range
+	// included (see ffmpeg.VMAFProbeConfig.Colors), empty for a run scoring its pictures as SDR ones.
+	tags ffmpeg.VMAFColors
+	// relabel is what both inputs of the run's passes are relabelled with: the source's primaries,
+	// transfer and matrix, each input keeping its own range (see ffmpeg.VMAFComputeConfig.Relabel).
+	relabel ffmpeg.VMAFRelabel
 }
 
-// vmafPQ is what setupVMAF is told of a run scoring PQ pictures, its zero value a run scoring SDR
-// ones: colors are the source's declared primaries, transfer and matrix (the matrix of the
-// conversion of an RGB source), and its range when it declares one, which the probes' pictures
-// declare and both inputs of the passes are relabelled with (see ffmpeg.VMAFComputeConfig.Relabel).
+// vmafPQ is what setupVMAF is told of the pictures of a run beyond what SDR pictures need, its zero
+// value a run scoring SDR pictures: bandingPQ reads the banding with the PQ transfer, for pictures
+// coded with it; colors are the source's declared primaries, transfer and matrix (the matrix of the
+// conversion of an RGB source), and its range when it declares one, empty for pictures whose colours
+// the passes relabel unspecified (see ffmpeg.VMAFComputeConfig.Relabel). The two are apart: an HDR
+// model needs the colours, whatever transfer the banding is read with.
 type vmafPQ struct {
-	on     bool
-	colors ffmpeg.VMAFColors
+	bandingPQ bool
+	colors    ffmpeg.VMAFColors
 }
 
 // finalMeasures returns the measures of the final pass, over the whole video (the final VMAF of an
@@ -372,7 +379,7 @@ func (vs vmafSetup) cachesOriginalScore() bool {
 // passes returns every kind of libvmaf pass the run makes (see checkVMAFPictures): the gated score
 // (the VMAF search), with the CAMBI gate on the banding alone (at the QP of the VMAF search) and
 // both at once (the walk below it, see core.QPSearchConfig.CAMBIAuditor), and the final pass (see
-// finalMeasures). A PQ run never measures a score and the banding in one pass (see
+// finalMeasures). A run with an HDR model never measures a score and the banding in one pass (see
 // ffmpeg.VMAFCompute): each kind holding both is the two passes it runs, the scores then the
 // banding.
 func (vs vmafSetup) passes() []ffmpeg.VMAFMeasures {
@@ -384,7 +391,7 @@ func (vs vmafSetup) passes() []ffmpeg.VMAFMeasures {
 	var passes []ffmpeg.VMAFMeasures
 	for _, kind := range kinds {
 		split := []ffmpeg.VMAFMeasures{kind}
-		if vs.pq && kind.Banding && (kind.Fidelity || kind.Original) {
+		if vs.hdr && kind.Banding && (kind.Fidelity || kind.Original) {
 			scores := kind
 			scores.Banding = false
 			split = []ffmpeg.VMAFMeasures{scores, {Banding: true}}
@@ -403,9 +410,9 @@ func (vs vmafSetup) passes() []ffmpeg.VMAFMeasures {
 // ffmpeg.VMAFCAMBIProbe), the score the VMAF thresholds gate, and for a command that gates (gate
 // set: encode) the CAMBI gate (see resolveCAMBIGate). It then checks that libvmaf runs
 // every pass of the run on pictures of the source's size (see checkVMAFPictures), before any long
-// step. A run scoring PQ pictures (pq, see vmafPQ) probes them declaring the source's colours: an
-// HDR model refuses pictures declaring none, and libvmaf does not take every value, which is then
-// refused here (see ffmpeg.VMAFHDRModelError).
+// step. A run given the source's colours (pq, see vmafPQ) probes pictures declaring them: an HDR
+// model refuses pictures declaring none, and libvmaf does not take every value, which is then refused
+// here (see ffmpeg.VMAFHDRModelError).
 //
 // # WHY AN HDR MODEL IS REFUSED TO A RUN SCORING SDR PICTURES
 //
@@ -424,19 +431,19 @@ func setupVMAF(ctx context.Context, cmd *cli.Command, out io.Writer, model ffmpe
 	stream *ffmpeg.FFProbeBinaryStream, gate bool, pq vmafPQ) (setup vmafSetup, err error) {
 	setup.model = model
 	setup.hdr = vmafModelIsHDR(ctx, model)
-	setup.pq, setup.colors = pq.on, pq.colors
-	if setup.hdr && !setup.pq {
+	setup.bandingPQ, setup.tags = pq.bandingPQ, pq.colors
+	setup.relabel = ffmpeg.VMAFRelabel{Primaries: pq.colors.Primaries, Transfer: pq.colors.Transfer, Matrix: pq.colors.Matrix}
+	if setup.hdr && setup.tags == (ffmpeg.VMAFColors{}) {
 		err = fmt.Errorf("the VMAF model %s is an HDR model, made for pictures coded with the PQ transfer: this run scores its pictures as SDR ones", model)
 		return
 	}
 	if setup.modelCAMBI, err = ffmpeg.VMAFCAMBIProbe(ctx, ffmpeg.VMAFCAMBIProbeConfig{
 		Model:     model,
-		PQ:        setup.pq,
-		Colors:    setup.colors,
+		Colors:    setup.tags,
 		ReportDir: cmd.String(tmpDirFlagName),
 	}); err != nil {
 		if setup.hdr {
-			err = fmt.Errorf("the VMAF model %s can not score this source: %w", model, ffmpeg.VMAFHDRModelError(model, setup.colors, err))
+			err = fmt.Errorf("the VMAF model %s can not score this source: %w", model, ffmpeg.VMAFHDRModelError(setup.tags, err))
 			return
 		}
 		err = fmt.Errorf("failed to tell whether the VMAF model %s feeds on CAMBI: %w", model, err)
@@ -552,8 +559,9 @@ func checkVMAFPictures(ctx context.Context, cmd *cli.Command, setup vmafSetup, s
 			Measures:   measures,
 			Width:      stream.Width,
 			Height:     stream.Height,
-			PQ:         setup.pq,
-			Colors:     setup.colors,
+			HDRModel:   setup.hdr,
+			BandingPQ:  setup.bandingPQ,
+			Colors:     setup.tags,
 			ReportDir:  cmd.String(tmpDirFlagName),
 		}); err != nil {
 			if measures.Banding {
