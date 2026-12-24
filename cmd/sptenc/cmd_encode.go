@@ -54,11 +54,11 @@ var encodeCommand = &cli.Command{
 		"A source declaring the PQ transfer (HDR10), a file or the segments of a directory, is scored\n" +
 		"with the HDR VMAF models, which only an ffmpeg built from its master runs today: with another,\n" +
 		"it is refused before anything is written. It must declare its primaries and its matrix, and\n" +
-		"one declaring a mastering display or a content light level is encoded with libx265 or\n" +
-		"libsvtav1 alone, which keep them in every segment. Dolby Vision and HDR10+ dynamic metadata\n" +
-		"are not carried, which a warning says, and a Dolby Vision base layer of compatibility 0 is\n" +
-		"refused. A source declaring the HLG transfer is refused: the HDR models refuse HLG pictures\n" +
-		"(see MANUAL.md, HDR sources).\n\n" +
+		"one declaring a mastering display or a content light level is encoded with libx265,\n" +
+		"hevc_nvenc or libsvtav1 alone, which keep them in every segment. Dolby Vision and HDR10+\n" +
+		"dynamic metadata are not carried, which a warning says, and a Dolby Vision base layer of\n" +
+		"compatibility 0 is refused. A source declaring the HLG transfer is refused: the HDR models\n" +
+		"refuse HLG pictures (see MANUAL.md, HDR sources).\n\n" +
 		"SCENE DETECTION\n" +
 		"A single video file is cut at every cut TransNetV2, a neural network built into sptenc, finds\n" +
 		"with a score at or above --" + thresholdFlagName + " (" + pipeline.FormatSceneThreshold(pipeline.SceneThresholdDefault) + " by default, every cut it finds). Every cut is a\n" +

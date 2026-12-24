@@ -333,21 +333,22 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	// No -rc-lookahead, on purpose: ffmpeg then reports no lookahead at -loglevel verbose, where
 	// with one it reports "Lookahead enabled: depth 32, scenecut enabled, B-adapt enabled"; the
 	// segments sptenc detects are shots already. With that lookahead (sptenc's until 2026-12-24)
-	// the driver turned B frames into P frames: at the same QP, the size without it over the size
-	// with it came to 1.000 or less, to three decimals, on 200 segments of 201 (1.001 on the
-	// other), and the gate accepted a higher or equal QP on every one of 273, so the size at the
-	// gates is what tells. At the default profile, on five excerpts of three animated sources, the
-	// outputs came out 0.3% to 3.0% smaller without it, every segment passing either way, the CAMBI
-	// gate lowering as many segments (the same ones where which was recorded), the final fidelity
-	// within 0.3 (BENCHMARKS.md, NVENC lookahead; no live-action SDR content measured). And with a
-	// lookahead, every keyframe encoded during the end-of-stream flush carried a mastering display
-	// and a light level SEI of zeros (with 32 frames, the first keyframe of a segment of 28 frames
-	// or fewer); without one none did (BENCHMARKS.md, NVENC lookahead, HDR static metadata with a
-	// lookahead). ffmpeg's nvenc wrapper hands the driver that metadata through pointers to locals
-	// of its frame submission, zeroed in the end-of-stream call, which the driver reads late
-	// (inferred from the values observed: the driver is closed). Lossless (-tune lossless) needs
-	// none either: without it a 4 s testsrc2 clip encoded with B and P frames, decoded bit-exact,
-	// and came out 0.7% smaller.
+	// the driver turned B frames into P frames: at the same QP, the size without it over the size with
+	// it came to 1.000 or less, to three decimals, on 200 segments of 201 (1.001 on the other), and
+	// the gate accepted a higher or equal QP on every one of 273, so the size at the gates is what
+	// tells. At the default profile, on five excerpts of three animated sources, the outputs came out
+	// 0.3% to 3.0% smaller without it, every segment passing either way, the CAMBI gate lowering as
+	// many segments (the same ones where which was recorded), the final fidelity within 0.3
+	// (BENCHMARKS.md, NVENC lookahead; no live-action SDR content measured). And with a lookahead,
+	// every keyframe encoded during the end-of-stream flush carried a mastering display and a light
+	// level SEI of zeros (with 32 frames, the first keyframe of a segment of 28 frames or fewer);
+	// without one none did (BENCHMARKS.md, NVENC lookahead, HDR static metadata with a lookahead;
+	// TestNVEncKeepsHDRStaticMetadata, which encode's acceptance of hevc_nvenc for a PQ source
+	// declaring them rests on). ffmpeg's nvenc wrapper hands the driver that metadata through pointers
+	// to locals of its frame submission, zeroed in the end-of-stream call, which the driver reads late
+	// (inferred from the values observed: the driver is closed). Lossless (-tune lossless) needs none
+	// either: without it a 4 s testsrc2 clip encoded with B and P frames, decoded bit-exact, and came
+	// out 0.7% smaller.
 	//
 	// Not reported upstream. To retest once ffmpeg changes: in libavcodec/nvenc.c (master of
 	// 2026-12), nvenc_send_frame declares its mastering display and content light level structures
@@ -357,7 +358,8 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	// frames declaring both (libx265's master-display and max-cll, decoded and given to hevc_nvenc
 	// with sptenc's arguments) with -rc-lookahead 32, and read the side data of its first frame
 	// (ffprobe -show_frames -read_intervals %+#1): zeros, the defect is there; the clip's values,
-	// it is gone. Even then, bringing the lookahead back needs the size at the gates measured
+	// it is gone (TestNVEncKeepsHDRStaticMetadata, run with the lookahead put back, makes the
+	// same check). Even then, bringing the lookahead back needs the size at the gates measured
 	// again: the HDR defect is the second reason, the sizes above the first.
 	//// end with output
 	args = append(args,
