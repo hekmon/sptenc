@@ -348,6 +348,17 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	// (inferred from the values observed: the driver is closed). Lossless (-tune lossless) needs
 	// none either: without it a 4 s testsrc2 clip encoded with B and P frames, decoded bit-exact,
 	// and came out 0.7% smaller.
+	//
+	// Not reported upstream. To retest once ffmpeg changes: in libavcodec/nvenc.c (master of
+	// 2026-12), nvenc_send_frame declares its mastering display and content light level structures
+	// as locals and stores their addresses in the picture parameters handed to nvEncEncodePicture;
+	// a version keeping them alive until the driver has encoded the picture (allocated with the
+	// frame, or copied into the encoder's context) would fix it. Check: encode a PQ clip of 12
+	// frames declaring both (libx265's master-display and max-cll, decoded and given to hevc_nvenc
+	// with sptenc's arguments) with -rc-lookahead 32, and read the side data of its first frame
+	// (ffprobe -show_frames -read_intervals %+#1): zeros, the defect is there; the clip's values,
+	// it is gone. Even then, bringing the lookahead back needs the size at the gates measured
+	// again: the HDR defect is the second reason, the sizes above the first.
 	//// end with output
 	args = append(args,
 		"-fps_mode", "passthrough", // preserve original timestamps, prevent frame drop/duplicate
