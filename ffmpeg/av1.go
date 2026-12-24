@@ -329,7 +329,7 @@ func AV1SVTAV1EncodeQP(ctx context.Context, config AV1SVTAV1EncodeQPConfig) (err
  * AV1 NVEnc
  * ffmpeg -h encoder=av1_nvenc
  * Requires an Ada Lovelace (RTX 40 series) or newer GPU: AV1 has no NVENC before that.
- * Presets, AQ/lookahead constants and device handling are shared with HEVC NVENC (see encoders.go).
+ * Presets, AQ constants and device handling are shared with HEVC NVENC (see encoders.go).
  */
 
 const (
@@ -441,7 +441,9 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 		"-spatial-aq", strconv.Itoa(nvEncSpatialAQ),
 		"-temporal-aq", strconv.Itoa(nvEncTemporalAQ),
 	)
-	args = append(args, "-rc-lookahead", strconv.Itoa(nvEncMaxLookahead))
+	// No -rc-lookahead, as for HEVC NVENC (see HEVCNVEncEncodeQP): measured on av1_nvenc too,
+	// the outputs of two excerpts came out 0.3% and 0.4% smaller at the default profile without
+	// it (BENCHMARKS.md, NVENC lookahead).
 	// // end with output
 	args = append(args,
 		"-fps_mode", "passthrough", // preserve original timestamps, prevent frame drop/duplicate

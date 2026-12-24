@@ -7,36 +7,37 @@ The measurements behind the quality, banding, search time, file size and disk sp
 3. [Search time](#search-time)
 4. [Encoders](#encoders)
 5. [NVENC adaptive quantization](#nvenc-adaptive-quantization)
-6. [VideoToolbox](#videotoolbox)
-7. [Banding](#banding)
-8. [Synthetic clips](#synthetic-clips)
-9. [Segments of one frame](#segments-of-one-frame)
-10. [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes)
-11. [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property)
-12. [Pre-split segments holding their video at another index](#pre-split-segments-holding-their-video-at-another-index)
-13. [Frames of a pre-split directory against the original file](#frames-of-a-pre-split-directory-against-the-original-file)
-14. [Files of a concat differing in a property](#files-of-a-concat-differing-in-a-property)
-15. [Minimum picture sizes](#minimum-picture-sizes)
-16. [Scene detectors per shot](#scene-detectors-per-shot)
-17. [TransNetV2's speed](#transnetv2s-speed)
-18. [TransNetV2's threads](#transnetv2s-threads)
-19. [TransNetV2's input frames](#transnetv2s-input-frames)
-20. [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs)
-21. [Children of a sptenc killed without notice](#children-of-a-sptenc-killed-without-notice)
-22. [Concurrent segments with a CPU encoder](#concurrent-segments-with-a-cpu-encoder)
-23. [VMAF scores from one run to the next](#vmaf-scores-from-one-run-to-the-next)
-24. [Hardware decoding against the software decode](#hardware-decoding-against-the-software-decode)
-25. [Segment durations at the concat](#segment-durations-at-the-concat)
-26. [CRF against constant QP](#crf-against-constant-qp)
-27. [A lossless HEVC master against FFV1](#a-lossless-hevc-master-against-ffv1)
-28. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
-29. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
+6. [NVENC lookahead](#nvenc-lookahead)
+7. [VideoToolbox](#videotoolbox)
+8. [Banding](#banding)
+9. [Synthetic clips](#synthetic-clips)
+10. [Segments of one frame](#segments-of-one-frame)
+11. [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes)
+12. [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property)
+13. [Pre-split segments holding their video at another index](#pre-split-segments-holding-their-video-at-another-index)
+14. [Frames of a pre-split directory against the original file](#frames-of-a-pre-split-directory-against-the-original-file)
+15. [Files of a concat differing in a property](#files-of-a-concat-differing-in-a-property)
+16. [Minimum picture sizes](#minimum-picture-sizes)
+17. [Scene detectors per shot](#scene-detectors-per-shot)
+18. [TransNetV2's speed](#transnetv2s-speed)
+19. [TransNetV2's threads](#transnetv2s-threads)
+20. [TransNetV2's input frames](#transnetv2s-input-frames)
+21. [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs)
+22. [Children of a sptenc killed without notice](#children-of-a-sptenc-killed-without-notice)
+23. [Concurrent segments with a CPU encoder](#concurrent-segments-with-a-cpu-encoder)
+24. [VMAF scores from one run to the next](#vmaf-scores-from-one-run-to-the-next)
+25. [Hardware decoding against the software decode](#hardware-decoding-against-the-software-decode)
+26. [Segment durations at the concat](#segment-durations-at-the-concat)
+27. [CRF against constant QP](#crf-against-constant-qp)
+28. [A lossless HEVC master against FFV1](#a-lossless-hevc-master-against-ffv1)
+29. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
+30. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
 
 ## Setup
 
 - **Machines:** AMD Ryzen 9 9950X3D (16 cores, 32 threads), NVIDIA RTX 5090, Linux under WSL2 on Windows, ffmpeg n9.0.2 with libvmaf f85a8536 (a September 2026 build), for every run but those whose section names another machine: `hevc_vaapi`'s, on an Intel Core i7-14700T and its integrated GPU (Linux, iHD driver 26.3.2, ffmpeg n9.0.2; see [Encoders](#encoders) and [Two encodes at once](#two-encodes-at-once)), and those on an Apple M4 Max, VideoToolbox's (see [VideoToolbox](#videotoolbox)) and the runs of [Segments of one frame](#segments-of-one-frame) but its `av1_nvenc` run, [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes), [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property), [Pre-split segments holding their video at another index](#pre-split-segments-holding-their-video-at-another-index), [Files of a concat differing in a property](#files-of-a-concat-differing-in-a-property), [The same sizes on an Apple M4 Max](#the-same-sizes-on-an-apple-m4-max), [Scene detectors per shot](#scene-detectors-per-shot), [NEON, Apple M4 Max](#neon-apple-m4-max), the arm64 part of [Fused multiply-adds, on both machines](#fused-multiply-adds-on-both-machines), the second machine's runs in [TransNetV2's threads](#transnetv2s-threads) and [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs), [The counts through a hardware decoder](#the-counts-through-a-hardware-decoder) of [Frames of a pre-split directory against the original file](#frames-of-a-pre-split-directory-against-the-original-file) and [darwin/arm64, 2026-12-15, twice per case](#darwinarm64-2026-12-15-twice-per-case) of [Children of a sptenc killed without notice](#children-of-a-sptenc-killed-without-notice).
 - **Contents:** two 8-bit 1080p Blu-ray remuxes at 23.976 fps. A 26 min anime episode with dark gradients (37,393 frames, cut in 163 segments at threshold 8.0055) and a 101 min live-action film (145,397 frames, 225 segments at threshold 10), both by `scdet` with the 5 s minimum segment length, sptenc's defaults at the time (both since removed: see [Scene detectors per shot](#scene-detectors-per-shot)). Every run of a content on the first machine encoded the very same segments; the runs on the other machines cut the episode from its source, with builds cutting a few segments differently, and are compared on the segments cut the same way. Source files of 4.04 and 23.77 GiB, lossless FFV1 masters of 14.29 and 59.30 GiB (33.0 and 35.2 GiB per hour). A third content, another live-action film, serves the comparison of the scene detectors only (see [Scene detectors per shot](#scene-detectors-per-shot)).
-- **Runs:** `hevc_nvenc` with `-C 6` (in [Encoders](#encoders), `libx265` with `-C 3`, `hevc_vaapi` and `hevc_videotoolbox` with `-C 2`), a cold cache for each run (an empty cache directory), a harmonic mean gate unless said otherwise. sptenc v0.1.0 for the v0 runs, development builds of v0.2.0 for the others. NVENC ran with its adaptive quantization on, which sptenc has since turned off, except in the runs labeled AQ off (see [NVENC adaptive quantization](#nvenc-adaptive-quantization)).
+- **Runs:** `hevc_nvenc` with `-C 6` (in [Encoders](#encoders), `libx265` with `-C 3`, `hevc_vaapi` and `hevc_videotoolbox` with `-C 2`), a cold cache for each run (an empty cache directory), a harmonic mean gate unless said otherwise. sptenc v0.1.0 for the v0 runs, development builds of v0.2.0 for the others. NVENC ran with its adaptive quantization on, which sptenc has since turned off, except in the runs labeled AQ off (see [NVENC adaptive quantization](#nvenc-adaptive-quantization)). The NVENC encodes made by sptenc before 2026-12-24 ran with `-rc-lookahead 32`, which every NVENC encode of sptenc had from its first NVENC support (2026-09-04) and which it has since dropped (see [NVENC lookahead](#nvenc-lookahead)).
 - **Scores of the outputs:** each output scored against its source (or its lossless master, the same pictures), the whole file at once, then split back into its segments.
 - **Durations** of the encode runs are wall clock times, read from the timestamps of the logs. The Linux kernel of the first machine had its clock tick adjusted, running from 3% slow to 10% fast depending on the day, and every duration measured on it ran with it, the ones sptenc prints included: only the timestamps follow the host's clock.
 
@@ -175,6 +176,42 @@ It added more banding. The CAMBI gate lowered no segment in either setting:
 The segment at 0.80 is grain on a dark wall behind a face, in the film (QP 20; 0.017 at QP 22 with AQ on). Both settings remove the grain, AQ off leaves flatter patches: 75 frames above 1, in bursts of up to 8. With the levels stretched 16 times the difference is plain; at normal levels, on its worst frame (3.62), the encodes look alike. One QP lower it adds 0.52, two lower 0.24 (1.7 times the size), three lower 0.04. The 6.30 is a single frame at the end of a fade to black in the film's end credits: the source is nearly black there, and the encode, at QP 37, still carries the blocks of the frame before, a few codes above black.
 
 Over the whole files, the added banding is 0.0038 on average over the frames and 3.04 on the worst frame of the episode (0.0017 and 2.70 with AQ on), 0.0138 and 6.30 on the film (0.0014 and 1.79). The sources rate 7.03 on average over the episode's frames and 6.28 over the film's (CAMBI not capped, as the final report gives it); the encode of the episode with AQ on rates 1.88, the encoder having smoothed most of the source's banding (the encodes with AQ off: not recorded). v0 scores the outputs 94.32 and 95.14 (94.05 and 94.96 with AQ on), and 93 or more the segments holding 92.5% of the episode's frames and 94.7% of the film's: below it, the end credits of both, the studio logo of the film, and 5 segments of the episode within 0.8 of it.
+
+## NVENC lookahead
+
+Until 2026-12-24 sptenc passed `-rc-lookahead 32` to `hevc_nvenc` and `av1_nvenc`, which turns on the driver's lookahead (ffmpeg's verbose log: `Lookahead enabled: depth 32, scenecut enabled, B-adapt enabled`; without the option it prints no such line). The same `encode` runs at the default (fidelity harmonic mean 93, the CAMBI gate at a mean of 1, threshold 0.3), built from one commit with the option and without it, nothing else changed.
+
+- **Machine:** the AMD Ryzen 9 9950X3D and RTX 5090 of [Setup](#setup), NVIDIA driver 621.47, Linux under WSL2, ffmpeg `N-130592-g2f9b44c128-20261223`, sptenc at commit `c00de8b`; `av1_nvenc` with its QP range starting at 1, as sptenc's has since (at 0 its driver refuses to open, and a search reaching it fails). Another workload ran on the machine at the same time: the durations are not compared.
+- **Contents:** excerpts cut by a stream copy, the video alone. The anime episode of [Setup](#setup), two excerpts of 4 min (5,763 and 5,780 frames, 61 and 58 segments); a hand-drawn animated feature film, an 8-bit 1080p H.264 Blu-ray at 23.976 fps declaring no range nor matrix, two excerpts of 4 min (5,762 and 5,775 frames, 57 and 88 segments); a 4K animated short, ProRes 422 10-bit at 24 fps, one excerpt of 40 s (960 frames, 9 segments, `vmaf_v1.0.16_1d5h_2160`). Animation only: no live-action SDR content was measured.
+- **Runs:** `-C 6`, an empty cache directory for each run, one run per setting and excerpt, two of each setting on the first excerpt of the episode and of the film. Per segment, the QP and the walk from the line sptenc prints when it is done, the size from the packets of the output (`ffprobe -show_entries packet=size`, summed over each segment's frames in file order); the scene cuts were the same with and without the option on every excerpt, so the segments are compared one to one.
+
+| Excerpt | Encoder | Video stream, with → without | Fidelity harmonic mean | Fidelity, worst frame | Added banding, mean / worst frame | Segments lowered by the CAMBI gate (walk encodes) |
+|---|---|---|---|---|---|---|
+| Episode, 1 | `hevc_nvenc` | 27,455,807 → 27,266,207 bytes (−0.69%) | 93.290 → 93.240 | 61.11 → 57.04 | 0.00002 / 0.08 → 0.00008 / 0.34 | 0 → 0 |
+| Episode, 2 | `hevc_nvenc` | 24,595,026 → 24,205,767 (−1.58%) | 93.448 → 93.453 | 80.14 → 79.78 | 0.0008 / 1.08 → 0.0015 / 1.21 | 0 → 0 |
+| Film, 1 | `hevc_nvenc` | 30,573,533 → 30,468,788 (−0.34%) | 93.690 → 93.686 | 78.48 → 85.76 | 0.264 / 2.35 → 0.257 / 2.63 | 5 (7) → 5 (8) |
+| Film, 2 | `hevc_nvenc` | 23,383,102 → 23,198,871 (−0.79%) | 93.961 → 93.975 | 81.42 → 82.48 | 0.290 / 2.93 → 0.282 / 2.91 | 19 (119) → 19 (108) |
+| Short | `hevc_nvenc` | 191,060,635 → 185,417,965 (−2.95%) | 93.859 → 93.568 | 77.41 → 75.64 | 0.381 / 3.94 → 0.379 / 4.09 | 1 (8) → 1 (7) |
+| Episode, 1 | `av1_nvenc` | 22,122,267 → 22,051,782 (−0.32%) | 93.073 → 93.086 | 63.45 → 58.90 | 0.00005 / 0.18 → 0.00005 / 0.18 | 0 → 0 |
+| Film, 1 | `av1_nvenc` | 33,173,943 → 33,030,176 (−0.43%) | 93.632 → 93.638 | 80.97 → 86.65 | 0.384 / 2.46 → 0.377 / 2.94 | 7 (342) → 7 (332) |
+
+Every segment passed the gates in every run, with no best effort, and the CAMBI gate lowered the same segments with and without the lookahead. Per segment, without the lookahead against with it:
+
+| Excerpt | Encoder | QP lower / equal / higher | Smaller / larger / byte-identical | Same QP: size ratio | Segments under 29 frames | 29 to 99 frames | 100 frames or more |
+|---|---|---|---|---|---|---|---|
+| Episode, 1 | `hevc_nvenc` | 17 / 44 / 0 | 19 / 12 / 30 | 0.899 to 1.000 | 13, +1.70% | 30, −2.69% | 18, −1.74% |
+| Episode, 2 | `hevc_nvenc` | 17 / 41 / 0 | 23 / 10 / 25 | 0.889 to 1.000 | 7, +6.38% | 30, −1.71% | 21, −1.80% |
+| Film, 1 | `hevc_nvenc` | 14 / 43 / 0 | 18 / 10 / 29 | 0.907 to 1.000 | 2, +0.23% | 32, +0.26% | 23, −0.65% |
+| Film, 2 | `hevc_nvenc` | 18 / 70 / 0 | 25 / 12 / 51 | 0.850 to 1.001 | 6, −6.64% | 67, −0.90% | 15, +0.43% |
+| Short | `hevc_nvenc` | 6 / 3 / 0 | 2 / 5 / 2 | 0.871 to 1.000 | 5, +3.28% | 2, +2.24% | 2, −3.63% |
+| Episode, 1 | `av1_nvenc` | 30 / 31 / 0 | 16 / 18 / 27 | 0.936 to 1.000 | 13, +0.09% | 30, +0.29% | 18, −1.22% |
+| Film, 1 | `av1_nvenc` | 33 / 22 / 2 | 30 / 14 / 13 | 0.989 to 1.008 | 2, −1.36% | 32, −0.40% | 23, −0.44% |
+
+With `hevc_nvenc`, the QP the gate accepted without the lookahead was lower or equal on all 273 segments (1 to 7 lower where it moved), and at the same QP the segment was the same size or smaller on 200 of 201 (the other 0.1% larger). On the first excerpt of the episode, the 30 segments byte-identical at the same QP are exactly the 30 whose frame types are the same frame for frame (`ffprobe -show_entries frame=pict_type`); over that output, 69 I, 1,646 P and 4,048 B frames with the lookahead, 67 I, 1,453 P and 4,243 B without: where the lookahead changes the encode, it turns B frames into P frames. That those P frames score higher at the same QP is inferred from the lower QPs the gate accepts without them; no score at an equal QP was kept.
+
+The two runs of each setting on the first excerpts of the episode and of the film gave the same QP and the same size on every segment, and on the episode the same video stream (MD5 of `ffmpeg -map 0:v:0 -c copy -f md5`): the differences above are not run-to-run noise. The attempts differed by one between the two runs of a setting on the episode (235 and 236, 246 and 245).
+
+Lossless, outside the search (`-tune lossless`, a 4 s 640x360 `testsrc2` clip in FFV1, ffmpeg's master build above): without the lookahead the stream holds 1 I, 24 P and 71 B frames and 1,919,402 bytes, with it 1 I, 25 P and 70 B and 1,933,410 bytes, and both decode to the source's 10-bit frames (the same MD5 of `-f md5`).
 
 ## VideoToolbox
 
