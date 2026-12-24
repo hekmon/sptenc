@@ -36,7 +36,7 @@ func GenerateMKVStats(ctx context.Context, config GenerateMKVStatsConfig) (err e
 		return
 	}
 	// Args
-	args := []string{"--add-track-statistics-tags", config.Path}
+	args := []string{"--add-track-statistics-tags", pathArgument(config.Path)}
 	// Prepare command
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Generate MKV statistics tag with: %s \"%s\"", MKVPropEdit, strings.Join(args, "\" \"")))
@@ -113,4 +113,23 @@ func mkvPropStatsProgress(mkvpropOutput io.ReadCloser, progress func(percent int
 func parseMKVPropStats(line string) (percent int, err error) {
 	elems := strings.Split(line, " ")
 	return strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(elems[len(elems)-1]), "%"))
+}
+
+// pathArgument returns the argument naming path on mkvpropedit's command line: path itself, but for
+// a relative path starting with '@', which is given from the current directory ("./@file.mkv").
+//
+// # WHY
+//
+// mkvpropedit reads any argument starting with '@' as the name of an option file (mkvpropedit(1),
+// "@options-file.json"): given an output named @output.mkv, encode ran its whole search and failed
+// at the statistics step, mkvpropedit v82.0 looking for an option file output.mkv ("could not be
+// opened for reading", exit status 2). The same file named from the current directory is edited.
+// Only a relative path can start with '@', an absolute one starting with a separator or a volume
+// name. Rejected: an option file, as AddAttachments writes one, which needs a directory of the
+// caller's for a single argument whose only risk is its first character.
+func pathArgument(path string) string {
+	if strings.HasPrefix(path, "@") {
+		return "." + string(filepath.Separator) + path
+	}
+	return path
 }
