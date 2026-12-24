@@ -550,6 +550,7 @@ var encodeCommand = &cli.Command{
 				fmt.Fprintln(bypass, warning)
 			}
 		}
+		encoderAdapter.SourcePQ = hdr.pq // the NVENC encoders go without a lookahead (see ffmpeg.HEVCNVEncEncodeQP)
 		encoderAdapter.VMAFModel = setup.model
 		encoderAdapter.VMAFModelCAMBI = setup.modelCAMBI
 		encoderAdapter.VMAFScore = setup.score

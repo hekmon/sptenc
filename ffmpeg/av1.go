@@ -329,7 +329,7 @@ func AV1SVTAV1EncodeQP(ctx context.Context, config AV1SVTAV1EncodeQPConfig) (err
  * AV1 NVEnc
  * ffmpeg -h encoder=av1_nvenc
  * Requires an Ada Lovelace (RTX 40 series) or newer GPU: AV1 has no NVENC before that.
- * Presets, AQ constants and device handling are shared with HEVC NVENC (see encoders.go).
+ * Presets, AQ and lookahead constants and device handling are shared with HEVC NVENC (see encoders.go).
  */
 
 const (
@@ -353,6 +353,11 @@ type AV1NVEncEncodeQPConfig struct {
 	// Input
 	Input  string
 	Device int // NVIDIA GPU index, see CUDADefaultDevice
+	// PQ tells that the input is coded with the PQ transfer (smpte2084): it is then encoded
+	// without a lookahead, every other input with one, as HEVC NVENC. As there, the transfer the
+	// probe of the input reads also counts, and a failed probe leaves PQ alone to say it (see
+	// HEVCNVEncEncodeQPConfig and HEVCNVEncEncodeQP).
+	PQ bool
 	// Output
 	Preset       NVEncEncodingPreset // shared with HEVC NVENC, if unset it will be set automatically to NVEncPresetP4
 	Quantization int                 // AV1Lossless is rejected: NVENC AV1 lossless bit-exactness unverified
@@ -389,11 +394,16 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 	default:
 		return fmt.Errorf("invalid preset: %q", preset)
 	}
-	// Auto-detect NVDEC compatibility from input codec
+	// Auto-detect NVDEC compatibility from input codec, and whether the input is PQ, which config.PQ
+	// may say already: either one is enough to go without a lookahead (see the lookahead below)
 	nvdec := false
+	pq := config.PQ
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
 			nvdec = IsNVDecCompatible(video.CodecName)
+			if video.ColorTransfer == nvEncPQTransfer {
+				pq = true
+			}
 		}
 	} else if config.RuntimeError != nil {
 		config.RuntimeError(fmt.Errorf("failed to probe input for NVDEC auto-detection: %w, falling back to software decode", err))
@@ -441,9 +451,15 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 		"-spatial-aq", strconv.Itoa(nvEncSpatialAQ),
 		"-temporal-aq", strconv.Itoa(nvEncTemporalAQ),
 	)
-	// No -rc-lookahead, as for HEVC NVENC (see HEVCNVEncEncodeQP): measured on av1_nvenc too,
-	// the outputs of two excerpts came out 0.3% and 0.4% smaller at the default profile without
-	// it (BENCHMARKS.md, NVENC lookahead).
+	// The lookahead for every input but a PQ one, as for HEVC NVENC (see HEVCNVEncEncodeQP, which
+	// gives the reasons, the measurements and when the exception goes). Measured on av1_nvenc on two
+	// animated excerpts alone: without it their outputs came out 0.3% and 0.4% smaller at the default
+	// profile (BENCHMARKS.md, NVENC lookahead). A PQ input goes without it by the rule of the two
+	// NVENC encoders, though encode refuses av1_nvenc for a PQ source declaring a mastering display
+	// or a light level, the defect's subject (it writes neither into its stream).
+	if !pq {
+		args = append(args, "-rc-lookahead", strconv.Itoa(nvEncLookahead))
+	}
 	// // end with output
 	args = append(args,
 		"-fps_mode", "passthrough", // preserve original timestamps, prevent frame drop/duplicate

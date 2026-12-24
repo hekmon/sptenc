@@ -180,10 +180,12 @@ Over the whole files, the added banding is 0.0038 on average over the frames and
 
 ## NVENC lookahead
 
-Until 2026-12-24 sptenc passed `-rc-lookahead 32` to `hevc_nvenc` and `av1_nvenc`, which turns on the driver's lookahead (ffmpeg's verbose log: `Lookahead enabled: depth 32, scenecut enabled, B-adapt enabled`; without the option it prints no such line). The same `encode` runs at the default (fidelity harmonic mean 93, the CAMBI gate at a mean of 1, threshold 0.3), built from one commit with the option and without it, nothing else changed.
+sptenc passes `-rc-lookahead 32` to `hevc_nvenc` and `av1_nvenc`, which turns on the driver's lookahead (ffmpeg's verbose log: `Lookahead enabled: depth 32, scenecut enabled, B-adapt enabled`; without the option it prints no such line), for every source but a PQ one (see [HDR static metadata with a lookahead](#hdr-static-metadata-with-a-lookahead)). The same `encode` runs at the default (fidelity harmonic mean 93, the CAMBI gate at a mean of 1, threshold 0.3), built from one commit with the option and without it, nothing else changed, on animated SDR excerpts and on live-action PQ ones: without the lookahead the first came out 0.3% to 3.0% smaller, the second 1.7% to 11.8% larger.
+
+### On animation
 
 - **Machine:** the AMD Ryzen 9 9950X3D and RTX 5090 of [Setup](#setup), NVIDIA driver 621.47, Linux under WSL2, ffmpeg `N-130592-g2f9b44c128-20261223`, sptenc at commit `c00de8b`; `av1_nvenc` with its QP range starting at 1, as sptenc's has since (at 0 its driver refuses to open, and a search reaching it fails). Another workload ran on the machine at the same time: the durations are not compared.
-- **Contents:** excerpts cut by a stream copy, the video alone. The anime episode of [Setup](#setup), two excerpts of 4 min (5,763 and 5,780 frames, 61 and 58 segments); a hand-drawn animated feature film, an 8-bit 1080p H.264 Blu-ray at 23.976 fps declaring no range nor matrix, two excerpts of 4 min (5,762 and 5,775 frames, 57 and 88 segments); a 4K animated short, ProRes 422 10-bit at 24 fps, one excerpt of 40 s (960 frames, 9 segments, `vmaf_v1.0.16_1d5h_2160`). Animation only: no live-action SDR content was measured.
+- **Contents:** excerpts cut by a stream copy, the video alone. The anime episode of [Setup](#setup), two excerpts of 4 min (5,763 and 5,780 frames, 61 and 58 segments); a hand-drawn animated feature film, an 8-bit 1080p H.264 Blu-ray at 23.976 fps declaring no range nor matrix, two excerpts of 4 min (5,762 and 5,775 frames, 57 and 88 segments); a 4K animated short, ProRes 422 10-bit at 24 fps, one excerpt of 40 s (960 frames, 9 segments, `vmaf_v1.0.16_1d5h_2160`). Animation only, SDR only: the live-action excerpts measured are PQ ([On live action](#on-live-action)), and no live-action SDR content was measured.
 - **Runs:** `-C 6`, an empty cache directory for each run, one run per setting and excerpt, two of each setting on the first excerpt of the episode and of the film. Per segment, the QP and the walk from the line sptenc prints when it is done, the size from the packets of the output (`ffprobe -show_entries packet=size`, summed over each segment's frames in file order); the scene cuts were the same with and without the option on every excerpt, so the segments are compared one to one.
 
 | Excerpt | Encoder | Video stream, with → without | Fidelity harmonic mean | Fidelity, worst frame | Added banding, mean / worst frame | Segments lowered by the CAMBI gate (walk encodes) |
@@ -208,11 +210,41 @@ Every segment passed the gates in every run, with no best effort, and the CAMBI 
 | Episode, 1 | `av1_nvenc` | 30 / 31 / 0 | 16 / 18 / 27 | 0.936 to 1.000 | 13, +0.09% | 30, +0.29% | 18, −1.22% |
 | Film, 1 | `av1_nvenc` | 33 / 22 / 2 | 30 / 14 / 13 | 0.989 to 1.008 | 2, −1.36% | 32, −0.40% | 23, −0.44% |
 
-With `hevc_nvenc`, the QP the gate accepted without the lookahead was lower or equal on all 273 segments (1 to 7 lower where it moved), and at the same QP (201 segments) the size without it over the size with it, computed to three decimals, was 1.000 or less on 200 segments and 1.001 on the other one, of the second excerpt of the film (the column "Same QP: size ratio" above). On the first excerpt of the episode, the 30 segments byte-identical at the same QP are exactly the 30 whose frame types are the same frame for frame (`ffprobe -show_entries frame=pict_type`); over that output, 69 I, 1,646 P and 4,048 B frames with the lookahead, 67 I, 1,453 P and 4,243 B without: where the lookahead changes the encode, it turns B frames into P frames. That those P frames score higher at the same QP is inferred from the lower QPs the gate accepts without them; no score at an equal QP was kept.
+With `hevc_nvenc`, the QP the gate accepted without the lookahead was lower or equal on all 273 segments (1 to 7 lower where it moved), and at the same QP (201 segments) the size without it over the size with it, computed to three decimals, was 1.000 or less on 200 segments and 1.001 on the other one, of the second excerpt of the film (the column "Same QP: size ratio" above). On the first excerpt of the episode, the 30 segments byte-identical at the same QP are exactly the 30 whose frame types are the same frame for frame (`ffprobe -show_entries frame=pict_type`); over that output, 69 I, 1,646 P and 4,048 B frames with the lookahead, 67 I, 1,453 P and 4,243 B without: where the lookahead changes the encode, it turns B frames into P frames. That those P frames score higher at the same QP is inferred from the lower QPs the gate accepts without them; no score at an equal QP was kept here (it was on the live action, [On live action](#on-live-action)).
 
 The two runs of each setting on the first excerpts of the episode and of the film gave the same QP and the same size on every segment, and on the episode the same video stream (MD5 of `ffmpeg -map 0:v:0 -c copy -f md5`): the differences above are not run-to-run noise. The attempts differed by one between the two runs of a setting on the episode (235 and 236, 246 and 245).
 
 Lossless, outside the search (`-tune lossless`, a 4 s 640x360 `testsrc2` clip in FFV1, ffmpeg's master build above): without the lookahead the stream holds 1 I, 24 P and 71 B frames and 1,919,402 bytes, with it 1 I, 25 P and 70 B and 1,933,410 bytes, and both decode to the source's 10-bit frames (the same MD5 of `-f md5`).
+
+### On live action
+
+The same `encode` runs as above, `hevc_nvenc -C 6`, an empty cache directory for each run, built from one commit (`9e67ba3`) with `-rc-lookahead 32` and without it.
+
+- **Machine:** the AMD Ryzen 9 9950X3D and RTX 5090 of [Setup](#setup), NVIDIA driver 621.47, Linux under WSL2, ffmpeg `N-130592-g2f9b44c128-20261223`. Other workloads ran at the same time: the durations are not compared.
+- **Contents:** two live-action feature films from 4K UHD Blu-ray remuxes, HEVC Main 10, 23.976 fps, PQ (HDR10; one carries Dolby Vision, whose HDR10 base layer sptenc encodes), scored with `hdr_vmaf_v1.1.8_1d5h_2160`. From each, a calm excerpt (dialogue) and a busy one (action), 60 s, cut by a stream copy ending before a keyframe: 1,442 to 1,448 frames, 15 to 55 segments. The second film is shot on film, with visible grain. No live-action SDR source was measured.
+- **Runs:** one per setting and excerpt, two of each on the calm excerpt of the first film (the same video stream, MD5, each time; the same QP and size on every segment). Per segment, the QP from sptenc's line, the size from the output's packets, the frame types from `ffprobe -show_entries frame=pict_type`; the scene cuts were the same with and without the option on every excerpt.
+
+| Excerpt | Video stream, with → without | Fidelity harmonic mean | Segments lowered by the CAMBI gate | I / P / B frames, with → without |
+|---|---|---|---|---|
+| Film 1, calm (23 segments) | 667,282,915 → 678,394,304 bytes (+1.67%) | 93.557 → 93.751 | 0 → 0 | 23/691/728 → 23/362/1057 |
+| Film 1, busy (37) | 299,053,733 → 316,148,929 (+5.72%) | 93.567 → 93.757 | 3 → 2 | 37/902/506 → 37/367/1041 |
+| Film 2, calm (15) | 627,700,029 → 640,860,420 (+2.10%) | 93.560 → 93.724 | 0 → 0 | 16/820/612 → 16/365/1067 |
+| Film 2, busy (55) | 232,068,601 → 259,392,370 (+11.77%) | 93.552 → 93.744 | 0 → 0 | 55/1261/128 → 55/366/1023 |
+
+Every segment passed the gates in every run, with no best effort. Per segment, without the lookahead against with it:
+
+| Excerpt | QP lower / equal / higher | Smaller / larger / byte-identical | Same QP: size ratio | Segments under 29 frames | 29 to 99 frames | 100 frames or more |
+|---|---|---|---|---|---|---|
+| Film 1, calm | 21 / 2 / 0 | 6 / 15 / 2 | 1.000 (2 segments) | 1, +24.02% | 19, +1.36% | 3, +2.11% |
+| Film 1, busy | 32 / 5 / 0 | 12 / 24 / 1 | 0.835 to 1.000 (5) | 13, +2.98% | 24, +6.28% | 0 |
+| Film 2, calm | 8 / 7 / 0 | 5 / 3 / 7 | 1.000 (7) | 0 | 10, −0.76% | 5, +4.18% |
+| Film 2, busy | 55 / 0 / 0 | 4 / 51 / 0 | none at the same QP | 40, +14.32% | 14, +10.54% | 1, +9.87% |
+
+Without the lookahead the gate accepted a QP 1 to 4 lower on 116 of 130 segments and a higher one on none; at the same QP (14 segments) the size without it was the same or smaller, as on the animation. The search's own VMAF passes at an equal QP, paired between the two runs of an excerpt (the fidelity harmonic mean of the segment, with the lookahead minus without), scored higher with the lookahead on 161 of 202 pairs, the same on 40 and lower on 1 (by 0.18): medians of +1.68, +2.35, 0.00 and +4.03 on the four excerpts in the order of the table. Where the lookahead changes the encode it turns B frames into P frames, as on the animation, and here the higher QP it is then given saves more than its P frames cost.
+
+ffmpeg's `hevc_nvenc` codes B frames above the QP given and I frames below it: under `-rc constqp -qp X` its wrapper sets the B frames' QP to X×1.25+1.25 and the I frames' to X×0.8 (`libavcodec/nvenc.c` and `options_table.h` of 9.0.2, read: the defaults `b_qfactor` 1.25, `b_qoffset` 1.25, `i_qfactor` −0.8), and an encode of a 2 s 640x360 `testsrc2` clip at sptenc's arguments and `-qp 16` held I slices at QP 13, P at 16 and B at 18 and 21 (`trace_headers`, master build). A P frame in place of a B frame is coded at the QP given. That this content rewards it and the animation does not is inferred from the two sets of runs, not isolated.
+
+With the lookahead, every keyframe within the last 28 frames of its segment carried a mastering display SEI of zeros, and on the second film a light level SEI of zeros too: 1 of 23, 13 of 37, 1 of 16 and 40 of 55 keyframes in the order of the table, as in [HDR static metadata with a lookahead](#hdr-static-metadata-with-a-lookahead), and the end check of `encode` warned of them, status 0; without it, none.
 
 ### HDR static metadata with a lookahead
 
@@ -1690,10 +1722,10 @@ Whether the mastering display and the light level of a PQ source reach the bitst
 | `libx265` | `encode` of a clip of two scenes of 48 and 300 frames | yes: keyframes at 0, 2 and 12.417 s, the last one placed by x265 inside the second segment |
 | `libsvtav1` | the same | yes: keyframes at 0, 2 and 8.708 s |
 | `libx265`, `-C 2` | `encode` of a 2160p clip of two scenes, 320 frames, from an HEVC source declaring both in its SEI | yes: keyframes at 0, 2.5 and 12.917 s |
-| `hevc_nvenc`, sptenc's arguments (no lookahead), both builds | FFV1 clips of 1, 2, 12, 28, 29, 40 and 251 frames (two keyframes, the second on the last frame), encoded alone at QP 30 | yes, every one |
+| `hevc_nvenc`, sptenc's arguments for a PQ source (no lookahead), both builds | FFV1 clips of 1, 2, 12, 28, 29, 40 and 251 frames (two keyframes, the second on the last frame), encoded alone at QP 30 | yes, every one |
 | The same | HEVC clips of 1, 12 and 28 frames decoded by NVDEC | yes, every one |
-| The same, `-rc-lookahead 32` given back | the clips of 1, 2, 12 and 28 frames, and the last keyframe of the clip of 251 | no: zeros (see [HDR static metadata with a lookahead](#hdr-static-metadata-with-a-lookahead)) |
-| `hevc_nvenc`, sptenc's arguments | `encode` of a clip cut in segments of 1, 12 and 40 frames | yes: the end check silent (with the lookahead given back, it warned of 2 keyframes of 3) |
+| The same with `-rc-lookahead 32`, sptenc's for other sources | the clips of 1, 2, 12 and 28 frames, and the last keyframe of the clip of 251 | no: zeros (see [HDR static metadata with a lookahead](#hdr-static-metadata-with-a-lookahead)) |
+| `hevc_nvenc`, sptenc's arguments for a PQ source | `encode` of a clip cut in segments of 1, 12 and 40 frames | yes: the end check silent (with the lookahead, it warned of 2 keyframes of 3) |
 | `av1_nvenc`, sptenc's arguments, both builds | FFV1 clips of 1, 12 and 40 frames, encoded alone at QP 120 | no: no metadata OBU at all, the values in the container alone |
 
 The `libsvtav1` control of the `av1_nvenc` row, a clip of 3 frames, held metadata OBUs of both types, a light level of 1000 and a maximum luminance of 256000/256. `hevc_vaapi`, `hevc_d3d12va`, `hevc_videotoolbox` and `av1_vaapi` were not measured.
@@ -1712,7 +1744,7 @@ How to read the static metadata of every keyframe of an output, on two `libx265`
 
 Decoding misreads a keyframe that carries none: three `libx265` segments concatenated in Matroska, the second stripped of its SEIs (`filter_units=remove_types=39`), the stripped keyframe decoded showed the container's mastering display, and decoded from a raw copy of the stream, the previous keyframe's; the stream copy read none on it and both on the other two. Not measured: a 2 h film at 24 fps, 172,800 packets, which at B's 27 to 50 µs a packet (1.3 to 2.4 s for 48,000, the machine loaded) would take about 5 to 9 s, plus reading the whole file once more.
 
-The end check of `encode`, run whole on the outputs above: silent on every one, 200 to 207 ms for the 2160p output (three timed calls). On segments encoded by hand with the NVENC arguments sptenc had until 2026-12-24 (a lookahead of 32 frames), segments of 48, 12 and 48 frames joined with duration lines: for `hevc_nvenc` one warning per kind, the mastering display and the light level, on 1 keyframe of 3, at 2 s, in 70 ms; for `av1_nvenc` the same two kinds on 3 keyframes of 3, from 0 s to 2.5 s, in 162 ms.
+The end check of `encode`, run whole on the outputs above: silent on every one, 200 to 207 ms for the 2160p output (three timed calls). On segments encoded by hand with the NVENC arguments sptenc gives a source that is not PQ (a lookahead of 32 frames), segments of 48, 12 and 48 frames joined with duration lines: for `hevc_nvenc` one warning per kind, the mastering display and the light level, on 1 keyframe of 3, at 2 s, in 70 ms; for `av1_nvenc` the same two kinds on 3 keyframes of 3, from 0 s to 2.5 s, in 162 ms.
 
 ### Static metadata at a merge
 

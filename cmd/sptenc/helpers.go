@@ -262,16 +262,19 @@ func hdrSideDataRefusal(what, where string, err error) error {
 //     2026-12 (N-130592), encode run whole on a PQ FFV1 clip of two scenes declaring both, the
 //     stream copied out of the output read frame by frame, its two keyframes carrying both. One
 //     source, two segments.
-//   - hevc_nvenc (an SEI), without a lookahead (see ffmpeg.HEVCNVEncEncodeQP): every keyframe of PQ
+//   - hevc_nvenc (an SEI), which encodes a PQ input without a lookahead (encode tells it the source
+//     is PQ, pipeline.EncoderAdapter.SourcePQ; see ffmpeg.HEVCNVEncEncodeQP): every keyframe of PQ
 //     clips of 1, 2, 12, 28, 29, 40 and 251 frames (two keyframes, the second on the last frame)
 //     carrying both, from FFV1 (sptenc's masters) and from HEVC decoded by NVDEC (the segments of a
 //     pre-split directory) at 1, 12 and 28 frames, with ffmpeg 9.0.2 and its master build of
 //     2026-12 (ffmpeg.TestNVEncKeepsHDRStaticMetadata, an RTX 5090, driver 621.47); and encode run
 //     whole on a PQ clip of segments of 1, 12 and 40 frames, the end check silent
-//     (TestEncodeHDRNVEnc, the master build). With a lookahead of 32 frames, sptenc's until
-//     2026-12-24, it wrote both as zeros on every keyframe its driver encoded once the end of the
-//     stream was signalled: the first of a segment of 28 frames or fewer, and one in the last 28
-//     frames of a longer one, both builds, the tests above failing on exactly those. ffmpeg's
+//     (TestEncodeHDRNVEnc, the master build). With a lookahead of 32 frames, which sptenc gives
+//     every other input, it wrote both as zeros on every keyframe its driver encoded once the end
+//     of the stream was signalled: the first of a segment of 28 frames or fewer, and one in the
+//     last 28 frames of a longer one, both builds, the tests above failing on exactly those (and
+//     TestEncodeHDRNVEnc when encode does not tell the adapter the source is PQ and the encoder
+//     does not read it from its input either). ffmpeg's
 //     nvenc.c hands the driver pointers to local variables of the function sending a frame, which
 //     the call ending the stream zeroes and does not fill (read in 9.0.2 and in the master build,
 //     the same code), and a lookahead has the driver read them after that call; no depth avoided it

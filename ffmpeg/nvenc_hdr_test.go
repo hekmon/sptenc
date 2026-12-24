@@ -8,7 +8,8 @@ import (
 	"testing"
 )
 
-// TestNVEncKeepsHDRStaticMetadata encodes with sptenc's arguments (HEVCNVEncEncodeQP) PQ clips
+// TestNVEncKeepsHDRStaticMetadata encodes with sptenc's arguments (HEVCNVEncEncodeQP, told the
+// input is PQ, as encode tells it of a PQ source: the function then decides the lookahead) PQ clips
 // declaring a mastering display and a light level, and requires every keyframe of each encode to
 // carry the clip's values in its own bitstream (KeyframesHDRSideData): FFV1 clips, as sptenc's
 // masters are, of 1, 2, 12, 28, 29 and 40 frames and of 251, whose last frame is a keyframe
@@ -16,7 +17,8 @@ import (
 // the segments of a pre-split directory can be, of 1, 12 and 28 frames. With a lookahead of 32
 // frames the keyframes hevc_nvenc encoded once the end of the stream was signalled carried a
 // mastering display and a light level of zeros: every one of a clip of 28 frames or fewer, and the
-// one on the last frame of the longer clip; the lengths here sit on both sides of that edge. Skipped
+// one on the last frame of the longer clip; the lengths here sit on both sides of that edge, and the
+// test fails on exactly those when the function gives a PQ input the lookahead. Skipped
 // without ffmpeg, ffprobe, FFV1 or hevc_nvenc, and when hevc_nvenc does not encode on this machine;
 // the HEVC clips without libx265.
 func TestNVEncKeepsHDRStaticMetadata(t *testing.T) {
@@ -56,7 +58,7 @@ func TestNVEncKeepsHDRStaticMetadata(t *testing.T) {
 	encode := func(name, input string, keyframes int) {
 		t.Helper()
 		output := filepath.Join(dir, "encode_"+filepath.Base(input))
-		if err := HEVCNVEncEncodeQP(ctx, HEVCNVEncEncodeQPConfig{Input: input, Preset: NVEncPresetP7, Quantization: 30, Output: output}); err != nil {
+		if err := HEVCNVEncEncodeQP(ctx, HEVCNVEncEncodeQPConfig{Input: input, PQ: true, Preset: NVEncPresetP7, Quantization: 30, Output: output}); err != nil {
 			t.Fatalf("%s: %s", name, err)
 		}
 		read, err := KeyframesHDRSideData(ctx, KeyframesHDRSideDataConfig{Path: output, Codec: CodecVideoHEVC})
@@ -74,7 +76,7 @@ func TestNVEncKeepsHDRStaticMetadata(t *testing.T) {
 		checkKeyframes(t, name, data, wanted)
 	}
 	// an FFV1 input, as sptenc's masters are, given to the encoder by hwupload
-	if err := HEVCNVEncEncodeQP(ctx, HEVCNVEncEncodeQPConfig{Input: first, Preset: NVEncPresetP7, Quantization: 30,
+	if err := HEVCNVEncEncodeQP(ctx, HEVCNVEncEncodeQPConfig{Input: first, PQ: true, Preset: NVEncPresetP7, Quantization: 30,
 		Output: filepath.Join(dir, "probe.mkv")}); err != nil {
 		t.Skipf("%s does not encode on this machine: %s", HEVCEncoderNVEnc, err)
 	}

@@ -1428,7 +1428,11 @@ func TestEncodeClassifiedHDRModel(t *testing.T) {
 // them; a PQ clip declaring a mastering display and a light level, cut into segments of 1, 12 and
 // 40 frames, is encoded too, every keyframe of its output carrying the clip's values in its own
 // bitstream and the end check saying nothing. With a lookahead of 32 frames, hevc_nvenc wrote them
-// as zeros on every keyframe of a segment of 28 frames or fewer.
+// as zeros on every keyframe of a segment of 28 frames or fewer: the test fails on the keyframes of
+// the segments of 1 and 12 frames when encode does not tell the adapter the source is PQ
+// (pipeline.EncoderAdapter.SourcePQ) and the encoder does not read it either. The encode command
+// lines --debug prints hold no -rc-lookahead in both PQ runs, and -rc-lookahead 32 in a run on a
+// clip declaring BT.709's colours, an SDR source, which gets the lookahead.
 func TestEncodeHDRNVEnc(t *testing.T) {
 	encodeTools(t)
 	if !hdrModelsRun(t) {
@@ -1457,6 +1461,7 @@ func TestEncodeHDRNVEnc(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PQ declaring no static metadata: want the clip encoded, got %s\n%s", err, log)
 	}
+	checkNVEncLookahead(t, "PQ declaring no static metadata", log, nil)
 	stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: output})
 	if err != nil {
 		t.Fatalf("failed to probe the output: %s", err)
@@ -1483,6 +1488,7 @@ func TestEncodeHDRNVEnc(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PQ declaring static metadata: want the clip encoded, got %s\n%s", err, log)
 	}
+	checkNVEncLookahead(t, "PQ declaring static metadata", log, nil)
 	dirs, err := filepath.Glob(filepath.Join(work, "sptenc-*"))
 	if err != nil || len(dirs) != 1 {
 		t.Fatalf("want the temporary directory of the encode in %s, got %v (%v)", work, dirs, err)
@@ -1513,6 +1519,46 @@ func TestEncodeHDRNVEnc(t *testing.T) {
 		if strings.Contains(line, "WARNING: output") || strings.Contains(line, "HDR metadata") {
 			t.Errorf("want nothing said of the output's metadata, got %q", line)
 		}
+	}
+
+	// an SDR clip gets the lookahead
+	sdr := testSegmentDeclaring(t, ctx, clips, "sdr.mkv",
+		"testsrc2=size=320x192:rate=24:duration=0.5,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
+		"-pix_fmt", "yuv420p10le", "-c:v", "ffv1")
+	if log, _, _, err = run(sdr); err != nil {
+		t.Fatalf("SDR: want the clip encoded, got %s\n%s", err, log)
+	}
+	checkNVEncLookahead(t, "SDR", log, []string{"32"})
+}
+
+// checkNVEncLookahead requires every hevc_nvenc encode command line of an encode --debug log (its
+// "Encode with:" lines) to give -rc-lookahead the values want, none for nil, and the log to hold at
+// least one such line.
+func checkNVEncLookahead(t *testing.T, what, log string, want []string) {
+	t.Helper()
+	encodes := 0
+	for line := range strings.SplitSeq(log, "\n") {
+		if !strings.Contains(line, "Encode with:") || !strings.Contains(line, " hevc_nvenc ") {
+			continue
+		}
+		encodes++
+		var depths []string
+		args := strings.Fields(line)
+		for i, arg := range args {
+			if arg == "-rc-lookahead" {
+				depth := ""
+				if i+1 < len(args) {
+					depth = args[i+1]
+				}
+				depths = append(depths, depth)
+			}
+		}
+		if !slices.Equal(depths, want) {
+			t.Errorf("%s: want -rc-lookahead given %q, got %q in\n%s", what, want, depths, line)
+		}
+	}
+	if encodes == 0 {
+		t.Errorf("%s: want the hevc_nvenc encode command lines in the log, got none in\n%s", what, log)
 	}
 }
 

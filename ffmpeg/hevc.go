@@ -225,6 +225,14 @@ type HEVCNVEncEncodeQPConfig struct {
 	// Input
 	Input  string
 	Device int // NVIDIA GPU index, see CUDADefaultDevice
+	// PQ tells that the input is coded with the PQ transfer (smpte2084): it is then encoded
+	// without a lookahead, every other input with one (see HEVCNVEncEncodeQP). The function also
+	// reads the transfer from the probe it makes of its input for NVDEC, and goes without a
+	// lookahead when either says PQ, so that a caller leaving PQ false on a PQ input does not get
+	// its HDR metadata zeroed. That probe may fail (the encode then decodes in software), and the
+	// input is then PQ only if PQ says so: a caller knowing the source is PQ (encode, from the
+	// source checkHDRSource checked) sets it.
+	PQ bool
 	// Output
 	Preset       NVEncEncodingPreset // if unset it will be set automatically to NVEncPresetP4
 	Quantization int
@@ -260,11 +268,16 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	default:
 		return fmt.Errorf("invalid preset: %q", preset)
 	}
-	// Auto-detect NVDEC compatibility from input codec
+	// Auto-detect NVDEC compatibility from input codec, and whether the input is PQ, which config.PQ
+	// may say already: either one is enough to go without a lookahead (see the lookahead below)
 	nvdec := false
+	pq := config.PQ
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
 			nvdec = IsNVDecCompatible(video.CodecName)
+			if video.ColorTransfer == nvEncPQTransfer {
+				pq = true
+			}
 		}
 	} else if config.RuntimeError != nil {
 		config.RuntimeError(fmt.Errorf("failed to probe input for NVDEC auto-detection: %w, falling back to software decode", err))
@@ -330,37 +343,71 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 			"-temporal-aq", strconv.Itoa(nvEncTemporalAQ),
 		)
 	}
-	// No -rc-lookahead, on purpose: ffmpeg then reports no lookahead at -loglevel verbose, where
-	// with one it reports "Lookahead enabled: depth 32, scenecut enabled, B-adapt enabled"; the
-	// segments sptenc detects are shots already. With that lookahead (sptenc's until 2026-12-24)
-	// the driver turned B frames into P frames: at the same QP, the size without it over the size with
-	// it came to 1.000 or less, to three decimals, on 200 segments of 201 (1.001 on the other), and
-	// the gate accepted a higher or equal QP on every one of 273, so the size at the gates is what
-	// tells. At the default profile, on five excerpts of three animated sources, the outputs came out
-	// 0.3% to 3.0% smaller without it, every segment passing either way, the CAMBI gate lowering as
-	// many segments (the same ones where which was recorded), the final fidelity within 0.3
-	// (BENCHMARKS.md, NVENC lookahead; no live-action SDR content measured). And with a lookahead,
-	// every keyframe encoded during the end-of-stream flush carried a mastering display and a light
-	// level SEI of zeros (with 32 frames, the first keyframe of a segment of 28 frames or fewer);
-	// without one none did (BENCHMARKS.md, NVENC lookahead, HDR static metadata with a lookahead;
-	// TestNVEncKeepsHDRStaticMetadata, which encode's acceptance of hevc_nvenc for a PQ source
-	// declaring them rests on). ffmpeg's nvenc wrapper hands the driver that metadata through pointers
-	// to locals of its frame submission, zeroed in the end-of-stream call, which the driver reads late
-	// (inferred from the values observed: the driver is closed). Lossless (-tune lossless) needs none
-	// either: without it a 4 s testsrc2 clip encoded with B and P frames, decoded bit-exact, and came
-	// out 0.7% smaller.
+	// The lookahead: -rc-lookahead 32 for every input but a PQ one, encoded without a lookahead.
 	//
-	// Not reported upstream. To retest once ffmpeg changes: in libavcodec/nvenc.c (master of
-	// 2026-12), nvenc_send_frame declares its mastering display and content light level structures
-	// as locals and stores their addresses in the picture parameters handed to nvEncEncodePicture;
-	// a version keeping them alive until the driver has encoded the picture (allocated with the
-	// frame, or copied into the encoder's context) would fix it. Check: encode a PQ clip of 12
-	// frames declaring both (libx265's master-display and max-cll, decoded and given to hevc_nvenc
-	// with sptenc's arguments) with -rc-lookahead 32, and read the side data of its first frame
-	// (ffprobe -show_frames -read_intervals %+#1): zeros, the defect is there; the clip's values,
-	// it is gone (TestNVEncKeepsHDRStaticMetadata, run with the lookahead put back, makes the
-	// same check). Even then, bringing the lookahead back needs the size at the gates measured
-	// again: the HDR defect is the second reason, the sizes above the first.
+	// With it ffmpeg reports "Lookahead enabled: depth 32, scenecut enabled, B-adapt enabled" at
+	// -loglevel verbose, nothing without it, and where it changes the encode the driver turns B
+	// frames into P frames. ffmpeg's wrapper codes B frames above the QP given and I frames below it
+	// (libavcodec's b_qfactor 1.25, b_qoffset 1.25 and i_qfactor -0.8, which nvenc.c applies under
+	// constqp, read in 9.0.2: at -qp 16, I at 13, P at 16, B at 18 and 21), so the encode with the
+	// lookahead holds more frames at the QP given. At the same QP it came out the same size or larger
+	// (on 214 segments of 215, the other 0.1% smaller) and scored higher (on 161 pairs of the search's
+	// passes of 202 on the live action below, 40 equal), and the gate accepted a higher or equal QP
+	// for it (on all 403 segments compared). Which of the two is smaller at the gates differed between
+	// the two sets measured. At the default profile, without the lookahead the outputs came out 0.3%
+	// to 3.0% smaller on five SDR excerpts of three animated sources, scored with the v1 models
+	// (av1_nvenc: 0.3% and 0.4% on two of them), and 1.7% to 11.8% larger on four 60 s PQ excerpts of
+	// two UHD HDR10 remuxes of live-action films, scored with an HDR model, every segment passing the
+	// gates either way (BENCHMARKS.md, NVENC lookahead). The two sets differ in content, in dynamic
+	// range and in model: which of the three drives the difference is not isolated, and no
+	// live-action SDR source was measured. The lookahead stays the rule: it cost at most 3.0% on the
+	// animation measured, its absence up to 11.8% on the live action. In both sets the setting sptenc
+	// gives is the larger one: the lookahead for SDR rests on live-action SDR behaving as the PQ live
+	// action did, which is not measured.
+	//
+	// Rejected: -b_qfactor 1 -b_qoffset 0, which would code B frames at the QP given and might keep
+	// the live action's gain without the lookahead (not measured). sptenc finds the QP a user would
+	// pick for the encoder with its own settings, as with every encoder; it does not retune how the
+	// encoder spreads that QP over its frame types.
+	//
+	// A PQ input (config.PQ, or the transfer the probe above read) goes without a lookahead, for the
+	// HDR static metadata, a defect of ffmpeg's
+	// wrapper suspected from what it does: with a lookahead, hevc_nvenc wrote mastering display and
+	// content light level SEIs of zeros on every keyframe the driver encoded once the end of the
+	// stream was signalled, those in the last 28 frames of a segment at a depth of 32 (every keyframe
+	// of a segment of 28 frames or fewer); no depth avoided it (a depth of 1 still zeroed a segment of
+	// 1 frame), with ffmpeg 9.0.2 and its master build of 2026-12; without a lookahead no keyframe
+	// did (BENCHMARKS.md, NVENC lookahead, HDR static metadata with a lookahead; the four live-action
+	// excerpts above: 55 keyframes of 131 zeroed with it, none without). nvenc_send_frame
+	// (libavcodec/nvenc.c) fills those two structures as local variables and hands the driver their
+	// addresses in the picture parameters; the end-of-stream call leaves them zeroed, and with a
+	// lookahead the driver reads them after the call returned (inferred from the values observed:
+	// the driver is closed). ffmpeg's decoder prefers the bitstream's zeros to the container's values.
+	// TestNVEncKeepsHDRStaticMetadata holds every keyframe of PQ clips to their values through this
+	// function given PQ, and encode's acceptance of hevc_nvenc for a PQ source declaring that metadata
+	// rests on it. What it costs is the live action's figures above, every one of those excerpts
+	// being PQ. The rule is keyed on the transfer, not on the metadata declared, and av1_nvenc
+	// follows it too, though encode refuses av1_nvenc for a PQ source declaring that metadata (it
+	// writes none into its stream): one rule for the two NVENC encoders and every PQ input.
+	//
+	// Lossless (-tune lossless, not used by the search) follows the same rule. It needs no
+	// lookahead: without one a 4 s testsrc2 clip encoded with B and P frames, decoded bit-exact, and
+	// came out 0.7% smaller than with it.
+	//
+	// The exception is to go once ffmpeg is fixed (not reported upstream). In libavcodec/nvenc.c
+	// (master of 2026-12), nvenc_send_frame declares its mastering display and content light level
+	// structures as locals and stores their addresses in the picture parameters handed to
+	// nvEncEncodePicture; a version keeping them alive until the driver has encoded the picture
+	// (allocated with the frame, or copied into the encoder's context) would fix it. Check: encode a
+	// PQ clip of 12 frames declaring both (libx265's master-display and max-cll, decoded and given to
+	// hevc_nvenc with sptenc's arguments) with -rc-lookahead 32, and read the side data of its first
+	// frame (ffprobe -show_frames -read_intervals %+#1): zeros, the defect is there; the clip's
+	// values, it is gone. Then give a PQ input the lookahead too: TestNVEncKeepsHDRStaticMetadata
+	// encodes it with one and must pass, and the size at the gates is measured again on PQ and SDR
+	// content, live action and animation.
+	if !pq {
+		args = append(args, "-rc-lookahead", strconv.Itoa(nvEncLookahead))
+	}
 	//// end with output
 	args = append(args,
 		"-fps_mode", "passthrough", // preserve original timestamps, prevent frame drop/duplicate

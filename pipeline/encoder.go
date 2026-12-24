@@ -15,7 +15,11 @@ type EncoderAdapter struct {
 	NVIDIAGPUIndex    int
 	VAAPIRendererPath string
 	D3D12VAGPUIndex   int
-	VMAFModel         ffmpeg.VMAFModel
+	// SourcePQ tells that the source is coded with the PQ transfer (the first segment of a
+	// pre-split directory standing for every one): the NVENC encoders then run without a lookahead
+	// (see ffmpeg.HEVCNVEncEncodeQP). Read by them alone.
+	SourcePQ  bool
+	VMAFModel ffmpeg.VMAFModel
 	// VMAFModelCAMBI tells whether the model feeds on CAMBI (see ffmpeg.VMAFCAMBIProbe), and
 	// VMAFScore which of its scores the thresholds gate (see ffmpeg.VMAFScore): fidelity, which
 	// is the only score of a model without CAMBI.
@@ -65,6 +69,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 		err = ffmpeg.HEVCNVEncEncodeQP(ctx, ffmpeg.HEVCNVEncEncodeQPConfig{
 			Input:             input,
 			Device:            e.NVIDIAGPUIndex,
+			PQ:                e.SourcePQ,
 			Preset:            ffmpeg.NVEncPresetP7,
 			Quantization:      qp,
 			Output:            output,
@@ -126,6 +131,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 		err = ffmpeg.AV1NVEncEncodeQP(ctx, ffmpeg.AV1NVEncEncodeQPConfig{
 			Input:             input,
 			Device:            e.NVIDIAGPUIndex,
+			PQ:                e.SourcePQ,
 			Preset:            ffmpeg.NVEncPresetP7,
 			Quantization:      qp,
 			Output:            output,

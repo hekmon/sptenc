@@ -234,3 +234,32 @@ func TestEncoderAdapter_EncodeQPRangeEnds(t *testing.T) {
 		})
 	}
 }
+
+// TestEncoderAdapter_NVEncLookahead checks that the adapter tells the NVENC encode functions
+// whether the source is PQ (SourcePQ), which decides their lookahead (see ffmpeg.HEVCNVEncEncodeQP):
+// -rc-lookahead 32 in the command line of hevc_nvenc and av1_nvenc for a source that is not PQ, none
+// for a PQ one, read from the debug callback. ffmpeg and ffprobe are paths that do not exist: the
+// command line is given before ffmpeg starts, so the test needs neither, nor a GPU.
+func TestEncoderAdapter_NVEncLookahead(t *testing.T) {
+	ffmpegBinary, ffprobeBinary := ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary
+	t.Cleanup(func() { ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary = ffmpegBinary, ffprobeBinary })
+	dir := t.TempDir()
+	ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary = filepath.Join(dir, "no-ffmpeg"), filepath.Join(dir, "no-ffprobe")
+	for _, encoder := range []ffmpeg.Encoder{ffmpeg.HEVCEncoderNVEnc, ffmpeg.AV1EncoderNVEnc} {
+		qpMin, qpMax, _ := ffmpeg.GetEncoderQPRange(encoder)
+		for _, pq := range []bool{false, true} {
+			var lines []string
+			adapter := &EncoderAdapter{Encoder: encoder, SourcePQ: pq}
+			if err := adapter.Encode(context.Background(), filepath.Join(dir, "segment.mkv"), filepath.Join(dir, "encode.mkv"),
+				(qpMin+qpMax)/2, core.VideoStream{}, nil, func(msg string) { lines = append(lines, msg) }, nil); err == nil {
+				t.Errorf("%s, PQ %t: want the start of ffmpeg failing, got no error", encoder, pq)
+			}
+			if len(lines) != 1 {
+				t.Fatalf("%s, PQ %t: want one command line, got %q", encoder, pq, lines)
+			}
+			if lookahead := strings.Contains(lines[0], " -rc-lookahead 32 "); lookahead == pq {
+				t.Errorf("%s, PQ %t: want -rc-lookahead 32 %t, got\n%s", encoder, pq, !pq, lines[0])
+			}
+		}
+	}
+}

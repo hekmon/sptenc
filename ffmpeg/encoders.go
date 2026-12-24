@@ -42,8 +42,10 @@ const (
 	// CUDADefaultDevice is the default CUDA device index.
 	CUDADefaultDevice = 0
 
-	nvEncSpatialAQ  = 0 // spatial adaptive quantization off (see HEVCNVEncEncodeQP)
-	nvEncTemporalAQ = 0 // temporal adaptive quantization off (see HEVCNVEncEncodeQP)
+	nvEncSpatialAQ  = 0           // spatial adaptive quantization off (see HEVCNVEncEncodeQP)
+	nvEncTemporalAQ = 0           // temporal adaptive quantization off (see HEVCNVEncEncodeQP)
+	nvEncLookahead  = 32          // driver's lookahead depth, for every input but a PQ one (see HEVCNVEncEncodeQP)
+	nvEncPQTransfer = "smpte2084" // the transfer of a PQ input, as ffprobe names it, which goes without a lookahead
 )
 
 /*
