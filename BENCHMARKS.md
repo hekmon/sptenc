@@ -195,7 +195,7 @@ Until 2026-12-24 sptenc passed `-rc-lookahead 32` to `hevc_nvenc` and `av1_nvenc
 | Episode, 1 | `av1_nvenc` | 22,122,267 → 22,051,782 (−0.32%) | 93.073 → 93.086 | 63.45 → 58.90 | 0.00005 / 0.18 → 0.00005 / 0.18 | 0 → 0 |
 | Film, 1 | `av1_nvenc` | 33,173,943 → 33,030,176 (−0.43%) | 93.632 → 93.638 | 80.97 → 86.65 | 0.384 / 2.46 → 0.377 / 2.94 | 7 (342) → 7 (332) |
 
-Every segment passed the gates in every run, with no best effort, and the CAMBI gate lowered the same segments with and without the lookahead. Per segment, without the lookahead against with it:
+Every segment passed the gates in every run, with no best effort, and the CAMBI gate lowered as many segments with and without the lookahead on every excerpt (the table above). Which ones was recorded on the first excerpt of the film (segments 14, 27, 32, 33 and 35 both ways) and on the short (segment 5 both ways, ending at QP 19 both ways): the same ones; it lowered none on the excerpts of the episode; on the second excerpt of the film and in the two `av1_nvenc` runs the counts alone were recorded. Per segment, without the lookahead against with it:
 
 | Excerpt | Encoder | QP lower / equal / higher | Smaller / larger / byte-identical | Same QP: size ratio | Segments under 29 frames | 29 to 99 frames | 100 frames or more |
 |---|---|---|---|---|---|---|---|
@@ -207,11 +207,48 @@ Every segment passed the gates in every run, with no best effort, and the CAMBI 
 | Episode, 1 | `av1_nvenc` | 30 / 31 / 0 | 16 / 18 / 27 | 0.936 to 1.000 | 13, +0.09% | 30, +0.29% | 18, −1.22% |
 | Film, 1 | `av1_nvenc` | 33 / 22 / 2 | 30 / 14 / 13 | 0.989 to 1.008 | 2, −1.36% | 32, −0.40% | 23, −0.44% |
 
-With `hevc_nvenc`, the QP the gate accepted without the lookahead was lower or equal on all 273 segments (1 to 7 lower where it moved), and at the same QP the segment was the same size or smaller on 200 of 201 (the other 0.1% larger). On the first excerpt of the episode, the 30 segments byte-identical at the same QP are exactly the 30 whose frame types are the same frame for frame (`ffprobe -show_entries frame=pict_type`); over that output, 69 I, 1,646 P and 4,048 B frames with the lookahead, 67 I, 1,453 P and 4,243 B without: where the lookahead changes the encode, it turns B frames into P frames. That those P frames score higher at the same QP is inferred from the lower QPs the gate accepts without them; no score at an equal QP was kept.
+With `hevc_nvenc`, the QP the gate accepted without the lookahead was lower or equal on all 273 segments (1 to 7 lower where it moved), and at the same QP (201 segments) the size without it over the size with it, computed to three decimals, was 1.000 or less on 200 segments and 1.001 on the other one, of the second excerpt of the film (the column "Same QP: size ratio" above). On the first excerpt of the episode, the 30 segments byte-identical at the same QP are exactly the 30 whose frame types are the same frame for frame (`ffprobe -show_entries frame=pict_type`); over that output, 69 I, 1,646 P and 4,048 B frames with the lookahead, 67 I, 1,453 P and 4,243 B without: where the lookahead changes the encode, it turns B frames into P frames. That those P frames score higher at the same QP is inferred from the lower QPs the gate accepts without them; no score at an equal QP was kept.
 
 The two runs of each setting on the first excerpts of the episode and of the film gave the same QP and the same size on every segment, and on the episode the same video stream (MD5 of `ffmpeg -map 0:v:0 -c copy -f md5`): the differences above are not run-to-run noise. The attempts differed by one between the two runs of a setting on the episode (235 and 236, 246 and 245).
 
 Lossless, outside the search (`-tune lossless`, a 4 s 640x360 `testsrc2` clip in FFV1, ffmpeg's master build above): without the lookahead the stream holds 1 I, 24 P and 71 B frames and 1,919,402 bytes, with it 1 I, 25 P and 70 B and 1,933,410 bytes, and both decode to the source's 10-bit frames (the same MD5 of `-f md5`).
+
+### HDR static metadata with a lookahead
+
+`hevc_nvenc` at sptenc's arguments of the time, QP 30, the lookahead given or not as each row says, the frames uploaded to the GPU (`hwupload,scale_cuda=format=p010le`) and, for one source, decoded by NVDEC. The machine and driver above, ffmpeg `N-130592-g2f9b44c128-20261223` (the master build) and `n9.0.2-22-g46d8f462ee-20261001` (9.0.2). The SEIs were read with `ffmpeg -loglevel trace -i <encode> -map 0:v:0 -c copy -bsf:v trace_headers -f null -`, and what a row gives is `display_primaries_x[0]` of the mastering display SEI (payload type 137) of the packet it names: 13250 is the source's value, 0 a SEI of zeros. The luminances and the content light level SEI (type 144) followed it in every full listing read (the encodes of 12, 31, 32, 33 and 40 frames).
+
+- **Synthetic clips:** `testsrc2` at 320x192 and 24 fps, FFV1 10-bit 4:2:0 declaring BT.2020's primaries and matrix, PQ, a mastering display `G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50)` and a content light level of 1000/400 (given to ffmpeg as the input options `-mastering_display:v:0` and `-content_light:v:0`), of 12, 31, 32, 33, 40 and 300 frames, and the 40-frame clip encoded cut to fewer frames (`-frames:v`). These arguments put one B frame between P frames by default.
+
+| Encode | First keyframe's SEI, by length of the encode in frames |
+|---|---|
+| No lookahead, master build | 1, 2, 12, 31, 32, 33 and 40: the source's; 34 to 39, in a later check, the source's |
+| `-rc-lookahead 32` | 1 to 28: zeros; 29 to 40: the source's |
+| `-rc-lookahead 8` | 1 to 8: zeros; 9 to 40: the source's |
+| `-rc-lookahead 1` | 1: zeros; 2 to 40: the source's |
+| `-rc-lookahead 32`, `-bf 0` | 12 to 30: zeros; 32 to 36: the source's |
+| `-rc-lookahead 32`, `-bf 3` | 12 to 28: zeros; 29 to 36: the source's |
+| `-rc-lookahead 1`, `-bf 0` and `-bf 3` | 1: zeros; 2 to 5: the source's |
+| 9.0.2, `-rc-lookahead 32` | 1, 12 and 28: zeros; 29, 30 and 40: the source's |
+| 9.0.2, `-rc-lookahead 1` | 1: zeros; 2, 3, 4 and 6: the source's |
+| 9.0.2, no lookahead | 1 and 12: the source's |
+
+Later keyframes, `-rc-lookahead 32`: on the clip of 300 frames both keyframes (packets 1 and 251, a keyframe every 250 frames by default) carried the source's values; with `-g 48` (keyframes on packets 1, 49, … 289), packets 1 to 241 the source's and packet 289, 12 frames before the end, zeros, with both builds; encoded to 251 frames, packet 251, the last frame, zeros with `-rc-lookahead 32` and with `-rc-lookahead 1`, the source's without a lookahead; to 280 frames with `-rc-lookahead 32`, packet 251, 29 frames before the end, the source's. With `-rc-lookahead 1` and `-g 48`, every keyframe of the 300 frames carried the source's values.
+
+The values are read late: a source of 10 frames declaring the values above followed by 60 frames declaring others (green 11111, a maximum luminance of 40000000 and a light level of 2000/300; two libx265 encodes joined by a stream copy), encoded with a single keyframe (`-g 1000`), had on that keyframe the first frame's values without a lookahead, and the later frames' with `-rc-lookahead 32`, whether its frames were uploaded or decoded by NVDEC.
+
+- **HDR10 Blu-ray remux:** 2 s (77 frames) cut from it by a stream copy, its bitstream carrying a mastering display SEI (green 13250, maximum luminance 40000000, minimum 50) and a light level of 0/0, cut by ffmpeg's segment muxer into FFV1 segments of 12, 28 and 37 frames, each encoded alone:
+
+| Segment | `-rc-lookahead 32`, master build | `-rc-lookahead 32`, 9.0.2 | No lookahead | `-rc-lookahead 1`, `2`, `4` and `8` |
+|---|---|---|---|---|
+| 12 frames | zeros | zeros | the source's | the source's |
+| 28 frames | zeros | zeros | the source's | the source's |
+| 37 frames | the source's | the source's | the source's | the source's |
+
+No light level SEI was written in these encodes: the FFV1 segments declared none, the source's 0/0 not being carried into them.
+
+What a decoder gets: the Matroska container of the encode, of the merge of the three segments and of the remux with the source held the source's mastering display whatever the SEI held, and ffmpeg's decoder preferred the bitstream's (the first frame of a zeroed segment carrying a mastering display entry with no field, as ffprobe prints it, and on the 12-frame synthetic encode a light level of 0/0); given `-side_data_prefer_packet mastering_display_metadata`, it took the container's.
+
+`av1_nvenc` at sptenc's arguments of the time (QP 100), on the 40-frame synthetic clip cut to 12 and 40 frames, with and without `-rc-lookahead 32`: no metadata OBU in any of the four streams, the first decoded frame carrying the container's values.
 
 ## VideoToolbox
 
@@ -443,7 +480,7 @@ Run on 2026-12-09, once, to see whether `av1_nvenc` encodes segments of one fram
 | 2 | 48 | 167 (4) |
 | 3 | 1 | 193 (6) |
 
-The QPs are on `av1_nvenc`'s scale, whose range was 0 to 255 when this ran and is 1 to 255 since, the driver refusing a QP of 0 (`ffmpeg.AV1NVEncQPMin`): the start of this search is the same on either range, its cold start rounding to a mean of 128 and a standard deviation of 64 on both. The CAMBI gate lowered no segment. The run ended with status 0, its output holding 50 video packets. The final VMAF gave a fidelity of 90.136815 at least, 95.750916 at most and 93.29239 of harmonic mean: no frame came to 100 in the final pass, where every segment of one frame did with the three encoders above. The sorted video packet timestamps of the output and of the original file were compared and found identical, but that comparison was not logged.
+The QPs are on `av1_nvenc`'s scale, whose range was 0 to 255 when this ran and is 1 to 255 since, the driver refusing a QP of 0 (`ffmpeg.AV1NVEncQPMin`): its first segment starts the same on either range, the cold start rounding to a mean of 128 and a standard deviation of 64 on both, but the next ones may start one QP apart: the run's cache weighs the range's midpoint as one segment, 127.5 on the old range and 128 on the new one, so that after the first segment's 193 the second starts at a mean of 160 on the old range and 161 on the new one, the third at 163 on both (`core.NewEphemeralStatsCache` over an empty cache, fed this run's QPs in order, the segments being searched one at a time). The path of this search may differ on the current range. The CAMBI gate lowered no segment. The run ended with status 0, its output holding 50 video packets. The final VMAF gave a fidelity of 90.136815 at least, 95.750916 at most and 93.29239 of harmonic mean: no frame came to 100 in the final pass, where every segment of one frame did with the three encoders above. The sorted video packet timestamps of the output and of the original file were compared and found identical, but that comparison was not logged.
 
 What it does not settle:
 - The per-frame reports were not kept, so which frames scored what, and how each segment of one frame scored in its own pass, is not known.
