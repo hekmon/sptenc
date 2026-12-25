@@ -252,14 +252,27 @@ func checkHDRSource(ctx context.Context, stream *ffmpeg.FFProbeBinaryStream, wha
 	return
 }
 
-// dolbyVisionBaseLayerRefusal refuses HDR side data (data, of what) carrying a Dolby Vision
-// configuration record whose base layer is no HDR10 picture: compatibility 0, profile 5's IPT-PQ-c2.
-// nil otherwise, side data carrying no record included. See checkHDRSource, and segmentHDRMetadata,
-// which refuses it on every segment of a directory.
+// dolbyVisionBaseLayerRefusal refuses HDR side data (data, of what) carrying Dolby Vision whose
+// base layer is no HDR10 picture: a configuration record of compatibility 0, profile 5's IPT-PQ-c2,
+// or, without a record, an RPU whose header tells profile 5 (see
+// ffmpeg.HDRSideData.DolbyVisionRPUProfile). nil otherwise, side data carrying no Dolby Vision
+// included. See checkHDRSource, and segmentHDRMetadata, which refuses it on every segment of a
+// directory.
+//
+// # WHY THE RPU TOO
+//
+// A profile 5 stream copied out of its Matroska file into MPEG-TS keeps its RPUs and loses its
+// record: read by its record alone, such a copy of a stream dovi_tool generated as profile 5 was
+// encoded as HDR10, its output declaring PQ over pictures that are not (ffmpeg's master build of
+// 2026-12, N-130592). Its first frame's RPU tells profile 5, as ffmpeg reads it.
 func dolbyVisionBaseLayerRefusal(what string, data ffmpeg.HDRSideData) error {
 	if record := data.DolbyVision; record != nil && record.BLCompatibilityID == 0 {
 		return fmt.Errorf("%s carries Dolby Vision profile %d with a base layer of compatibility 0 (IPT-PQ-c2), no HDR10 picture: sptenc encodes the base layer of Dolby Vision only where it is an HDR10 one",
 			what, record.Profile)
+	}
+	if data.DolbyVision == nil && data.DolbyVisionRPUProfile == 5 {
+		return fmt.Errorf("%s carries Dolby Vision RPUs of profile 5 and no configuration record: its base layer is IPT-PQ-c2, no HDR10 picture, and sptenc encodes the base layer of Dolby Vision only where it is an HDR10 one",
+			what)
 	}
 	return nil
 }

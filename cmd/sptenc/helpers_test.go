@@ -882,6 +882,11 @@ const (
 	hdrTestLightLevel0  = `{"side_data_type": "Content light level metadata", "max_content": 0, "max_average": 0}`
 	hdrTestHDR10Plus    = `{"side_data_type": "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)", "application version": 1, "num_windows": 1}`
 	hdrTestRPU          = `{"side_data_type": "Dolby Vision RPU Data"}`
+	// the headers of RPUs dovi_tool 2.3.5 generated as profile 5 and as profile 8.1, as ffprobe
+	// printed them on a first frame (ffmpeg's master build of 2026-12, N-130592), cut to the keys
+	// the profile is guessed from
+	hdrTestRPUProfile5 = `{"side_data_type": "Dolby Vision Metadata", "vdr_rpu_profile": 0, "bl_video_full_range_flag": 1, "el_spatial_resampling_filter_flag": 0, "disable_residual_flag": 1, "vdr_bit_depth": 12}`
+	hdrTestRPUProfile8 = `{"side_data_type": "Dolby Vision Metadata", "vdr_rpu_profile": 1, "bl_video_full_range_flag": 0, "el_spatial_resampling_filter_flag": 0, "disable_residual_flag": 1, "vdr_bit_depth": 12}`
 )
 
 // TestCheckHDRSource holds what encode does with a source, on literal streams and first frames:
@@ -931,6 +936,12 @@ func TestCheckHDRSource(t *testing.T) {
 		{name: "Dolby Vision profile 5", stream: stream(hdrTestPQColors, fmt.Sprintf(hdrTestDVRecord, 5, 0)), frame: frame(hdrTestRPU),
 			encoder: ffmpeg.HEVCEncoderNVEnc, read: true,
 			refusal: "the source x.mkv carries Dolby Vision profile 5 with a base layer of compatibility 0 (IPT-PQ-c2), no HDR10 picture: sptenc encodes the base layer of Dolby Vision only where it is an HDR10 one"},
+		{name: "Dolby Vision RPUs of profile 5 without a record", stream: stream(hdrTestPQColors), frame: frame(hdrTestRPU, hdrTestRPUProfile5),
+			read:    true,
+			refusal: "the source x.mkv carries Dolby Vision RPUs of profile 5 and no configuration record: its base layer is IPT-PQ-c2, no HDR10 picture, and sptenc encodes the base layer of Dolby Vision only where it is an HDR10 one"},
+		{name: "Dolby Vision RPUs of profile 8 without a record", stream: stream(hdrTestPQColors), frame: frame(hdrTestRPU, hdrTestRPUProfile8),
+			read:    true,
+			warning: "WARNING: the source x.mkv carries Dolby Vision (an RPU, no configuration record) dynamic metadata, which the output does not carry: the output is HDR10, its base layer and static metadata"},
 		{name: "a Dolby Vision record without its compatibility", stream: stream(hdrTestPQColors,
 			`{"side_data_type": "DOVI configuration record", "dv_version_major": 1, "dv_version_minor": 0, "dv_profile": 7, "dv_level": 6, "rpu_present_flag": 1, "el_present_flag": 1, "bl_present_flag": 1}`),
 			refusal: "the source x.mkv carries a Dolby Vision configuration record in its stream that can not be read, which leaves unknown what its base layer is: DOVI configuration record: no dv_bl_signal_compatibility_id"},
@@ -959,17 +970,17 @@ func TestCheckHDRSource(t *testing.T) {
 		// taken, the dynamic metadata warned about
 		{name: "Dolby Vision profile 7", stream: stream(hdrTestPQColors, fmt.Sprintf(hdrTestDVRecord, 7, 6)), read: true,
 			frame:   frame(hdrTestMastering, hdrTestLightLevel, hdrTestRPU),
-			warning: "WARNING: the source x.mkv carries Dolby Vision (profile 7, compatibility 6) dynamic metadata and a Dolby Vision enhancement layer, which sptenc does not carry: the output is HDR10, its base layer and static metadata"},
+			warning: "WARNING: the source x.mkv carries Dolby Vision (profile 7, compatibility 6) dynamic metadata and a Dolby Vision enhancement layer, which the output does not carry: the output is HDR10, its base layer and static metadata"},
 		{name: "Dolby Vision of compatibility 1, no enhancement layer", stream: stream(hdrTestPQColors, fmt.Sprintf(hdrTestDVRecordNoEL, 8, 1)), frame: frame(), read: true,
-			warning: "WARNING: the source x.mkv carries Dolby Vision (profile 8, compatibility 1) dynamic metadata, which sptenc does not carry: the output is HDR10, its base layer and static metadata"},
+			warning: "WARNING: the source x.mkv carries Dolby Vision (profile 8, compatibility 1) dynamic metadata, which the output does not carry: the output is HDR10, its base layer and static metadata"},
 		{name: "Dolby Vision of compatibility 1, an enhancement layer declared", stream: stream(hdrTestPQColors, fmt.Sprintf(hdrTestDVRecord, 8, 1)), frame: frame(), read: true,
-			warning: "WARNING: the source x.mkv carries Dolby Vision (profile 8, compatibility 1) dynamic metadata and a Dolby Vision enhancement layer, which sptenc does not carry: the output is HDR10, its base layer and static metadata"},
+			warning: "WARNING: the source x.mkv carries Dolby Vision (profile 8, compatibility 1) dynamic metadata and a Dolby Vision enhancement layer, which the output does not carry: the output is HDR10, its base layer and static metadata"},
 		{name: "an enhancement layer declared, and HDR10+", stream: stream(hdrTestPQColors, fmt.Sprintf(hdrTestDVRecord, 7, 6)), frame: frame(hdrTestRPU, hdrTestHDR10Plus), read: true,
-			warning: "WARNING: the source x.mkv carries Dolby Vision (profile 7, compatibility 6) and HDR10+ dynamic metadata and a Dolby Vision enhancement layer, which sptenc does not carry: the output is HDR10, its base layer and static metadata"},
+			warning: "WARNING: the source x.mkv carries Dolby Vision (profile 7, compatibility 6) and HDR10+ dynamic metadata and a Dolby Vision enhancement layer, which the output does not carry: the output is HDR10, its base layer and static metadata"},
 		{name: "an RPU without a record, and HDR10+", stream: stream(hdrTestPQColors), frame: frame(hdrTestRPU, hdrTestHDR10Plus), read: true,
-			warning: "WARNING: the source x.mkv carries Dolby Vision (an RPU, no configuration record) and HDR10+ dynamic metadata, which sptenc does not carry: the output is HDR10, its base layer and static metadata"},
+			warning: "WARNING: the source x.mkv carries Dolby Vision (an RPU, no configuration record) and HDR10+ dynamic metadata, which the output does not carry: the output is HDR10, its base layer and static metadata"},
 		{name: "HDR10+", stream: stream(hdrTestPQColors), frame: frame(hdrTestHDR10Plus), encoder: ffmpeg.HEVCEncoderVideoToolbox, read: true,
-			warning: "WARNING: the source x.mkv carries HDR10+ dynamic metadata, which sptenc does not carry: the output is HDR10, its base layer and static metadata"},
+			warning: "WARNING: the source x.mkv carries HDR10+ dynamic metadata, which the output does not carry: the output is HDR10, its base layer and static metadata"},
 		{name: "HDR10", stream: stream(hdrTestPQColors), frame: frame(hdrTestMastering), read: true},
 	} {
 		encoder := tc.encoder
