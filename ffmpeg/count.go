@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,10 @@ type CountFramesConfig struct {
 	Codec CodecName // of the video stream, when the caller knows it already (saves a probe)
 	// Hardware decode: decoders incompatible with the input codec are ignored (software decode)
 	HWDecoderConfig
+	// Timestamps keeps the presentation timestamp of every frame decoded (ReadFrames.PTS), as the
+	// file holds them (-copyts, see FrameTimestamp), the progress then counted from the start of
+	// the file (ProgressStats.Time with the file's start time added)
+	Timestamps bool
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // non fatal errors
@@ -36,6 +41,10 @@ type ReadFrames struct {
 	NbDurations      int // number of durations measured
 	ShortestDuration time.Duration
 	LongestDuration  time.Duration
+	// With CountFramesConfig.Timestamps: the presentation timestamp of every frame decoded that has
+	// one, in the order the decoder output them, and how many had none
+	PTS          []time.Duration
+	NbWithoutPTS int
 }
 
 // CountFrames decodes the first video stream of the file that is not a cover (0:V:0, see
@@ -102,6 +111,10 @@ func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFram
 	} else if config.VideoToolboxDec {
 		args = append(args, "-hwaccel", "videotoolbox")
 	}
+	if config.Timestamps {
+		// the timestamps of the file, not brought to 0 by its start time (see FrameTimestamp)
+		args = append(args, "-copyts")
+	}
 	args = append(args,
 		"-i", config.Path,
 		"-map", "0:V:0", // only the first video stream that is not a cover is decoded
@@ -158,7 +171,12 @@ func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFram
 	}()
 	logsDone := make(chan struct{})
 	go func() {
-		frames.NbDurations, frames.ShortestDuration, frames.LongestDuration = countFramesLogs(stderrPipe, config.RuntimeError)
+		var timestamps *[]time.Duration
+		if config.Timestamps {
+			timestamps = &frames.PTS
+		}
+		frames.NbDurations, frames.ShortestDuration, frames.LongestDuration, frames.NbWithoutPTS =
+			countFramesLogs(stderrPipe, timestamps, config.RuntimeError)
 		close(logsDone)
 	}()
 	if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
@@ -193,14 +211,16 @@ const (
 // come out of the decoder in presentation order: the shortest and the longest time between two
 // consecutive frames are what IsConstantFrameRate relies on. A frame without a time (NOPTS,
 // some formats do not provide it) breaks the chain: the next duration measured is the one
-// between the two frames following it.
+// between the two frames following it. When timestamps is not nil, the time of every frame is
+// appended to it, and the frames without one counted (withoutPTS).
 //
 // The rest of the logs is the usual ffmpeg chatter at the info level, ignored, except for the
 // lines flagged as errors by the level prefix ffmpeg was asked for: these are reported, as the
 // standard error output of the other ffmpeg commands (run at the error level) is. A line without a
 // level continues the message before it and is reported with it when that message is an error (see
 // ffmpegLineLevels): it was dropped as chatter.
-func countFramesLogs(ffmpegOutput io.ReadCloser, runtimeError func(error)) (nbDurations int, shortest, longest time.Duration) {
+func countFramesLogs(ffmpegOutput io.ReadCloser, timestamps *[]time.Duration, runtimeError func(error)) (
+	nbDurations int, shortest, longest time.Duration, withoutPTS int) {
 	defer ffmpegOutput.Close()
 	scanner := bufio.NewScanner(ffmpegOutput)
 	var (
@@ -222,7 +242,11 @@ func countFramesLogs(ffmpegOutput io.ReadCloser, runtimeError func(error)) (nbDu
 			}
 			if !known {
 				previousTimeKnown = false
+				withoutPTS++
 				continue
+			}
+			if timestamps != nil {
+				*timestamps = append(*timestamps, frameTime)
 			}
 			if previousTimeKnown {
 				duration := frameTime - previousTime
@@ -273,4 +297,45 @@ func parseMetadataPTS(line string) (frameTime time.Duration, known bool, err err
 	}
 	err = fmt.Errorf("line missing the frame timestamp: %s", line)
 	return
+}
+
+// FrameTimestamp gives the time CountFrames gives (with CountFramesConfig.Timestamps) the frame a
+// packet whose presentation timestamp is pts decodes to, in a stream of time base timeBase
+// ("1/1000"): pts rescaled to microseconds rounded to the nearest, halves away from zero, as
+// libavutil's av_rescale_q, which the settb filter applies.
+//
+// # WHY -COPYTS
+//
+// Without it ffmpeg brings the timestamps of a file to its start, by a rule that is not the file's
+// start time alone: an MPEG-TS file whose ffprobe start time was 1.4 s, its video's first
+// timestamp 1.589 s, had its first frame decoded at 0 (ffmpeg's master build of 2026-12,
+// N-130592). With -copyts the frames of that file, of a Matroska file at 1/100000 and of an MP4
+// file at 1/12800 came out at their packets' timestamps rescaled so; the packets an MP4 edit list
+// starts before its first frame decode to no frame either way.
+func FrameTimestamp(pts int64, timeBase string) (time.Duration, error) {
+	num, den, found := strings.Cut(timeBase, "/")
+	if !found {
+		return 0, fmt.Errorf("time base %q is no fraction", timeBase)
+	}
+	n, err := strconv.ParseInt(num, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("time base %q: invalid numerator", timeBase)
+	}
+	d, err := strconv.ParseInt(den, 10, 64)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("time base %q: invalid denominator", timeBase)
+	}
+	product := new(big.Int).Mul(big.NewInt(pts), big.NewInt(n))
+	product.Mul(product, big.NewInt(1_000_000))
+	negative := product.Sign() < 0
+	product.Abs(product)
+	product.Add(product, big.NewInt(d/2))
+	product.Quo(product, big.NewInt(d))
+	if negative {
+		product.Neg(product)
+	}
+	if !product.IsInt64() {
+		return 0, fmt.Errorf("timestamp %d in %s is out of range", pts, timeBase)
+	}
+	return time.Duration(product.Int64()) * time.Microsecond, nil
 }

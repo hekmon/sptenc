@@ -260,27 +260,31 @@ type FFProbeBinaryStream struct {
 	NbFrames           int       `json:"nb_frames"`
 	NbReadPackets      int       `json:"-"` // need -count_packets (GetStreamsInfosConfig.CountPackets) to be populated
 	// Measured by CountFrames and set by SetReadFrames (not part of the ffprobe report), see IsConstantFrameRate
-	NbReadFrames          int                            `json:"-"` // exact number of frames
-	NbFrameDurations      int                            `json:"-"` // number of durations measured (time between two consecutive frames)
-	ShortestFrameDuration time.Duration                  `json:"-"`
-	LongestFrameDuration  time.Duration                  `json:"-"`
-	ExtradataSize         int                            `json:"extradata_size,omitempty"`
-	Disposition           FFProbeBinaryStreamDisposition `json:"disposition"`
-	Tags                  map[string]string              `json:"tags"`
-	SideDataList          []FFProbeBinaryDataType        `json:"side_data_list,omitempty"`
-	SampleFmt             string                         `json:"sample_fmt,omitempty"`
-	SampleRate            string                         `json:"sample_rate,omitempty"`
-	Channels              int                            `json:"channels,omitempty"`
-	ChannelLayout         string                         `json:"channel_layout,omitempty"`
-	BitsPerSample         int                            `json:"bits_per_sample,omitempty"`
-	DmixMode              string                         `json:"dmix_mode,omitempty"`
-	LtrtCmixlev           string                         `json:"ltrt_cmixlev,omitempty"`
-	LtrtSurmixlev         string                         `json:"ltrt_surmixlev,omitempty"`
-	LoroCmixlev           string                         `json:"loro_cmixlev,omitempty"`
-	LoroSurmixlev         string                         `json:"loro_surmixlev,omitempty"`
-	DurationTs            int                            `json:"duration_ts,omitempty"`
-	Duration              string                         `json:"duration,omitempty"`
-	InitialPadding        int                            `json:"initial_padding,omitempty"`
+	NbReadFrames          int           `json:"-"` // exact number of frames
+	NbFrameDurations      int           `json:"-"` // number of durations measured (time between two consecutive frames)
+	ShortestFrameDuration time.Duration `json:"-"`
+	LongestFrameDuration  time.Duration `json:"-"`
+	// With CountFramesConfig.Timestamps: the presentation timestamps of the frames decoded, and how
+	// many had none (see ReadFrames)
+	ReadFramesPTS          []time.Duration                `json:"-"`
+	NbReadFramesWithoutPTS int                            `json:"-"`
+	ExtradataSize          int                            `json:"extradata_size,omitempty"`
+	Disposition            FFProbeBinaryStreamDisposition `json:"disposition"`
+	Tags                   map[string]string              `json:"tags"`
+	SideDataList           []FFProbeBinaryDataType        `json:"side_data_list,omitempty"`
+	SampleFmt              string                         `json:"sample_fmt,omitempty"`
+	SampleRate             string                         `json:"sample_rate,omitempty"`
+	Channels               int                            `json:"channels,omitempty"`
+	ChannelLayout          string                         `json:"channel_layout,omitempty"`
+	BitsPerSample          int                            `json:"bits_per_sample,omitempty"`
+	DmixMode               string                         `json:"dmix_mode,omitempty"`
+	LtrtCmixlev            string                         `json:"ltrt_cmixlev,omitempty"`
+	LtrtSurmixlev          string                         `json:"ltrt_surmixlev,omitempty"`
+	LoroCmixlev            string                         `json:"loro_cmixlev,omitempty"`
+	LoroSurmixlev          string                         `json:"loro_surmixlev,omitempty"`
+	DurationTs             int                            `json:"duration_ts,omitempty"`
+	Duration               string                         `json:"duration,omitempty"`
+	InitialPadding         int                            `json:"initial_padding,omitempty"`
 }
 
 // UnmarshalJSON implements json.Unmarshaler to parse frame counts as integers.
@@ -318,6 +322,8 @@ func (ffpbs *FFProbeBinaryStream) SetReadFrames(frames ReadFrames) {
 	ffpbs.NbFrameDurations = frames.NbDurations
 	ffpbs.ShortestFrameDuration = frames.ShortestDuration
 	ffpbs.LongestFrameDuration = frames.LongestDuration
+	ffpbs.ReadFramesPTS = frames.PTS
+	ffpbs.NbReadFramesWithoutPTS = frames.NbWithoutPTS
 }
 
 // IsInterlaced reports whether the stream is declared as interlaced: a field order which is
@@ -477,6 +483,8 @@ type FFProbeBinaryDataType struct {
 	LightLevel FFProbeLightLevel `json:"-"`
 	// DOVIRecord is filled for a SideDataDOVIRecord entry.
 	DOVIRecord FFProbeDOVIRecord `json:"-"`
+	// DOVIMetadata is filled for a SideDataDOVIMetadata entry.
+	DOVIMetadata FFProbeDOVIMetadata `json:"-"`
 	// kindError is why the fields of the entry's HDR kind could not be read, for ReadHDRSideData.
 	kindError error
 }
@@ -519,6 +527,17 @@ type FFProbeDOVIRecord struct {
 	MetadataCompression string `json:"dv_md_compression"`
 }
 
+// FFProbeDOVIMetadata is the header of the Dolby Vision RPU of a frame (a SideDataDOVIMetadata
+// entry) as ffprobe prints it, the fields ffmpeg guesses the profile of a stream from (see
+// HDRSideData.DolbyVisionRPUProfile), each nil when the entry lacks it.
+type FFProbeDOVIMetadata struct {
+	VDRRPUProfile                 *int `json:"vdr_rpu_profile"`
+	VDRBitDepth                   *int `json:"vdr_bit_depth"`
+	BLVideoFullRangeFlag          *int `json:"bl_video_full_range_flag"`
+	ELSpatialResamplingFilterFlag *int `json:"el_spatial_resampling_filter_flag"`
+	DisableResidualFlag           *int `json:"disable_residual_flag"`
+}
+
 // UnmarshalJSON implements json.Unmarshaler: the fields of the coded picture buffer (max_bitrate to
 // vbv_delay) are read from every entry, and the fields of an HDR kind from an entry of that kind
 // only. An entry whose HDR fields can not be read fails nothing here: ReadHDRSideData says why.
@@ -544,6 +563,8 @@ func (d *FFProbeBinaryDataType) UnmarshalJSON(data []byte) (err error) {
 		d.kindError = json.Unmarshal(data, &d.LightLevel)
 	case SideDataDOVIRecord:
 		d.kindError = json.Unmarshal(data, &d.DOVIRecord)
+	case SideDataDOVIMetadata:
+		d.kindError = json.Unmarshal(data, &d.DOVIMetadata)
 	}
 	return nil
 }

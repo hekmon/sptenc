@@ -3,6 +3,10 @@ package ffmpeg
 import (
 	"errors"
 	"io"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -46,7 +50,7 @@ whose second line has no level
 
 func TestCountFramesLogs(t *testing.T) {
 	var reported []error
-	nbDurations, shortest, longest := countFramesLogs(io.NopCloser(strings.NewReader(countFramesSampleLogs)), func(err error) {
+	nbDurations, shortest, longest, _ := countFramesLogs(io.NopCloser(strings.NewReader(countFramesSampleLogs)), nil, func(err error) {
 		reported = append(reported, err)
 	})
 	// Frame durations: 42, 41, 42 then 42 ms. The frame without a time breaks the chain: the
@@ -65,8 +69,14 @@ func TestCountFramesLogs(t *testing.T) {
 		!strings.Contains(reported[1].Error(), "a message of two lines") || reported[2].Error() != "whose second line has no level" {
 		t.Errorf("expected the error lines to be reported alone, got %v", reported)
 	}
+	// The times of the frames, kept when asked, the frame without one counted apart
+	var timestamps []time.Duration
+	if _, _, _, without := countFramesLogs(io.NopCloser(strings.NewReader(countFramesSampleLogs)), &timestamps, nil); without != 1 ||
+		len(timestamps) != 6 || timestamps[3] != 125*time.Millisecond || timestamps[4] != 208*time.Millisecond {
+		t.Errorf("want 6 frame times, 125 ms then 208 ms around the frame without one, and 1 without, got %v and %d", timestamps, without)
+	}
 	// No callback must not be an issue
-	if nb, _, _ := countFramesLogs(io.NopCloser(strings.NewReader(countFramesSampleLogs)), nil); nb != 4 {
+	if nb, _, _, _ := countFramesLogs(io.NopCloser(strings.NewReader(countFramesSampleLogs)), nil, nil); nb != 4 {
 		t.Errorf("expected 4 durations without callback, got %d", nb)
 	}
 }
@@ -131,4 +141,109 @@ func TestStandardProgress_NilRuntimeError(t *testing.T) {
 	if len(frames) != 1 || frames[0] != 0 {
 		t.Errorf("expected one report of frame 0, got %v", frames)
 	}
+}
+
+// TestFrameTimestamp holds FrameTimestamp on the time bases met: Matroska's, MP4's, MPEG-TS's (the
+// first frames of files written for the purpose, decoded by ffmpeg -copyts with settb=AVTB: a
+// packet at 143010 in 1/90000 decoded at 1589000 µs, one at 538 in 1/12800 at 42031 µs), halves
+// rounded away from zero on both sides of 0, and what it refuses.
+func TestFrameTimestamp(t *testing.T) {
+	for _, tc := range []struct {
+		pts      int64
+		timeBase string
+		want     time.Duration
+	}{
+		{18900, "1/100000", 189 * time.Millisecond},
+		{42, "1/1000", 42 * time.Millisecond},
+		{143010, "1/90000", 1589 * time.Millisecond},
+		{538, "1/12800", 42031 * time.Microsecond},
+		{1, "1/2000000", time.Microsecond},   // 0.5 µs, up
+		{-1, "1/2000000", -time.Microsecond}, // −0.5 µs, down
+		{1, "1/3000000", 0},
+		{-6400, "1/12800", -500 * time.Millisecond},
+		{1001, "24000/1", 1001 * 24000 * time.Second},
+	} {
+		got, err := FrameTimestamp(tc.pts, tc.timeBase)
+		if err != nil || got != tc.want {
+			t.Errorf("FrameTimestamp(%d, %s): want %v, got %v (%v)", tc.pts, tc.timeBase, tc.want, got, err)
+		}
+	}
+	for _, timeBase := range []string{"", "1000", "0/1", "1/0", "a/1", "1/-1"} {
+		if _, err := FrameTimestamp(1, timeBase); err == nil {
+			t.Errorf("FrameTimestamp(1, %q): want an error", timeBase)
+		}
+	}
+	if _, err := FrameTimestamp(1<<62, "1/1"); err == nil {
+		t.Error("want an error for a time out of range")
+	}
+}
+
+// TestCountFramesTimestamps counts with their timestamps the frames of files whose video does not
+// start at 0 (an MPEG-TS file, whose muxer starts it at 1.4 s, and an MP4 file whose video an edit
+// list moves 0.5 s later) and of a Matroska file at 1/100000 (its audio beside it): each frame at
+// the time FrameTimestamp gives the presentation timestamp of a frame ffprobe decodes, the times
+// sptenc matches the packets' with (see FrameTimestamp, WHY -COPYTS).
+func TestCountFramesTimestamps(t *testing.T) {
+	if _, err := exec.LookPath(FFMPEGBinary); err != nil {
+		t.Skip("ffmpeg not found")
+	}
+	dir := t.TempDir()
+	clip := filepath.Join(dir, "clip.mkv")
+	if said, err := exec.Command(FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=24",
+		"-f", "lavfi", "-i", "sine", "-t", "1", "-c:v", "libx264", "-bf", "2", "-c:a", "aac", clip).CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg could not write the clip (libx264, aac): %s\n%s", err, said)
+	}
+	for _, tc := range []struct{ name, extension string }{{"MPEG-TS", "ts"}, {"MP4 edit list", "mp4"}, {"Matroska", "mkv"}} {
+		path := filepath.Join(dir, "clip."+tc.extension)
+		args := []string{"-loglevel", "error", "-nostdin", "-y", "-i", clip, "-map", "0", "-c", "copy", path}
+		if tc.extension == "mp4" {
+			args = append([]string{"-itsoffset", "0.5"}, args...)
+		}
+		if tc.extension == "mkv" {
+			path = clip
+		} else if said, err := exec.Command(FFMPEGBinary, args...).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %s\n%s", tc.name, err, said)
+		}
+		probe, err := GetStreamsInfos(t.Context(), GetStreamsInfosConfig{Path: path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		timeBase := probe.VideoTrackSkippingCovers().TimeBase
+		listed, err := exec.Command(FFProbeBinary, "-v", "error", "-select_streams", "V:0", "-show_entries", "frame=pts", "-of", "csv=p=0", path).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want []time.Duration
+		for field := range strings.FieldsSeq(string(listed)) {
+			// ffprobe 9.0.2 ends the line with a comma, its master build of 2026-12 does not
+			field, _, _ = strings.Cut(field, ",")
+			pts, err := strconv.ParseInt(field, 10, 64)
+			if err != nil {
+				t.Fatalf("%s: ffprobe listed a frame at %q", tc.name, field)
+			}
+			at, err := FrameTimestamp(pts, timeBase)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want = append(want, at)
+		}
+		frames, err := CountFrames(t.Context(), CountFramesConfig{Path: path, Timestamps: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := slices.Clone(frames.PTS)
+		slices.Sort(got)
+		slices.Sort(want)
+		if len(want) != 24 || frames.Nb != 24 || frames.NbWithoutPTS != 0 || !slices.Equal(got, want) || want[0] == 0 && tc.extension != "mkv" {
+			t.Errorf("%s (%s): want the 24 frames ffprobe decodes, from %v, at their timestamps, got %d frames (%d without a timestamp) at %v, ffprobe's %v",
+				tc.name, timeBase, firstOr(want), frames.Nb, frames.NbWithoutPTS, got, want)
+		}
+	}
+}
+
+func firstOr(times []time.Duration) time.Duration {
+	if len(times) == 0 {
+		return 0
+	}
+	return times[0]
 }

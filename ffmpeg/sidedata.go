@@ -54,6 +54,10 @@ type HDRSideData struct {
 	// DolbyVisionRPU is true when the list holds a Dolby Vision RPU, held by the side data of a
 	// frame (SideDataDOVIRPU or SideDataDOVIMetadata).
 	DolbyVisionRPU bool
+	// DolbyVisionRPUProfile is the Dolby Vision profile the header of that RPU tells, as ffmpeg
+	// guesses it (see guessDolbyVisionProfile): 4, 5, 7 or 8, and 0 when it tells none or the list
+	// holds no parsed RPU (SideDataDOVIMetadata).
+	DolbyVisionRPUProfile int
 	// HDR10Plus is true when the list holds HDR10+ dynamic metadata, under either of its names.
 	HDR10Plus bool
 }
@@ -138,8 +142,11 @@ func ReadHDRSideData(list []FFProbeBinaryDataType) (data HDRSideData, err error)
 			if data.DolbyVision, err = entry.DOVIRecord.read(); err != nil {
 				return fail(entry.SideDataType, err)
 			}
-		case SideDataDOVIRPU, SideDataDOVIMetadata:
+		case SideDataDOVIRPU:
 			data.DolbyVisionRPU = true
+		case SideDataDOVIMetadata:
+			data.DolbyVisionRPU = true
+			data.DolbyVisionRPUProfile = entry.DOVIMetadata.guessDolbyVisionProfile()
 		case SideDataHDR10PlusFrame, SideDataHDR10PlusPacket:
 			data.HDR10Plus = true
 		}
@@ -222,11 +229,53 @@ func (record FFProbeDOVIRecord) read() (*DolbyVisionRecord, error) {
 	return &dv, nil
 }
 
+// guessDolbyVisionProfile tells the Dolby Vision profile of an RPU from its header, by the rule
+// ffmpeg applies to a stream carrying RPUs and no configuration record (ff_dovi_guess_profile_hevc,
+// libavcodec/dovi_rpu.c, read in ffmpeg 9.0.2's source): vdr_rpu_profile 0 with
+// bl_video_full_range_flag set is profile 5; vdr_rpu_profile 1 is profile 7 with
+// el_spatial_resampling_filter_flag set, disable_residual_flag clear and vdr_bit_depth 12, profile 4
+// with the first two so and another depth, profile 8 otherwise; anything else, or a field missing,
+// is 0, none told. An RPU generated as profile 5 by dovi_tool and carried with no configuration
+// record (an MPEG-TS copy of its Matroska) printed vdr_rpu_profile 0 and bl_video_full_range_flag 1
+// on its first frame (ffmpeg's master build of 2026-12, N-130592).
+func (header FFProbeDOVIMetadata) guessDolbyVisionProfile() int {
+	if header.VDRRPUProfile == nil {
+		return 0
+	}
+	flag := func(field *int) (set, known bool) {
+		if field == nil {
+			return false, false
+		}
+		return *field != 0, true
+	}
+	switch *header.VDRRPUProfile {
+	case 0:
+		if full, known := flag(header.BLVideoFullRangeFlag); known && full {
+			return 5
+		}
+	case 1:
+		resampling, knownResampling := flag(header.ELSpatialResamplingFilterFlag)
+		disabled, knownDisabled := flag(header.DisableResidualFlag)
+		if !knownResampling || !knownDisabled {
+			return 0
+		}
+		if resampling && !disabled {
+			if header.VDRBitDepth != nil && *header.VDRBitDepth == 12 {
+				return 7
+			}
+			return 4
+		}
+		return 8
+	}
+	return 0
+}
+
 // FrameThenStream gives the HDR side data of a file from the side data of its first frame and of
 // its stream, kind by kind: the mastering display and the light level each from the frame when the
 // frame declares it, else from the stream; the Dolby Vision configuration record from the stream (a
-// frame holds none); the RPU and HDR10+ wherever either holds them. A mastering display with no
-// value and a light level of 0 and 0 count as none (see MasteringDisplay.None and LightLevel.None).
+// frame holds none); the RPU and HDR10+ wherever either holds them, the profile an RPU tells from the
+// frame (a stream holds no parsed RPU). A mastering display with no value and a light level of 0
+// and 0 count as none (see MasteringDisplay.None and LightLevel.None).
 //
 // # WHY THE FRAME FIRST
 //
