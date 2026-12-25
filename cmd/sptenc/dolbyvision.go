@@ -94,13 +94,14 @@ func (source hdrSource) dolbyVisionKept() bool {
 	return source.dolbyVision != nil && source.dolbyVision.kept
 }
 
-// planDolbyVision decides, before the search, what encode does with the Dolby Vision of the file it
-// encodes (what names it, path is it, stream its video), and returns nil when it carries none. It is
-// kept when every step of what keeping it takes succeeds: a profile 8.1 or 7 record over an HDR10
-// base layer, an HEVC encoder, dovi_tool, mkvmerge and mkvextract present, the RPU of every packet
-// read (ffmpeg.PacketRPUs), and converted for profile 7; then, once the frames of the master are
-// counted, those RPUs put on the frames (mapDolbyVisionFrames). Otherwise it is dropped, as sptenc
-// always dropped it, with why. The error is the cancellation of the run alone (see countCancelled).
+// planDolbyVision decides, before the search and before the source is read (see
+// planDynamicMetadata), what encode does with the Dolby Vision of the file it encodes (stream its
+// video), and returns nil when it carries none. It is kept when every step of what keeping it takes
+// succeeds: a profile 8.1 or 7 record over an HDR10 base layer, an HEVC encoder, dovi_tool, mkvmerge
+// and mkvextract present; then the RPU of every packet read (see fromPackets), and converted for
+// profile 7; then, once the frames of the master are counted, those RPUs put on the frames
+// (mapDolbyVisionFrames). Otherwise it is dropped, as sptenc always dropped it, with why. The error
+// is the cancellation of the run alone (see countCancelled).
 //
 // # WHY A STEP THAT FAILS DROPS IT, AND REFUSES NOTHING
 //
@@ -109,8 +110,8 @@ func (source hdrSource) dolbyVisionKept() bool {
 // a refusal would stop a batch of encodes on a missing program: the drop is said before the
 // search, while stopping the run loses nothing, and tagged (sptenc_hdr_dynamic_metadata_dropped).
 // No option turns it off: an output that can carry it does.
-func planDolbyVision(ctx context.Context, w io.Writer, what, path string, stream *ffmpeg.FFProbeBinaryStream, source hdrSource,
-	encoder ffmpeg.Encoder, workingDir string, debug bool) (dv *dolbyVision, err error) {
+func planDolbyVision(ctx context.Context, stream *ffmpeg.FFProbeBinaryStream, source hdrSource,
+	encoder ffmpeg.Encoder) (dv *dolbyVision, err error) {
 	if !source.pq || !carriesDolbyVision(source.sideData) {
 		return nil, nil
 	}
@@ -147,11 +148,7 @@ func planDolbyVision(ctx context.Context, w io.Writer, what, path string, stream
 			firstLine(withCurrentDirectoryHint(err, "dovi_tool", doviToolPathFlagName))))
 		return dv, nil
 	}
-	var mergeVersion string
-	if mergeVersion, err = mkvtoolnix.GetMKVMergeVersion(ctx); err == nil {
-		_, err = mkvtoolnix.GetMKVExtractVersion(ctx)
-	}
-	if err != nil {
+	if dv.mkvmergeVersion, err = mkvToolNixVersion(ctx); err != nil {
 		if countCancelled(ctx, err) {
 			return nil, err
 		}
@@ -159,21 +156,34 @@ func planDolbyVision(ctx context.Context, w io.Writer, what, path string, stream
 			firstLine(err)))
 		return dv, nil
 	}
-	dv.mkvmergeVersion, _, _ = strings.Cut(mergeVersion, " ")
-	// the RPUs of the source, and where they fall
-	printDebug := func(s string) {
-		if debug {
-			fmt.Fprintf(w, "DEBUG: %s\n", s)
-		}
+	dv.kept = true
+	return dv, nil
+}
+
+// mkvToolNixVersion checks that mkvmerge and mkvextract run, and returns the version of mkvmerge
+// ("v82.0"), the program writing the intermediate file the dynamic metadata are carried in (see
+// carryDynamicMetadata).
+func mkvToolNixVersion(ctx context.Context) (string, error) {
+	mergeVersion, err := mkvtoolnix.GetMKVMergeVersion(ctx)
+	if err == nil {
+		_, err = mkvtoolnix.GetMKVExtractVersion(ctx)
 	}
-	runtimeError := func(err error) { printRuntimeError(ctx, w, "", err) }
-	packets, err := ffmpeg.PacketRPUs(ctx, ffmpeg.PacketRPUsConfig{Path: path, Debug: printDebug, RuntimeError: runtimeError})
 	if err != nil {
-		if countCancelled(ctx, err) {
-			return nil, err
-		}
+		return "", err
+	}
+	version, _, _ := strings.Cut(mergeVersion, " ")
+	return version, nil
+}
+
+// fromPackets takes the RPUs of the source's packets (packetsRead, in decode order, their timestamps in
+// timeBase, see planDynamicMetadata), and converts them for a profile 7 source, with dovi_tool, in
+// workingDir; a step that fails drops Dolby Vision. The error is the cancellation of the run alone.
+func (dv *dolbyVision) fromPackets(ctx context.Context, w io.Writer, packetsRead []ffmpeg.PacketMetadata, timeBase, workingDir string, debug bool) (err error) {
+	runtimeError := func(err error) { printRuntimeError(ctx, w, "", err) }
+	packets, err := ffmpeg.RPUsOfPackets(packetsRead)
+	if err != nil {
 		dv.drop("the reading of its RPUs failed: " + firstLine(err))
-		return dv, nil
+		return nil
 	}
 	var holding []int // the packets holding an RPU
 	for i, packet := range packets {
@@ -184,9 +194,9 @@ func planDolbyVision(ctx context.Context, w io.Writer, what, path string, stream
 	dv.nbRPUs = len(holding)
 	if len(holding) == 0 {
 		dv.drop("none of its packets holds an RPU")
-		return dv, nil
+		return nil
 	}
-	dv.packets, dv.timeBase = packets, stream.TimeBase
+	dv.packets, dv.timeBase = packets, timeBase
 	if dv.mode == 2 {
 		// converted in decode order, one by one: the order is the frames' business
 		rpus := make([][]byte, len(holding))
@@ -207,12 +217,12 @@ func planDolbyVision(ctx context.Context, w io.Writer, what, path string, stream
 		}
 		if err = dovitool.WriteRPUs(read, rpus); err != nil {
 			dv.drop("its RPUs could not be written for dovi_tool: " + err.Error())
-			return dv, nil
+			return nil
 		}
 		summary, summaryErr := dovitool.GetSummary(ctx, read, runtimeError)
 		switch {
 		case countCancelled(ctx, summaryErr):
-			return nil, summaryErr
+			return summaryErr
 		case summaryErr == nil && (summary.Layer == dovitool.LayerMEL || summary.Layer == dovitool.LayerFEL):
 			dv.sourceProfile += " " + string(summary.Layer)
 			dv.fel = summary.Layer == dovitool.LayerFEL
@@ -224,25 +234,25 @@ func planDolbyVision(ctx context.Context, w io.Writer, what, path string, stream
 		}
 		if err = dovitool.Edit(ctx, read, `{"mode":2}`, converted, runtimeError); err != nil {
 			if countCancelled(ctx, err) {
-				return nil, err
+				return err
 			}
 			dv.drop("the conversion of its RPUs to profile 8.1 failed: " + firstLine(err))
-			return dv, nil
+			return nil
 		}
 		if rpus, err = dovitool.ReadRPUs(converted); err != nil {
 			dv.drop("the RPUs dovi_tool converted can not be read: " + err.Error())
-			return dv, nil
+			return nil
 		}
 		if len(rpus) != len(holding) {
 			dv.drop(fmt.Sprintf("dovi_tool converted %d RPUs into %d", len(holding), len(rpus)))
-			return dv, nil
+			return nil
 		}
 		for i, packet := range holding {
 			packets[packet].RPU = rpus[i]
 		}
 	}
 	dv.kept = true
-	return dv, nil
+	return nil
 }
 
 // printDolbyVisionPlan prints, before the search, what encode does with the Dolby Vision of its
@@ -293,7 +303,7 @@ func mapDolbyVisionFrames(w io.Writer, source hdrSource, counted *ffmpeg.FFProbe
 	dv.packets = nil
 	drop := func(cause string) {
 		dv.drop(cause)
-		fmt.Fprintf(w, "WARNING: Dolby Vision is not kept: %s; the output is HDR10, its base layer and static metadata\n", dv.dropped)
+		fmt.Fprintf(w, "WARNING: Dolby Vision is not kept: %s; %s\n", dv.dropped, source.outputDescription())
 	}
 	if got := len(counted.ReadFramesPTS) + counted.NbReadFramesWithoutPTS; got != counted.NbReadFrames {
 		drop(fmt.Sprintf("the timestamps of %s were read where %s were counted", countNoun(got, "frame", "frames"), countNoun(counted.NbReadFrames, "frame", "frames")))
@@ -316,11 +326,44 @@ func mapDolbyVisionFrames(w io.Writer, source hdrSource, counted *ffmpeg.FFProbe
 }
 
 // framesRPUs gives the RPUs of the frames of a stream, in presentation order: the RPUs of its
-// packets (packets, in decode order, see ffmpeg.PacketRPUs, their timestamps in timeBase) whose
-// presentation timestamp is one of the frames decoded (frames, as ffmpeg.CountFrames gives them
-// with the file's timestamps; none may be missing, withoutPTS counting those that are), sorted by
-// it. leftOut counts the other packets, which show no frame. Every frame must be one packet's, and
-// that packet hold an RPU.
+// packets (packets, in decode order, see ffmpeg.PacketRPUs, their timestamps in timeBase) that show
+// the frames decoded (frames, withoutPTS: see shownPackets). leftOut counts the other packets,
+// which show no frame. Every frame's packet must hold an RPU.
+func framesRPUs(packets []ffmpeg.PacketRPU, timeBase string, frames []time.Duration, withoutPTS int) (rpus [][]byte, leftOut int, err error) {
+	times := make([]packetTime, len(packets))
+	for i, packet := range packets {
+		times[i] = packetTime{packet.PTS, packet.HasPTS}
+	}
+	order, leftOut, err := shownPackets(times, timeBase, frames, withoutPTS)
+	if err != nil {
+		return nil, 0, err
+	}
+	// the first packet in decode order whose frame has no RPU is named, as the stream holds them
+	missing := -1
+	rpus = make([][]byte, len(order))
+	for i, packet := range order {
+		if packets[packet].RPU == nil && (missing < 0 || packet < missing) {
+			missing = packet
+		}
+		rpus[i] = packets[packet].RPU
+	}
+	if missing >= 0 {
+		return nil, 0, fmt.Errorf("packet %d (presentation timestamp %d) holds no RPU", missing+1, packets[missing].PTS)
+	}
+	return rpus, leftOut, nil
+}
+
+// packetTime is the presentation timestamp of a packet, HasPTS false when it has none.
+type packetTime struct {
+	PTS    int64
+	HasPTS bool
+}
+
+// shownPackets gives the index of the packet of every frame of a stream, in presentation order:
+// the packets (in decode order, their presentation timestamps in timeBase) whose presentation
+// timestamp is one of the frames decoded (frames, as ffmpeg.CountFrames gives them with the
+// file's timestamps; none may be missing, withoutPTS counting those that are), sorted by it.
+// leftOut counts the other packets, which show no frame. Every frame must be one packet's.
 //
 // # WHY THE FRAMES DECODED TELL WHICH PACKETS ARE SHOWN
 //
@@ -332,7 +375,7 @@ func mapDolbyVisionFrames(w io.Writer, source hdrSource, counted *ffmpeg.FFProbe
 // stream drops the RASL pictures after it, all with timestamps; an MP4 edit list starting after a
 // keyframe drops the pictures before its start. Matched against the frames' timestamps, every one
 // of these is a packet whose timestamp no frame has.
-func framesRPUs(packets []ffmpeg.PacketRPU, timeBase string, frames []time.Duration, withoutPTS int) (rpus [][]byte, leftOut int, err error) {
+func shownPackets(packets []packetTime, timeBase string, frames []time.Duration, withoutPTS int) (order []int, leftOut int, err error) {
 	if withoutPTS > 0 {
 		return nil, 0, fmt.Errorf("%s decoded without a presentation timestamp", countNoun(withoutPTS, "frame was", "frames were"))
 	}
@@ -344,8 +387,8 @@ func framesRPUs(packets []ffmpeg.PacketRPU, timeBase string, frames []time.Durat
 		frameSet[frame] = true
 	}
 	type shownPacket struct {
-		time time.Duration
-		rpu  []byte
+		time  time.Duration
+		index int
 	}
 	var shown []shownPacket
 	used := make(map[time.Duration]int, len(frames))
@@ -366,21 +409,18 @@ func framesRPUs(packets []ffmpeg.PacketRPU, timeBase string, frames []time.Durat
 			return nil, 0, fmt.Errorf("packets %d and %d have the presentation timestamp of the frame at %s", other, i+1, at)
 		}
 		used[at] = i + 1
-		if packet.RPU == nil {
-			return nil, 0, fmt.Errorf("packet %d (presentation timestamp %d) holds no RPU", i+1, packet.PTS)
-		}
-		shown = append(shown, shownPacket{at, packet.RPU})
+		shown = append(shown, shownPacket{at, i})
 	}
 	if len(shown) != len(frames) {
 		return nil, 0, fmt.Errorf("%s decoded where %d of its %s have their timestamps",
 			countNoun(len(frames), "frame", "frames"), len(shown), countNoun(len(packets), "packet", "packets"))
 	}
 	slices.SortFunc(shown, func(a, b shownPacket) int { return cmp.Compare(a.time, b.time) })
-	rpus = make([][]byte, len(shown))
+	order = make([]int, len(shown))
 	for i, packet := range shown {
-		rpus[i] = packet.rpu
+		order[i] = packet.index
 	}
-	return rpus, leftOut, nil
+	return order, leftOut, nil
 }
 
 // presentationRPUs gives the RPUs of the packets of a stream every packet of which shows a frame,
@@ -503,8 +543,18 @@ func (c dolbyVisionCarrier) carried() string {
 }
 
 // carriers returns the dynamic metadata of a source to carry into its output, those planned to be
-// kept: Dolby Vision alone (HDR10+, which comes first when it is carried, is still dropped).
+// kept: HDR10+ first, then Dolby Vision.
+//
+// # WHY HDR10+ FIRST
+//
+// The two orders gave byte-identical streams, with libx265 and hevc_nvenc and on an excerpt of a
+// remux carrying both (hdr10plus_tool 1.7.2, dovi_tool 2.3.5): each tool keeps what the other
+// added. HDR10+ first leaves dovi_tool's handling of the access unit delimiters, which it writes
+// into every access unit, to the last injection.
 func (source hdrSource) carriers() (carriers []dynamicMetadataCarrier) {
+	if source.hdr10PlusKept() {
+		carriers = append(carriers, hdr10PlusCarrier{source.hdr10Plus})
+	}
 	if source.dolbyVisionKept() {
 		carriers = append(carriers, dolbyVisionCarrier{source.dolbyVision})
 	}
@@ -514,9 +564,10 @@ func (source hdrSource) carriers() (carriers []dynamicMetadataCarrier) {
 // carryDynamicMetadata returns the video the remux takes for the output: merged, the merged
 // encodes, when no dynamic metadata are to be carried (carriers still kept) or none could be;
 // otherwise an intermediate Matroska file of the same packets carrying them, written in workingDir.
-// A failure of a carrier's own step (its injection, its check) drops it alone, said on w, and the
-// intermediate is written again from the encodes' raw stream with the carriers left; a failure of a
-// step they share drops them all. The error is the cancellation of the run alone.
+// A failure of a carrier's own step (its injection, the stream it wrote compared with the one it was
+// given, its check) drops it alone, said on w, and the intermediate is written again from the
+// encodes' raw stream with the carriers left; a failure of a step they share drops them all. The
+// error is the cancellation of the run alone.
 //
 // # HOW
 //
@@ -524,7 +575,10 @@ func (source hdrSource) carriers() (carriers []dynamicMetadataCarrier) {
 //     (timestamps_v2), in one run: the very NAL units of its packets, where ffmpeg's
 //     hevc_mp4toannexb repeats the SEI messages of the decoder configuration before every random
 //     access point (60 NAL units against 66, on a libx265 clip of 48 frames).
-//  2. Each carrier adds its NAL units to the stream (dovi_tool inject-rpu for Dolby Vision).
+//  2. Each carrier adds its NAL units to the stream (hdr10plus_tool inject for HDR10+, dovi_tool
+//     inject-rpu for Dolby Vision), and what it wrote is compared with what it was given, NAL unit
+//     by NAL unit, before the next carrier is given it (sameInjection): one whose injection changed
+//     anything but its own units is dropped, the next carrier given the stream it was given.
 //  3. mkvmerge muxes the stream at the timestamps of merged, with every property of the track as
 //     mkvmerge -J reads it from merged: its colour description, its mastering display and light
 //     level, its chroma siting, its default flag, its language, and its encoder tag. Bare mkvmerge
@@ -614,7 +668,18 @@ func carryDynamicMetadata(ctx context.Context, w io.Writer, merged string, carri
 				if countCancelled(ctx, err) {
 					return "", err
 				}
-				c.drop("its injection failed: " + firstLine(err))
+				c.drop("its injection failed: " + toolFailure(err))
+				fmt.Fprintf(w, "WARNING: %s is not kept: %s\n", c.name(), c.dropped())
+				continue
+			}
+			// what it wrote against what it was given, before the next carrier is given it: an
+			// injection changing anything else drops its carrier alone (see sameInjection)
+			if err = sameInjection(ctx, stream, output, c); err != nil {
+				if countCancelled(ctx, err) {
+					return "", err
+				}
+				removeUnlessDebug(output)
+				c.drop("its injection changed the stream beyond what it adds: " + firstLine(err))
 				fmt.Fprintf(w, "WARNING: %s is not kept: %s\n", c.name(), c.dropped())
 				continue
 			}

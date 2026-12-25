@@ -70,6 +70,7 @@ const (
 	// carries (see HDR)
 	sptencHDRDynamicMetadataDroppedTagKey = "sptenc_hdr_dynamic_metadata_dropped"
 	sptencHDRDolbyVisionTagKey            = "sptenc_hdr_dolby_vision"
+	sptencHDRHDR10PlusTagKey              = "sptenc_hdr_hdr10plus"
 	// how the content light level declared on the output was measured (see HDR.ContentLightLevel)
 	sptencHDRContentLightLevelTagKey = "sptenc_hdr_content_light_level"
 )
@@ -97,12 +98,17 @@ const (
 // (DynamicMetadataDolbyVision, DynamicMetadataHDR10Plus, in that order), the ones encode warned
 // about: written as sptenc_hdr_dynamic_metadata_dropped, joined by ", ", nothing when it is empty.
 // The output is HDR10, the base layer of the source and its static metadata, and a file holding it
-// does not say it lost them otherwise. Dolby Vision is not named there when the output carries it.
+// does not say it lost them otherwise. Neither is named there when the output carries it.
 //
 // DolbyVision describes the Dolby Vision the output carries, written as sptenc_hdr_dolby_vision,
 // nothing when it is empty: the profile written (8.1), the source's, how its RPUs were converted and
 // the versions of dovi_tool and mkvmerge, which the RPUs' bytes and the configuration record depend
 // on.
+//
+// HDR10Plus describes the HDR10+ the output carries, written as sptenc_hdr_hdr10plus, nothing when it
+// is empty: the source's metadata ("from the source"), the version of hdr10plus_tool, which wrote
+// them into the stream, and the number of the source's packets showing no frame whose metadata were
+// left out, when there are some.
 //
 // ContentLightLevel says how the content light level the output declares was measured on the
 // source, written as sptenc_hdr_content_light_level, nothing when it is empty: the light level the
@@ -114,6 +120,7 @@ type HDR struct {
 	BandingPQ              bool
 	DynamicMetadataDropped []string
 	DolbyVision            string
+	HDR10Plus              string
 	ContentLightLevel      string
 }
 
@@ -187,6 +194,9 @@ func GenerateTags(vc core.VMAFChecker, cambi core.CAMBIChecker, encoder ffmpeg.E
 	}
 	if hdr != nil && hdr.DolbyVision != "" {
 		flags = append(flags, "-metadata:s:v:0", fmt.Sprintf("%s=%s", sptencHDRDolbyVisionTagKey, hdr.DolbyVision))
+	}
+	if hdr != nil && hdr.HDR10Plus != "" {
+		flags = append(flags, "-metadata:s:v:0", fmt.Sprintf("%s=%s", sptencHDRHDR10PlusTagKey, hdr.HDR10Plus))
 	}
 	if hdr != nil && hdr.ContentLightLevel != "" {
 		flags = append(flags, "-metadata:s:v:0", fmt.Sprintf("%s=%s", sptencHDRContentLightLevelTagKey, hdr.ContentLightLevel))

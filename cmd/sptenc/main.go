@@ -16,6 +16,7 @@ import (
 	"github.com/hekmon/sptenc/childprocess"
 	"github.com/hekmon/sptenc/dovitool"
 	"github.com/hekmon/sptenc/ffmpeg"
+	"github.com/hekmon/sptenc/hdr10plustool"
 	"github.com/hekmon/sptenc/mkvtoolnix"
 	"github.com/hekmon/sptenc/transnetv2"
 
@@ -26,12 +27,13 @@ import (
 
 // Global flag names
 const (
-	debugFlagName           = "debug"
-	ffmpegPathFlagName      = "ffmpeg-path"
-	ffprobePathFlagName     = "ffprobe-path"
-	mkvpropeditPathFlagName = "mkvpropedit-path"
-	doviToolPathFlagName    = "dovi-tool-path"
-	licenseFlagName         = "license"
+	debugFlagName             = "debug"
+	ffmpegPathFlagName        = "ffmpeg-path"
+	ffprobePathFlagName       = "ffprobe-path"
+	mkvpropeditPathFlagName   = "mkvpropedit-path"
+	doviToolPathFlagName      = "dovi-tool-path"
+	hdr10PlusToolPathFlagName = "hdr10plus-tool-path"
+	licenseFlagName           = "license"
 )
 
 const (
@@ -179,6 +181,12 @@ func rootCommand() *cli.Command {
 				Value:    dovitool.Binary,
 				OnlyOnce: true,
 			},
+			&cli.StringFlag{
+				Name:     hdr10PlusToolPathFlagName,
+				Usage:    "hdr10plus_tool binary path, optional: encode keeps a source's HDR10+ with it",
+				Value:    hdr10plustool.Binary,
+				OnlyOnce: true,
+			},
 			&cli.BoolFlag{
 				Name:     licenseFlagName,
 				Usage:    "print the licences of sptenc and of TransNetV2, whose network and weights it embeds",
@@ -219,6 +227,12 @@ func rootCommand() *cli.Command {
 				dovitool.Binary = cmd.String(doviToolPathFlagName)
 				if cmd.Bool(debugFlagName) {
 					fmt.Printf("DEBUG: using %s as custom dovi_tool path\n", shellescape.Quote(dovitool.Binary))
+				}
+			}
+			if cmd.String(hdr10PlusToolPathFlagName) != hdr10plustool.Binary {
+				hdr10plustool.Binary = cmd.String(hdr10PlusToolPathFlagName)
+				if cmd.Bool(debugFlagName) {
+					fmt.Printf("DEBUG: using %s as custom hdr10plus_tool path\n", shellescape.Quote(hdr10plustool.Binary))
 				}
 			}
 			return ctx, nil

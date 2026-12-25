@@ -1887,6 +1887,47 @@ The check unit by unit was run on 10 s excerpts of the same two remuxes, cut by 
 
 Read apart: ffmpeg copied the video of each file keeping its RPU NAL units alone (`filter_units=pass_types=62`), each packet took the presentation timestamp ffprobe lists for the file's own packet in the same place, and the RPUs of the timestamps of the frames ffprobe decodes, in their order, were compared byte for byte with the excerpt's, read the same way and converted by `dovi_tool editor` (mode 2). Every output declared profile 8, compatibility 1, no enhancement layer, and nothing was left beside it or in its temporary directory. The HDR10 excerpt, encoded the same way by sptenc built from the tree before Dolby Vision was kept (`9ab8dc9`), came out with the same packets, video and audio (`ffmpeg -map 0 -c copy -f framemd5`), with both encoders, its tags the same but for sptenc's version and the date of the statistics tags.
 
+### HDR10+ kept from the source
+
+What hdr10plus_tool 1.7.2 does with streams that do not carry one HDR10+ message per frame, on `libx265` streams of 64x64 written for the purpose (PQ, b-frames, HDR10+ given by `dhdr10-info`, each frame's own unless a row says otherwise), ffmpeg's master build, on 2026-12-25:
+
+| Stream | hdr10plus_tool | Result |
+|---|---|---|
+| 108 frames, the prefix SEI NAL units of access units 50 to 59 removed | `extract --skip-reorder` | exit status 0, 108 entries, the 10 of those access units each the entry of access unit 49 |
+| 12 frames given one entry, which `libx265` writes on the first access unit alone | `extract --skip-reorder` | 12 entries, all the same |
+| 12 frames whose messages are of application version 0 | `extract` | `Error: File doesn't contain dynamic metadata`, exit status 1 |
+| 108 frames, 100 entries | `inject` | exit status 0, `Warning: mismatched lengths. video 108, HDR10+ JSON 100`, `Metadata will be duplicated at the end` |
+| 12 frames, 108 entries | `inject` | exit status 0, `Metadata will be skipped at the end to match video length`, 12 entries in the stream written |
+| An AV1 stream (`libsvtav1`) | `extract`, as a file; as a pipe of IVF; as a pipe of OBUs | `Invalid input file type`; `Invalid PPS index`; `File doesn't contain dynamic metadata`: exit status 1 each |
+
+Neither the encodes nor the master carry HDR10+ by themselves: a 12-frame clip carrying it on every frame, encoded by `libx265` and by `hevc_nvenc` and written to FFV1, gave 0 frames with HDR10+ side data, with ffmpeg 9.0.2 and the master build. The order of the entries: on the 400-frame stream of "Dolby Vision RPUs and the frames they belong to" given an HDR10+ message of its own on every frame and cut the same way (259 packets, 256 frames), hdr10plus_tool's `extract`, which orders its entries by the picture order counts it computes, gave 259 entries of which 24 of the last 256 were not the frames' (`TestEncodeKeepsHDR10PlusHighPOCCut`); `--skip-reorder` keeps the stream's order, which sptenc puts on the frames by their timestamps.
+
+The one read of the source: five-minute stretches (`-ss <offset> -t 300`) of the profile 7 FEL remux carrying HDR10+ of "Dolby Vision kept on excerpts of real content", read from a Windows drive under WSL2 (drvfs), each stretch read once (2026-12-25, one run each, not verified out of the page cache), ffmpeg's master build copying the video as a raw HEVC stream with an access unit delimiter per packet (`hevc_metadata=aud=insert`), the bytes counted as they left it (MB are 10^6 bytes):
+
+| Read | From | Bytes of the stream | Time | Rate |
+|---|---|---|---|---|
+| As sptenc reads: the stream given to `hdr10plus_tool extract --skip-reorder -`, ffprobe listing the presentation timestamps of the packets of the same stretch at the same time | 1000 s | 2,115,857,879 | 19.46 s | 108.7 MB/s |
+| As sptenc reads | 2200 s | 2,195,538,207 | 18.49 s | 118.7 MB/s |
+| The stream given to hdr10plus_tool, no ffprobe | 3400 s | 2,132,230,974 | 16.48 s | 129.4 MB/s |
+| ffmpeg alone, its output counted and thrown away | 1600 s | 2,173,040,386 | 13.95 s | 155.7 MB/s |
+| ffmpeg alone | 2800 s | 2,155,777,701 | 12.75 s | 169.0 MB/s |
+
+ffprobe listing the presentation timestamps alone over the stretch from 3800 s took 12.39 s. hdr10plus_tool's extraction of the stretch from 3400 s used 0.93 s of user CPU time and 1.77 s of system time, its resident memory 68 MB at most. Per byte, the read as sptenc makes it ran 24% to 36% slower than ffmpeg alone on these stretches, ffprobe reading the source beside it; a second read would cost the whole read again.
+
+On excerpts of real content: `encode` at the default profile, sptenc built from the working tree of 2026-12-25 over `97d1bff`, hdr10plus_tool 1.7.2, dovi_tool 2.3.5 and MKVToolNix v82.0 in the `PATH`, ffmpeg's master build, the RTX 5090 of the first machine, each run from an empty cache; other work ran on the machine at the same time. Excerpts of the profile 7 FEL remux carrying HDR10+ of "Dolby Vision kept on excerpts of real content", cut by ffmpeg's segment muxer (a stream copy of the video and the first audio stream, timestamps reset), deleted after the runs:
+
+| Excerpt | Encoder | Segments | Said | Frames whose HDR10+, read apart from sptenc, is the excerpt's frame's, byte for byte |
+|---|---|---|---|---|
+| 250 packets, 250 frames, its first packet an IDR picture | `hevc_nvenc -C 6` | 2, both lowered by the CAMBI gate | `Keeping HDR10+, 250 messages read from its 250 packets, …`, `HDR10+ kept: 250 frames`, `Dolby Vision kept: profile 8.1, 250 RPUs`, status 0 | 250 of 250 |
+| 242 packets, 240 frames, its first packet a CRA picture followed by 2 leading pictures | `hevc_nvenc -C 6` | 4, one lowered from QP 20 to 12 | `Left out the RPUs of 2 packets …`, `Left out the HDR10+ metadata of 2 packets the decoder shows no frame of`, `HDR10+ kept: 240 frames`, `Dolby Vision kept: profile 8.1, 240 RPUs`, status 0 | 240 of 240 |
+| 82 packets, 82 frames, its first packet an IDR picture | `libx265 -C 3` | 2, the first (1 frame) lowered from QP 21 to 17 | `Keeping HDR10+, 82 messages read from its 82 packets, …`, `HDR10+ kept: 82 frames`, `Dolby Vision kept: profile 8.1, 82 RPUs`, status 0 | 82 of 82 |
+
+Read apart: ffmpeg copied the video of each file with an access unit delimiter per packet (`hevc_metadata=aud=insert`), a script of the test's own split the stream into NAL units, removed the emulation prevention bytes of the SEI NAL units and took the HDR10+ messages of the prefix ones (T.35, United States, Samsung, provider oriented code 1, application identifier 4), each packet took the presentation timestamp ffprobe lists for the file's own packet in the same place, and the messages of the packets of the frames ffprobe decodes, in presentation order, were compared byte for byte with the excerpt's, read the same way. Every packet of every output carried exactly one HDR10+ message; every output declared Dolby Vision profile 8, compatibility 1, no enhancement layer, each of its access units holding one RPU, and was tagged `sptenc_hdr_hdr10plus` (`from the source, hdr10plus_tool 1.7.2`, `…, the metadata of 2 packets showing no frame left out` for the second) beside `sptenc_hdr_dolby_vision`. The HDR10+ of these excerpts changes at scene boundaries alone: the 240 frames of the second hold 4 different messages, the first and the third a single one each, so an entry put on another frame would only show at those changes; the order is held frame by frame by the synthetic clips of the tests, each frame's message its own.
+
+The HDR10 excerpt of "Dolby Vision kept on excerpts of real content" (10 s from 600 s in, 256 frames, 3 segments), encoded with `hevc_nvenc -C 6` by sptenc built from that tree and from `97d1bff`, the tree before HDR10+ was kept, came out with the same packets, video and audio (`ffmpeg -map 0 -c copy -f framemd5`), its tags the same but for sptenc's version and the date of the statistics tags.
+
+On windows/amd64 (Windows 10.0.26300, through WSL2 interop, 2026-12-25): the tests of `hdr10plustool`, the extraction fed through its standard input among them, and of `ffmpeg`'s reading of the packets passed with hdr10plus_tool 1.7.2's Windows build; `sptenc check` found it in the `PATH` (and MKVToolNix v100's mkvmerge), and, run from a directory holding `hdr10plus_tool.exe` with none in the `PATH`, refused it with the hint naming `--hdr10plus-tool-path .\hdr10plus_tool.exe`. No `encode` keeping HDR10+ was run there.
+
 ## An HDR source through the SDR models
 
 What `encode` did with a PQ source scored by the SDR models, before it refused HDR sources and then scored PQ ones with the HDR models (see [PQ sources and the HDR models](#pq-sources-and-the-hdr-models) and [HDR sources](MANUAL.md#hdr-sources)), and what CAMBI measures on it with the transfer of SDR pictures, its default (`eotf` `bt1886`), and with PQ's.

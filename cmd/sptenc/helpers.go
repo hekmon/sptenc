@@ -142,6 +142,13 @@ type hdrSource struct {
 	// dolbyVision is what encode does with the Dolby Vision of a file (see planDolbyVision), nil
 	// when the file carries none and for a pre-split directory, whose Dolby Vision is dropped.
 	dolbyVision *dolbyVision
+	// hdr10Plus is what encode does with the HDR10+ of a file (see planHDR10Plus), nil when the
+	// file carries none and for a pre-split directory, whose HDR10+ is dropped.
+	hdr10Plus *hdr10Plus
+	// hdr10PlusSuffix tells the first packet of a file whose first frame shows no HDR10+ carries
+	// HDR10+ in a suffix SEI NAL unit alone, which the output does not carry (see
+	// planDynamicMetadata); false for a pre-split directory, whose packets are not read.
+	hdr10PlusSuffix bool
 	// light is what encode does with the content light level of a PQ source (see planLightLevel):
 	// the one it declares kept, or one measured on its pictures.
 	light lightLevelPlan
@@ -393,23 +400,45 @@ func hdrStaticMetadataRefusal(what string, encoder ffmpeg.Encoder, data ffmpeg.H
 }
 
 // dynamicMetadataWarning returns the warning of a PQ source carrying dynamic metadata its output
-// does not carry, Dolby Vision (unless it is kept, see planDolbyVision) or HDR10+, empty for one
-// carrying neither (and for an SDR source, whose side data are not read). Dolby Vision is told by the configuration record of the stream, else by
-// the RPU of the first frame; HDR10+ by its side data on either.
+// does not carry, Dolby Vision (unless it is kept, see planDolbyVision) or HDR10+ (unless it is
+// kept, see planHDR10Plus), empty for one carrying neither (and for an SDR source, whose side data
+// are not read). Dolby Vision is told by the configuration record of the stream, else by the RPU of
+// the first frame; HDR10+ by its side data on either, or by a suffix SEI NAL unit of the first
+// packet of a file (hdr10PlusSuffix), which the warning says.
 func (source hdrSource) dynamicMetadataWarning(what string) string {
 	data := source.sideData
 	if source.dolbyVisionKept() {
 		data.DolbyVision, data.DolbyVisionRPU = nil, false
 	}
+	if source.hdr10PlusKept() {
+		data.HDR10Plus = false
+	}
+	if source.hdr10PlusSuffix {
+		data.HDR10Plus = true
+	}
 	dropped := dynamicMetadataDropped(data)
 	if dropped == "" {
 		return ""
 	}
-	output := "the output is HDR10, its base layer and static metadata"
-	if source.dolbyVisionKept() {
-		output = "the output is HDR10 and Dolby Vision profile 8.1"
+	warning := fmt.Sprintf("WARNING: %s carries %s, which the output does not carry: %s", what, dropped, source.outputDescription())
+	if source.hdr10PlusSuffix {
+		warning += " (its first packet carries its HDR10+ in a suffix SEI NAL unit alone, and sptenc keeps the HDR10+ of prefix SEI NAL units alone)"
 	}
-	return fmt.Sprintf("WARNING: %s carries %s, which the output does not carry: %s", what, dropped, output)
+	return warning
+}
+
+// outputDescription says what the output of a PQ source is, by the dynamic metadata it is still to
+// carry: HDR10, with HDR10+ and Dolby Vision profile 8.1 where they are kept.
+func (source hdrSource) outputDescription() string {
+	switch dv, hp := source.dolbyVisionKept(), source.hdr10PlusKept(); {
+	case dv && hp:
+		return "the output is HDR10, HDR10+ and Dolby Vision profile 8.1"
+	case dv:
+		return "the output is HDR10 and Dolby Vision profile 8.1"
+	case hp:
+		return "the output is HDR10 and HDR10+"
+	}
+	return "the output is HDR10, its base layer and static metadata"
 }
 
 // dynamicMetadataDropped says what a warning of HDR side data (data) names dropped: the dynamic

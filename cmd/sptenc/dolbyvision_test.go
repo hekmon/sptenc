@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/hekmon/sptenc/dovitool"
 	"github.com/hekmon/sptenc/ffmpeg"
+	"github.com/hekmon/sptenc/hdr10plustool"
 	"github.com/hekmon/sptenc/metadata"
 	"github.com/hekmon/sptenc/mkvtoolnix"
 )
@@ -105,6 +107,32 @@ const (
 // keyframe and the pyramid of the other kinds, none was).
 func dvSource(t *testing.T, ctx context.Context, dir, name string, kind dvKind) string {
 	t.Helper()
+	return dynamicSource(t, ctx, dir, name, kind, dynamicOptions{})
+}
+
+// dynamicOptions are the dynamic metadata dynamicSource gives a source beside the encode of its
+// kind; the zero value is dvSource's: Dolby Vision alone.
+type dynamicOptions struct {
+	// noDolbyVision makes a source carrying no RPU
+	noDolbyVision bool
+	// hdr10Plus is the number of frames libx265 is given HDR10+ metadata for (hpFramesJSON), from
+	// the first; 0 none, -1 every frame
+	hdr10Plus int
+	// hdr10PlusVersion0 rewrites the application version of every HDR10+ message to 0
+	hdr10PlusVersion0 bool
+	// hdr10PlusSuffix moves every HDR10+ message into a suffix SEI NAL unit (hpMoveToSuffix)
+	hdr10PlusSuffix bool
+	// hdr10PlusBeside puts a user data unregistered message before every HDR10+ message, in its SEI
+	// NAL unit (hpAddMessageBefore)
+	hdr10PlusBeside bool
+}
+
+// dynamicSource makes the source dvSource makes, carrying the dynamic metadata of options: HDR10+
+// written by libx265 (dhdr10-info), in the prefix SEI NAL unit of each frame given metadata, each
+// frame's MaxScl its own (see hpFramesJSON), and Dolby Vision unless noDolbyVision (dovi_tool
+// inject-rpu keeps the SEI NAL units of the stream).
+func dynamicSource(t *testing.T, ctx context.Context, dir, name string, kind dvKind, options dynamicOptions) string {
+	t.Helper()
 	work := t.TempDir()
 	frames, params := 48, "bframes=4:b-pyramid=1:keyint=24:min-keyint=1"
 	filter, preset := ",drawbox=enable='eq(mod(n\\,24)\\,23)':c=white:t=fill", "slow"
@@ -120,9 +148,23 @@ func dvSource(t *testing.T, ctx context.Context, dir, name string, kind dvKind) 
 	if kind == dvProfile81NoStatic {
 		static = ""
 	}
+	if entries := options.hdr10Plus; entries != 0 {
+		if entries < 0 {
+			entries = frames
+		}
+		jsonPath := filepath.Join(work, "hdr10plus.json")
+		if err := os.WriteFile(jsonPath, hpFramesJSON(entries), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// a name relative to work, where libx265 runs: the colon of a Windows path would end the
+		// option in x265-params
+		static += ":hdr10=1:dhdr10-info=hdr10plus.json"
+	}
 	run := func(name string, args ...string) {
 		t.Helper()
-		if output, err := exec.CommandContext(ctx, name, args...).CombinedOutput(); err != nil {
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Dir = work
+		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s %s: %s\n%s", name, strings.Join(args, " "), err, output)
 		}
 	}
@@ -150,20 +192,35 @@ func dvSource(t *testing.T, ctx context.Context, dir, name string, kind dvKind) 
 		t.Fatal(err)
 	}
 	rpus := filepath.Join(work, "rpus.bin")
-	run(dovitool.Binary, "generate", "-j", filepath.Join(work, "generate.json"), "-o", rpus)
-	if kind == dvProfile7MEL || kind == dvProfile7BLA {
-		if err := os.WriteFile(filepath.Join(work, "mel.json"), []byte(`{"mode":1}`), 0o644); err != nil {
+	if options.noDolbyVision {
+		if err := os.Rename(raw, filepath.Join(work, "dv.hevc")); err != nil {
 			t.Fatal(err)
 		}
-		run(dovitool.Binary, "editor", "-i", rpus, "-j", filepath.Join(work, "mel.json"), "-o", filepath.Join(work, "mel.bin"))
-		rpus = filepath.Join(work, "mel.bin")
+	} else {
+		run(dovitool.Binary, "generate", "-j", filepath.Join(work, "generate.json"), "-o", rpus)
+		if kind == dvProfile7MEL || kind == dvProfile7BLA {
+			if err := os.WriteFile(filepath.Join(work, "mel.json"), []byte(`{"mode":1}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			run(dovitool.Binary, "editor", "-i", rpus, "-j", filepath.Join(work, "mel.json"), "-o", filepath.Join(work, "mel.bin"))
+			rpus = filepath.Join(work, "mel.bin")
+		}
+		run(dovitool.Binary, "inject-rpu", "-i", raw, "-r", rpus, "-o", filepath.Join(work, "dv.hevc"))
 	}
-	run(dovitool.Binary, "inject-rpu", "-i", raw, "-r", rpus, "-o", filepath.Join(work, "dv.hevc"))
 	if bla {
 		dvRewriteCRA(t, filepath.Join(work, "dv.hevc"), 2)
 	}
 	if kind == dvPartialRPUs {
 		dvStripRPUsFrom(t, filepath.Join(work, "dv.hevc"), 25)
+	}
+	if options.hdr10PlusVersion0 {
+		hpRewriteVersion(t, filepath.Join(work, "dv.hevc"), 0)
+	}
+	if options.hdr10PlusSuffix {
+		hpMoveToSuffix(t, filepath.Join(work, "dv.hevc"))
+	}
+	if options.hdr10PlusBeside {
+		hpAddMessageBefore(t, filepath.Join(work, "dv.hevc"))
 	}
 	path := filepath.Join(dir, name)
 	muxed := path
@@ -198,6 +255,118 @@ func dvSource(t *testing.T, ctx context.Context, dir, name string, kind dvKind) 
 		run(ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-i", muxed, "-map", "0", "-c", "copy", path)
 	}
 	return path
+}
+
+// hpRewriteVersion rewrites, in place, the application version of every HDR10+ message of a raw
+// HEVC stream: the byte after the T.35 header of HDR10+ (country 0xB5, provider 0x003C, oriented
+// code 0x0001, application identifier 4), which holds no two zero bytes in a row and so no
+// emulation prevention byte.
+func hpRewriteVersion(t *testing.T, path string, version byte) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := []byte{0xb5, 0, 0x3c, 0, 1, 4}
+	rewritten := 0
+	for i := bytes.Index(data, head); i >= 0; {
+		data[i+len(head)] = version
+		rewritten++
+		next := bytes.Index(data[i+1:], head)
+		if next < 0 {
+			break
+		}
+		i += 1 + next
+	}
+	if rewritten == 0 {
+		t.Fatalf("no HDR10+ message in %s", path)
+	}
+	if err = os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// hpMoveToSuffix moves, in the raw HEVC stream of path, every prefix SEI NAL unit (type 39) holding
+// an HDR10+ message into a suffix SEI NAL unit (type 40) right after the first slice of its access
+// unit, where a suffix SEI NAL unit may sit (before the RPU, which stays last).
+func hpMoveToSuffix(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(make([]byte, 0, 1<<20), maxNALUnit)
+	scanner.Split(splitAnnexB)
+	var rewritten []byte
+	var pending [][]byte
+	moved := 0
+	for scanner.Scan() {
+		nal := scanner.Bytes()
+		nalType := (nal[0] >> 1) & 0x3f
+		if nalType == 39 && bytes.Contains(nal, []byte{0xb5, 0, 0x3c, 0, 1, 4}) {
+			suffix := bytes.Clone(nal)
+			suffix[0] = suffix[0]&0x81 | 40<<1
+			pending = append(pending, suffix)
+			continue
+		}
+		rewritten = append(append(rewritten, 0, 0, 0, 1), nal...)
+		if nalType < 32 {
+			for _, suffix := range pending {
+				rewritten = append(append(rewritten, 0, 0, 0, 1), suffix...)
+				moved++
+			}
+			pending = nil
+		}
+	}
+	if err = scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if moved == 0 || len(pending) != 0 {
+		t.Fatalf("moved %d HDR10+ SEI NAL units of %s, %d left", moved, path, len(pending))
+	}
+	if err = os.WriteFile(path, rewritten, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// hpAddMessageBefore puts, in the raw HEVC stream of path, a user data unregistered SEI message
+// (payload type 5, 18 bytes, none of them 0, so that no emulation prevention byte is needed) before
+// the HDR10+ message of every prefix SEI NAL unit holding one: the SEI NAL unit then holds two
+// messages, the HDR10+ one second.
+func hpAddMessageBefore(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a start code, the header of a prefix SEI NAL unit (type 39, layer 0, temporal id 1) and the
+	// payload type 4, then a size of one byte and the head of an HDR10+ payload
+	n := 0
+	message := append([]byte{5, 18}, bytes.Repeat([]byte{0x5a}, 18)...)
+	var out []byte
+	for i := 0; i < len(data); {
+		j := bytes.Index(data[i:], []byte{0, 0, 1, 0x4e, 0x01, 0x04})
+		if j < 0 {
+			out = append(out, data[i:]...)
+			break
+		}
+		j += i
+		head := j + 5
+		if bytes.HasPrefix(data[head+2:], []byte{0xb5, 0, 0x3c, 0, 1, 4}) {
+			out = append(append(out, data[i:head]...), message...)
+			n++
+		} else {
+			out = append(out, data[i:head]...)
+		}
+		i = head
+	}
+	if n == 0 {
+		t.Fatalf("no HDR10+ SEI NAL unit in %s", path)
+	}
+	if err = os.WriteFile(path, out, 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // dvRewriteCRA rewrites the n-th CRA picture (NAL unit type 21) of a raw HEVC stream as a BLA one
@@ -1465,11 +1634,13 @@ func TestWriteEncoderTag(t *testing.T) {
 	}
 }
 
-// TestCheckDolbyVisionTools runs check for real: with dovi_tool in the PATH its row says its
-// version; without it, its row says it is missing, its first line alone (the command line run left
-// out), and check's status is the same.
-func TestCheckDolbyVisionTools(t *testing.T) {
+// TestCheckDynamicMetadataTools runs check for real with dovi_tool and hdr10plus_tool in the PATH,
+// then without them: each has its row, saying its version, then that it is missing, its first line
+// alone (the command line run left out), and the status of check is the same both ways; without
+// them in the PATH, hdr10plus_tool given by --hdr10plus-tool-path is found.
+func TestCheckDynamicMetadataTools(t *testing.T) {
 	dvTools(t)
+	hpTools(t)
 	run := func(env []string) (string, error) {
 		cmd := sptencCommand(t.Context(), env, "check")
 		var out bytes.Buffer
@@ -1480,22 +1651,39 @@ func TestCheckDolbyVisionTools(t *testing.T) {
 	with, withErr := run(nil)
 	without, withoutErr := run([]string{"PATH=" + pathWithoutDoviTool(t)})
 	doviTool, _ := dvVersions(t)
-	row := func(log string) string {
+	row := func(log, tool string) string {
 		for line := range strings.SplitSeq(log, "\n") {
-			if strings.Contains(line, "dovi_tool") && !strings.Contains(line, "Dolby Vision") {
+			if strings.Contains(line, tool) && !strings.Contains(line, "Dynamic HDR metadata") {
 				return line
 			}
 		}
 		return ""
 	}
-	if got := row(with); !strings.Contains(got, "✅") || !strings.Contains(got, doviTool) {
-		t.Errorf("with dovi_tool: want its row saying %s, got %q\n%s", doviTool, got, with)
+	for tool, version := range map[string]string{"dovi_tool": doviTool, "hdr10plus_tool": hpVersion(t)} {
+		if got := row(with, tool); !strings.Contains(got, "✅") || !strings.Contains(got, version) {
+			t.Errorf("with %s: want its row saying %s, got %q\n%s", tool, version, got, with)
+		}
+		if got := row(without, tool); !strings.Contains(got, "❌") || strings.Contains(without, "--version") {
+			t.Errorf("without %s: want its row saying it is missing, without the command line, got %q\n%s", tool, got, without)
+		}
 	}
-	if got := row(without); !strings.Contains(got, "❌") || strings.Contains(without, "--version") {
-		t.Errorf("without dovi_tool: want its row saying it is missing, without the command line, got %q\n%s", got, without)
+	// given by its flag, outside the PATH
+	real, err := exec.LookPath(hdr10plustool.Binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := sptencCommand(t.Context(), []string{"PATH=" + pathWithoutDoviTool(t)}, "--"+hdr10PlusToolPathFlagName, real, "check")
+	var flagged bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &flagged, io.Discard
+	_ = cmd.Run()
+	if got := row(flagged.String(), "hdr10plus_tool"); !strings.Contains(got, "✅") || !strings.Contains(got, hpVersion(t)) {
+		t.Errorf("given by --%s: want its row saying its version, got %q\n%s", hdr10PlusToolPathFlagName, got, flagged.String())
+	}
+	if !strings.Contains(with, "Dynamic HDR metadata (optional)") {
+		t.Errorf("want the table named, got\n%s", with)
 	}
 	if (withErr == nil) != (withoutErr == nil) {
-		t.Errorf("want the same status with and without dovi_tool, got %v and %v", withErr, withoutErr)
+		t.Errorf("want the same status with and without dovi_tool and hdr10plus_tool, got %v and %v", withErr, withoutErr)
 	}
 }
 
@@ -1672,22 +1860,13 @@ func TestCarryDynamicMetadataKeepsTheOthers(t *testing.T) {
 	}
 }
 
-// hdr10PlusCarrier stands for the carrier HDR10+ would be in TestCompareAccessUnits: it adds a
-// prefix SEI (type 39) holding an ITU-T T.35 message (payload type 4) of the United States (0xb5)
-// and Samsung (0x003c), the form of an HDR10+ message.
-type hdr10PlusCarrier struct{ fakeCarrier }
-
-func (c *hdr10PlusCarrier) adds(unit ffmpeg.NALUnit) bool {
-	return unit.Type == 39 && bytes.HasPrefix(unit.Head[2:], []byte{4}) && len(unit.Head) >= 7 && bytes.Equal(unit.Head[4:7], []byte{0xb5, 0, 0x3c})
-}
-
 // TestCompareAccessUnits compares streams NAL unit by NAL unit, access unit by access unit, on
 // literal streams: the encodes, two access units of a slice and a mastering display SEI, the first
 // and the third keyframes, the parameter sets of their decoder configuration in-band in the third.
 // Accepted: what Dolby Vision adds (an access unit delimiter and an RPU in every one), an RPU in
 // place of one the encodes hold, the decoder configuration (its parameter sets and its SEI message,
 // in its order) before the first keyframe and its parameter sets before a later keyframe whose
-// packet holds none, and with the HDR10+ stand-in the SEI it adds. Refused, each with what differs:
+// packet holds none, and with the HDR10+ carrier the SEI it adds. Refused, each with what differs:
 // every other unit added, missing, moved or of other bytes (the mastering display SEI with one byte
 // changed, beside both carriers), the decoder configuration before a keyframe whose packet holds
 // parameter sets, before a frame that is no keyframe, in part, or its SEI message before a later
@@ -1723,7 +1902,7 @@ func TestCompareAccessUnits(t *testing.T) {
 	}
 	u := func(units ...ffmpeg.NALUnit) []ffmpeg.NALUnit { return units }
 	dv := []dynamicMetadataCarrier{dolbyVisionCarrier{&dolbyVision{kept: true}}}
-	withHDR10Plus := append(slices.Clone(dv), &hdr10PlusCarrier{})
+	withHDR10Plus := append(slices.Clone(dv), keptHDR10PlusCarrier())
 	// the encodes with an RPU of their own in the second access unit, which Dolby Vision replaces
 	withRPU := encodes()
 	withRPU.AccessUnits[1].Units = u(slice2, rpu1)
@@ -1800,26 +1979,64 @@ func TestCompareAccessUnits(t *testing.T) {
 
 // TestCarryDynamicMetadataRefusesAnAlteredUnit runs carryDynamicMetadata with a carrier whose
 // injection changes one byte of the first SEI message of libx265's options it finds in the stream
-// (the letters "x265"), beside Dolby Vision: the check of the stream against the encodes fails, a
-// step they share, and drops both, said, the merged encodes returned as the video of the output.
+// (the letters "x265"), beside Dolby Vision, before it and after it: the stream it wrote, compared
+// with the one it was given, drops it alone, said with the unit that differs, and the intermediate
+// carries Dolby Vision, each frame its own RPU. Then, with an mkvextract standing in that cuts the
+// stream it writes in half, a step the carriers share, the check of the intermediate against the
+// encodes drops both, said, and the merged encodes are returned. The stand-in is a shell script:
+// that part on Unix alone.
 func TestCarryDynamicMetadataRefusesAnAlteredUnit(t *testing.T) {
 	dvTools(t)
 	ctx := context.Background()
 	work := t.TempDir()
-	merged, dv := dvMergedEncode(t, ctx, work)
-	altering := &alteringCarrier{fakeCarrier{isKept: true}}
-	var said strings.Builder
-	carried, err := carryDynamicMetadata(ctx, &said, merged, []dynamicMetadataCarrier{altering, dolbyVisionCarrier{dv}}, work, false)
-	if err != nil || carried != merged || dv.kept || altering.kept() || !altering.altered {
-		t.Fatalf("want both dropped and the merged encodes returned, got %q, %v, Dolby Vision kept %t, the other kept %t, altered %t\n%s",
-			carried, err, dv.kept, altering.kept(), altering.altered, said.String())
+	merged, kept := dvMergedEncode(t, ctx, work)
+	for _, altered := range []string{"first", "second"} {
+		t.Run(altered, func(t *testing.T) {
+			altering := &alteringCarrier{fakeCarrier{isKept: true}}
+			dv := &dolbyVision{kept: true, rpus: kept.rpus, rpusPath: kept.rpusPath}
+			carriers := []dynamicMetadataCarrier{altering, dolbyVisionCarrier{dv}}
+			if altered == "second" {
+				carriers = []dynamicMetadataCarrier{dolbyVisionCarrier{dv}, altering}
+			}
+			var said strings.Builder
+			carried, err := carryDynamicMetadata(ctx, &said, merged, carriers, t.TempDir(), false)
+			if err != nil || carried == merged || !dv.kept || altering.kept() || !altering.altered {
+				t.Fatalf("want the other dropped alone and an intermediate, got %q, %v, Dolby Vision kept %t, the other kept %t, altered %t\n%s",
+					carried, err, dv.kept, altering.kept(), altering.altered, said.String())
+			}
+			want := "WARNING: Fake is not kept: its injection changed the stream beyond what it adds: NAL unit "
+			if !strings.HasPrefix(said.String(), want) || !strings.Contains(said.String(), ", a NAL unit of type 39 and ") ||
+				!strings.HasSuffix(said.String(), " bytes, holds other bytes in the stream it wrote\n") || strings.Count(said.String(), "WARNING") != 1 {
+				t.Errorf("want %q… once and no other warning, got\n%s", want, said.String())
+			}
+			if err = checkDolbyVisionOutput(ctx, io.Discard, carried, t.TempDir(), dv, false); err != nil {
+				t.Errorf("the intermediate: %s", err)
+			}
+		})
 	}
-	for _, name := range []string{"Fake", "Dolby Vision"} {
-		want := "WARNING: " + name + " is not kept: the check of the stream carrying it against the encodes failed: access unit 1 (presentation timestamp 0): "
-		if !strings.Contains(said.String(), want) {
-			t.Errorf("want %q, got\n%s", want, said.String())
+	t.Run("a shared step", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("the stand-in is a shell script")
 		}
-	}
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 not found")
+		}
+		mkvtoolnixStandIns(t, "", dvTruncatingMKVExtract)
+		fake := &fakeCarrier{isKept: true}
+		dv := &dolbyVision{kept: true, rpus: kept.rpus, rpusPath: kept.rpusPath}
+		var said strings.Builder
+		carried, err := carryDynamicMetadata(ctx, &said, merged, []dynamicMetadataCarrier{fake, dolbyVisionCarrier{dv}}, t.TempDir(), false)
+		if err != nil || carried != merged || dv.kept || fake.kept() {
+			t.Fatalf("want both dropped and the merged encodes returned, got %q, %v, Dolby Vision kept %t, the other kept %t\n%s",
+				carried, err, dv.kept, fake.kept(), said.String())
+		}
+		for _, name := range []string{"Fake", "Dolby Vision"} {
+			want := "WARNING: " + name + " is not kept: the check of the stream carrying it against the encodes failed: "
+			if strings.Count(said.String(), want) != 1 {
+				t.Errorf("want %q once, got\n%s", want, said.String())
+			}
+		}
+	})
 }
 
 // alteringCarrier is a carrier whose injection changes the first "x265" of the stream into
@@ -1928,13 +2145,27 @@ func mkvtoolnixStandIns(t *testing.T, mkvmerge, mkvextract string) (mkvpropedit 
 }
 
 // dvTruncatingMKVExtract is the script of an mkvextract standing in that writes the track, then
-// cuts the stream it wrote to half its size and exits with status 0.
+// cuts the stream it wrote before the first access unit starting in its second half (the units of
+// its own before the first slice whose first_slice_segment_in_pic_flag is set: its parameter sets
+// and prefix SEI messages) and exits with status 0: a stream of whole access units, too few, which
+// the injections take as they take any (python3 cuts it).
 const dvTruncatingMKVExtract = "\"$real\" \"$@\" || exit $?\n" +
-	"for a in \"$@\"; do case \"$a\" in *merged.hevc) f=\"${a#*:}\"; head -c $(($(wc -c < \"$f\") / 2)) \"$f\" > \"$f.cut\" && mv \"$f.cut\" \"$f\";; esac; done\n"
+	"for a in \"$@\"; do case \"$a\" in *merged.hevc) python3 -c '\n" +
+	"import re, sys\n" +
+	"d = open(sys.argv[1], \"rb\").read()\n" +
+	"starts = [m.start() + 3 for m in re.finditer(b\"\\x00\\x00\\x01\", d)]\n" +
+	"kind = lambda k: (d[starts[k]] >> 1) & 63\n" +
+	"k = next(k for k in range(len(starts)) if starts[k] > len(d) // 2 and kind(k) < 32 and d[starts[k] + 2] & 0x80)\n" +
+	"while k > 0 and 32 <= kind(k - 1) <= 39:\n" +
+	"    k -= 1\n" +
+	"i = starts[k] - 3\n" +
+	"open(sys.argv[1], \"wb\").write(d[:i - 1 if d[i - 1] == 0 else i])\n" +
+	"' \"${a#*:}\" || exit $?;; esac; done\n"
 
 // TestCarryDynamicMetadataToolFailures runs carryDynamicMetadata with Dolby Vision on the merged
 // encodes of a profile 8.1 source, mkvmerge or mkvextract standing in that fails, or that exits
-// with status 0 having written too little: each drops Dolby Vision, said once with its cause, and
+// with status 0 having written too few access units (python3 cutting them): each drops Dolby
+// Vision, said once with its cause, and
 // returns the merged encodes, no error. mkvmerge's status 1 (warnings, its file written) is a
 // failure. The stand-ins are shell scripts: Unix alone.
 func TestCarryDynamicMetadataToolFailures(t *testing.T) {
@@ -1959,6 +2190,9 @@ func TestCarryDynamicMetadataToolFailures(t *testing.T) {
 			"WARNING: Dolby Vision is not kept: mkvmerge failed: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if _, err := exec.LookPath("python3"); tc.mkvextract == dvTruncatingMKVExtract && err != nil {
+				t.Skip("python3 not found")
+			}
 			mkvtoolnixStandIns(t, tc.mkvmerge, tc.mkvextract)
 			dv := &dolbyVision{kept: true, rpus: kept.rpus, rpusPath: kept.rpusPath}
 			var said strings.Builder
@@ -1983,6 +2217,9 @@ func TestEncodeDolbyVisionTruncatedExtraction(t *testing.T) {
 		t.Skip("the stand-in is a shell script")
 	}
 	dvEncodeTools(t)
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not found")
+	}
 	ctx := context.Background()
 	source := dvSource(t, ctx, t.TempDir(), "dv.mkv", dvProfile81)
 	mkvpropedit := mkvtoolnixStandIns(t, "", dvTruncatingMKVExtract)
@@ -2021,3 +2258,6 @@ func TestEncodeDolbyVisionRefusedBeforeTheMaster(t *testing.T) {
 	noOutput(t, output, log)
 	removedDir(t, tmp, log)
 }
+
+// keptHDR10PlusCarrier is the carrier of an HDR10+ kept, for the comparisons of streams.
+func keptHDR10PlusCarrier() dynamicMetadataCarrier { return hdr10PlusCarrier{&hdr10Plus{kept: true}} }

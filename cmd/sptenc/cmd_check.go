@@ -10,6 +10,7 @@ import (
 
 	"github.com/hekmon/sptenc/dovitool"
 	"github.com/hekmon/sptenc/ffmpeg"
+	"github.com/hekmon/sptenc/hdr10plustool"
 	"github.com/hekmon/sptenc/mkvtoolnix"
 
 	"github.com/olekukonko/tablewriter"
@@ -136,7 +137,7 @@ var checkCommand = &cli.Command{
 			fmt.Println()
 		}
 		renderCheckTable("📦  mkvpropedit", mkvpropeditRows, maxLabelWidth)
-		renderCheckTable("🌈  Dolby Vision (optional)", checkDolbyVisionTools(ctx), maxLabelWidth)
+		renderCheckTable("🌈  Dynamic HDR metadata (optional)", checkDynamicMetadataTools(ctx), maxLabelWidth)
 		// Print encoder availability tables
 		if ffmpegOK {
 			fmt.Println()
@@ -205,16 +206,18 @@ func checkHDRModels(ctx context.Context) (rows [][2]string, reasons []string) {
 	return
 }
 
-// checkDolbyVisionTools returns the rows of check for the programs encode runs to keep the Dolby
-// Vision of a source (see planDolbyVision): dovi_tool, at least dovitool.MinimumVersion, and the
-// mkvmerge and mkvextract of MKVToolNix, looked for beside mkvpropedit (see mkvtoolnix.MKVMerge).
+// checkDynamicMetadataTools returns the rows of check for the programs encode runs to keep the
+// dynamic metadata of a source (see planDynamicMetadata): dovi_tool, at least
+// dovitool.MinimumVersion, for its Dolby Vision, hdr10plus_tool, at least
+// hdr10plustool.MinimumVersion, for its HDR10+, and the mkvmerge and mkvextract of MKVToolNix, which
+// both need, looked for beside mkvpropedit (see mkvtoolnix.MKVMerge).
 //
 // # WHY THEY DO NOT DECIDE THE STATUS
 //
-// Without them encode drops the Dolby Vision of a source, as it always did, with a warning naming
-// what is missing and the tag sptenc_hdr_dynamic_metadata_dropped, and encodes the rest: nothing
-// else needs them.
-func checkDolbyVisionTools(ctx context.Context) (rows [][2]string) {
+// Without them encode drops the Dolby Vision or the HDR10+ of a source, as it always did, with a
+// warning naming what is missing and the tag sptenc_hdr_dynamic_metadata_dropped, and encodes the
+// rest: nothing else needs them.
+func checkDynamicMetadataTools(ctx context.Context) (rows [][2]string) {
 	// an error's first line alone, the command line and the program's output after it left out of a
 	// table, but for the hint of an executable found in the current directory, its last line
 	row := func(name, version string, err error) [2]string {
@@ -232,6 +235,8 @@ func checkDolbyVisionTools(ctx context.Context) (rows [][2]string) {
 	}
 	doviVersion, doviErr := dovitool.Version(ctx)
 	rows = append(rows, row("dovi_tool", doviVersion, withCurrentDirectoryHint(doviErr, "dovi_tool", doviToolPathFlagName)))
+	hdr10PlusVersion, hdr10PlusErr := hdr10plustool.Version(ctx)
+	rows = append(rows, row("hdr10plus_tool", hdr10PlusVersion, withCurrentDirectoryHint(hdr10PlusErr, "hdr10plus_tool", hdr10PlusToolPathFlagName)))
 	mergeVersion, mergeErr := mkvtoolnix.GetMKVMergeVersion(ctx)
 	rows = append(rows, row("mkvmerge", mergeVersion, mergeErr))
 	extractVersion, extractErr := mkvtoolnix.GetMKVExtractVersion(ctx)

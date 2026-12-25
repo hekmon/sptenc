@@ -293,8 +293,8 @@ var encodeCommand = &cli.Command{
 			)
 		}
 		defer func() {
-			// Nothing is left in the working directory before the master (the RPU files of the
-			// Dolby Vision plan are removed once read, but under --debug: see planDolbyVision), so
+			// Nothing is left in the working directory before the master (the files of the dynamic
+			// metadata plan are removed once read, but under --debug: see planDynamicMetadata), so
 			// a run that stops on its source or on the segments it was given leaves it empty: an
 			// empty directory holds nothing to inspect, and saying it is left for inspection sends
 			// the user to look at nothing
@@ -405,12 +405,14 @@ var encodeCommand = &cli.Command{
 				hdr.vmafPQ(videoStream, sourceRGBToYUV)); err != nil {
 				return
 			}
-			// What is done with its Dolby Vision, said before the search (see planDolbyVision)
-			if hdr.dolbyVision, err = planDolbyVision(ctx, bypass, sourceName, inputPath, videoStream, hdr,
+			// What is done with its Dolby Vision and its HDR10+, said before the search (see
+			// planDynamicMetadata)
+			if err = planDynamicMetadata(ctx, bypass, inputPath, videoStream, &hdr,
 				ffmpeg.Encoder(cmd.String(encoderFlagName)), workingDir, cmd.Bool(debugFlagName)); err != nil {
 				return
 			}
 			printDolbyVisionPlan(bypass, sourceName, hdr)
+			printHDR10PlusPlan(bypass, hdr)
 			// Detect scenes on the original file to take advantage of hw decoding
 			threshold := cmd.Float64(thresholdFlagName)
 			fmt.Fprintf(bypass, "Detecting scenes with threshold at %s...\n", pipeline.FormatSceneThreshold(threshold))
@@ -431,12 +433,13 @@ var encodeCommand = &cli.Command{
 			// The master, written cut into its segments: see createMasterSegments
 			var counted *ffmpeg.FFProbeBinaryStream
 			if sourceTotalFrames, counted, err = createMasterSegments(ctx, inputPath, workingDir, scenes,
-				cmd.Bool(debugFlagName), decoderCfg, sourceRGBToYUV, "", hdr.dolbyVisionKept(), &hdr.light); err != nil {
+				cmd.Bool(debugFlagName), decoderCfg, sourceRGBToYUV, "", hdr.dolbyVisionKept() || hdr.hdr10PlusKept(), &hdr.light); err != nil {
 				return fmt.Errorf("failed to create the master segments: %w", err)
 			}
-			// the RPUs put on the frames of the master, one per frame, before the search (see
-			// mapDolbyVisionFrames)
+			// the RPUs and the HDR10+ metadata put on the frames of the master, one per frame, before
+			// the search (see mapDolbyVisionFrames and mapHDR10PlusFrames)
 			mapDolbyVisionFrames(bypass, hdr, counted, workingDir)
+			mapHDR10PlusFrames(bypass, hdr, counted, workingDir)
 			// Build segment paths directly from known naming convention rather than
 			// scanning the directory, which avoids filesystem ordering issues.
 			segmentsPaths = make([]string, len(scenes)+1)
