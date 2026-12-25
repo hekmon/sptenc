@@ -272,6 +272,12 @@ func FFV1VideoMaster(ctx context.Context, config FFV1VideoMasterConfig) (err err
 	if config.RawFrames != nil {
 		args = append(args,
 			"-map", "0:V:0", // the same video, as decoded: the filter above is the master's output's alone
+			// numbered by their index as the master's frames are, the pictures untouched: the rawvideo
+			// muxer writes no timestamp, but ffmpeg checks them on its way, and a source whose frames
+			// sit half a frame off the grid printed one error line per shared tick (42 for 144 frames
+			// at 24000/1001 of a Matroska file whose video starts 20.7 ms after its audio, every frame
+			// written all the same: see frameIndexTimestamps)
+			"-vf", frameIndexTimestamps,
 			"-fps_mode", "passthrough", // each frame written once (see WHY -fps_mode passthrough in FeedFrames)
 			"-f", "rawvideo",
 			"-pix_fmt", config.RawFormat.PixFmt, // at its own size and depth, repacked (see RawFormatOf)

@@ -478,11 +478,14 @@ func TestFFV1VideoMasterRawFrames(t *testing.T) {
 	}
 }
 
-// TestFFV1VideoMasterRawFramesStreams writes the master of two sources whose raw frames depend on
+// TestFFV1VideoMasterRawFramesStreams writes the master of three sources whose raw frames depend on
 // the options of the raw output itself: a clip missing 3 frames in its middle, whose raw frames
 // must be the clip's 9 others, each once (without -fps_mode passthrough on that output, ffmpeg
-// fills the hole at the clip's rate), and an MP4 file listing its cover before its video, whose raw
-// frames must be its video's (with -map 0:v:0, the cover's). Skipped without ffmpeg and ffprobe.
+// fills the hole at the clip's rate), an MP4 file listing its cover before its video, whose raw
+// frames must be its video's (with -map 0:v:0, the cover's), and a clip whose frames sit half a
+// frame off the grid, whose raw frames must be the clip's with no error said (without
+// frameIndexTimestamps on that output, the rawvideo muxer's "non monotonically increasing dts" line
+// per shared tick, 4 for its 12 frames). Skipped without ffmpeg and ffprobe.
 func TestFFV1VideoMasterRawFramesStreams(t *testing.T) {
 	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
 		if _, err := exec.LookPath(bin); err != nil {
@@ -535,6 +538,16 @@ func TestFFV1VideoMasterRawFramesStreams(t *testing.T) {
 	}
 	if w := master("coverfirst", coverFirst, yuv, 96, 54); w.writes != 10 || !bytes.Equal(w.frames.Bytes(), plain.Bytes()) {
 		t.Errorf("a cover listed first: %d frames written, want 10, the video's: %t", w.writes, bytes.Equal(w.frames.Bytes(), plain.Bytes()))
+	}
+	// frames half a frame off the grid: the video of the clip 20.83 ms after a FLAC audio in
+	// Matroska, its frames at 21, 63, 104 ms..., a third of them on the tick of their neighbour at
+	// 1/24 s; every frame written once, and no error line (master's RuntimeError fails the test)
+	audio := filepath.Join(dir, "offgrid_audio.mka")
+	rawTestRun(t, "-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "0.6", "-c:a", "flac", audio)
+	offGrid := filepath.Join(dir, "offgrid.mkv")
+	rawTestRun(t, "-itsoffset", "0.0208333", "-i", clip, "-i", audio, "-map", "0:v", "-map", "1:a", "-c", "copy", offGrid)
+	if w := master("offgrid", offGrid, format, width, height); w.writes != frames || !bytes.Equal(w.frames.Bytes(), raw) {
+		t.Errorf("frames off the grid: %d frames written, want %d, the clip's: %t", w.writes, frames, bytes.Equal(w.frames.Bytes(), raw))
 	}
 }
 
