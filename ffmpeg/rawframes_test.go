@@ -367,8 +367,8 @@ var rawTestFormats = []string{"yuv420p10le", "yuv422p12le", "yuv444p16le", "yuv4
 
 // TestFeedRawFrames feeds clips of random samples in several formats, at an odd size, and requires
 // the bytes of the frames the clip was made of, one whole frame per Write, the count returned and
-// reported; and a picture size change mid-stream refused as FeedFrames refuses it. Skipped without
-// ffmpeg.
+// reported; the frames of a clip off the frame grid, with no error line; and a picture size change
+// mid-stream refused as FeedFrames refuses it. Skipped without ffmpeg.
 func TestFeedRawFrames(t *testing.T) {
 	if _, err := exec.LookPath(FFMPEGBinary); err != nil {
 		t.Skipf("%s not found: %s", FFMPEGBinary, err)
@@ -396,6 +396,30 @@ func TestFeedRawFrames(t *testing.T) {
 			t.Errorf("%s: the frames fed are not the clip's", pixFmt)
 		}
 	}
+	// frames half a frame off the grid: a clip's video 20.83 ms after a FLAC audio in Matroska, its
+	// frames at 21, 63, 104 ms..., a third of them on the tick of their neighbour at 1/24 s; the
+	// clip's frames, every one once, and no error line (logged per shared tick without the frames
+	// numbered by their index)
+	offGridFormat, err := RawFormatOf("yuv420p10le")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const offGridFrames = 24
+	offGridClip, offGridRaw := rawTestClip(t, dir, "offgridclip", offGridFormat, width, height, offGridFrames)
+	offGridAudio := filepath.Join(dir, "offgrid_audio.mka")
+	rawTestRun(t, "-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "1.2", "-c:a", "flac", offGridAudio)
+	offGrid := filepath.Join(dir, "offgrid.mkv")
+	rawTestRun(t, "-itsoffset", "0.0208333", "-i", offGridClip, "-i", offGridAudio, "-map", "0:v", "-map", "1:a", "-c", "copy", offGrid)
+	offGridWriter := &rawTestWriter{t: t, frameSize: offGridFormat.FrameSize(width, height)}
+	n, err := FeedRawFrames(t.Context(), FeedRawFramesConfig{Path: offGrid, Format: offGridFormat, Width: width, Height: height,
+		Output: offGridWriter, RuntimeError: func(err error) { t.Errorf("frames off the grid: runtime error: %s", err) }})
+	if err != nil {
+		t.Fatalf("frames off the grid: %s", err)
+	}
+	if n != offGridFrames || offGridWriter.writes != offGridFrames || !bytes.Equal(offGridWriter.frames.Bytes(), offGridRaw) {
+		t.Errorf("frames off the grid: %d frames returned, %d written, want %d, the clip's: %t",
+			n, offGridWriter.writes, offGridFrames, bytes.Equal(offGridWriter.frames.Bytes(), offGridRaw))
+	}
 	// a picture size change: two MPEG-TS parts joined by the concat protocol, which keeps the
 	// sequence header of each (FFV1 parts joined by the concat demuxer keep the first part's
 	// extradata, and the second part does not decode as 48x32)
@@ -406,7 +430,7 @@ func TestFeedRawFrames(t *testing.T) {
 		parts = append(parts, part)
 	}
 	format, _ := RawFormatOf("yuv420p")
-	_, err := FeedRawFrames(t.Context(), FeedRawFramesConfig{Path: "concat:" + strings.Join(parts, "|"), Format: format, Width: 64, Height: 32,
+	_, err = FeedRawFrames(t.Context(), FeedRawFramesConfig{Path: "concat:" + strings.Join(parts, "|"), Format: format, Width: 64, Height: 32,
 		Output: io.Discard})
 	if err == nil || !strings.Contains(err.Error(), "changes its picture size or pixel format mid-stream (64x32 to 48x32): "+measurePictureChangeReasons.pictures) ||
 		strings.Contains(err.Error(), "master") {

@@ -538,35 +538,35 @@ They aim at **a VMAF target met by every segment, at the smallest file size**, w
 >
 > The lossless FFV1 master is already stored as `yuv420p10le`. From a limited range ("TV") 8-bit or 10-bit 4:2:0 source, by far the most common kind, it holds every sample of the source without loss (8-bit values are shifted to 10 bits, exactly). Other sources are converted at that step, as the final encode would require anyway: 4:2:2 and 4:4:4 ones get their chroma subsampled (luma stays exact, and VMAF compares the encodes with this master: the chroma resolution lost here is not something it can see; the chroma of a 4:4:4 source is sited on the left, where HEVC decoders expect it when a stream does not say, and which AV1 can declare), sources deeper than 10 bits are reduced to 10 bits, and full range ("PC") sources are converted to limited range: without loss from 8 bits (each 8-bit level gets a 10-bit level of its own), with a slight loss from 10 bits (the 1024 luma levels of the source share the 877 of the limited range). RGB sources are converted to YUV, with a matrix (see [RGB sources](#rgb-sources)). The master of a 4:2:0 source declares the source's chroma location: ffmpeg 9.0.2 dropped it from the master of an 8-bit source, whose encodes with `libx265` and `libsvtav1` then declared none (see [BENCHMARKS](BENCHMARKS.md#what-the-master-declares)).
 
-Under the hood, here are the base options used by sptenc. `X` is the QP value being tested for the current segment. Every encoder function also passes its encode through `-bsf:v 'hevc_metadata=chroma_sample_loc_type=N'` (HEVC) or `-bsf:v 'av1_metadata=chroma_sample_position=…'` (AV1), the chroma location of its input, when that input is 4:2:0 and declares one (see [Output](#output)); left out of the lines below but VideoToolbox's, which chains it before `dump_extra` (`-bsf:v 'dump_extra'` alone when there is no location to declare).
+Under the hood, here are the base options used by sptenc. `X` is the QP value being tested for the current segment, `INPUT` the segment encoded. Every encode starts its filter chain with `setpts='if(isnan(FRAME_RATE),PTS,round(N/(FRAME_RATE*TB)))'`, written `setpts=…` below, which numbers its frames by their index from 0, the pictures untouched: frames sitting half a frame off the frame grid would otherwise share a timestamp with a neighbour in the encode, as in a Matroska file whose video starts a fraction of a frame after its audio. The hardware encoders follow it with the conversion of their frames to 10 bits on their device (`scale_cuda`, `scale_vaapi`, an upload), which depends on whether the frames were decoded by the GPU and on their bit depth; the lines below show it for the frames of an FFV1 master, decoded in software and on 10 bits already. `libx265`, `hevc_nvenc` and `libsvtav1` are given `-content_light 'MaxCLL,MaxFALL'` before their input where sptenc measured the content light level of a PQ source (see [HDR sources](#hdr-sources)), which every frame then carries and the encoder writes on every keyframe; it is left out otherwise. Every encoder function also passes its encode through `-bsf:v 'hevc_metadata=chroma_sample_loc_type=N'` (HEVC) or `-bsf:v 'av1_metadata=chroma_sample_position=…'` (AV1), the chroma location of its input, when that input is 4:2:0 and declares one (see [Output](#output)); left out of the lines below but VideoToolbox's, which chains it before `dump_extra` (`-bsf:v 'dump_extra'` alone when there is no location to declare).
 
 ### HEVC
 
 **libx265**
 ```bash
-ffmpeg [...] -c:v 'libx265' -profile:v 'main10' -preset 'slow' -qp 'X' [...]
+ffmpeg [...] [-content_light 'MaxCLL,MaxFALL'] -i 'INPUT' -map '0:V:0' -vf 'setpts=…' -c:v 'libx265' -profile:v 'main10' -pix_fmt 'yuv420p10le' -preset 'slow' -qp 'X' [...]
 ```
 
 **hevc_nvenc**
 ```bash
-ffmpeg [...] -c:v 'hevc_nvenc' -profile:v 'main10' -preset 'p7' -tune 'hq' -rc 'constqp' -qp 'X' -spatial-aq 0 -temporal-aq 0 -rc-lookahead 32 [...]
+ffmpeg [...] [-content_light 'MaxCLL,MaxFALL'] -i 'INPUT' -vf 'setpts=…,hwupload,scale_cuda=format=p010le' -map '0:V:0' -c:v 'hevc_nvenc' -profile:v 'main10' -preset 'p7' -tune 'hq' -rc 'constqp' -qp 'X' -spatial-aq 0 -temporal-aq 0 -rc-lookahead 32 [...]
 ```
 
 `-rc-lookahead 32` is left out for a PQ source (see [Base ffmpeg encode options](#base-ffmpeg-encode-options)).
 
 **hevc_vaapi**
 ```bash
-ffmpeg [...] -c:v 'hevc_vaapi' -profile:v 'main10' -rc_mode 'CQP' -qp 'X' [...]
+ffmpeg [...] -i 'INPUT' -vf 'setpts=…,hwupload,scale_vaapi=format=p010le' -map '0:V:0' -c:v 'hevc_vaapi' -profile:v 'main10' -rc_mode 'CQP' -qp 'X' [...]
 ```
 
 **hevc_d3d12va**
 ```bash
-ffmpeg [...] -c:v 'hevc_d3d12va' -profile:v 'main10' -rc_mode 'CQP' -qp 'X' [...]
+ffmpeg [...] -i 'INPUT' -vf 'setpts=…,hwupload' -map '0:V:0' -c:v 'hevc_d3d12va' -profile:v 'main10' -rc_mode 'CQP' -qp 'X' [...]
 ```
 
 **hevc_videotoolbox**
 ```bash
-ffmpeg [...] -c:v 'hevc_videotoolbox' -profile:v 'main10' -q:v '101-X' -g 250 -bf 1 -bsf:v 'hevc_metadata=chroma_sample_loc_type=N,dump_extra' [...]
+ffmpeg [...] -i 'INPUT' -vf 'setpts=…' -map '0:V:0' -c:v 'hevc_videotoolbox' -profile:v 'main10' -q:v '101-X' -g 250 -bf 1 -bsf:v 'hevc_metadata=chroma_sample_loc_type=N,dump_extra' [...]
 ```
 
 sptenc drives VideoToolbox's quality setting, from 1 (worst) to 100 (best), inverted so that the search sees a QP-like scale (X from 1 to 100, higher meaning smaller and worse). For HEVC, VideoToolbox turns each value into a fixed HEVC QP, the quantizer written in the stream, the same on every frame (Apple's documentation: "for some formats, this property will direct encoder to use a fixed quantization parameter"). Its steps are uneven: neighbouring values of sptenc's scale can make the very same encode, and some HEVC QPs are never reached, so the search tends to end further above its gate than with the other encoders (see [BENCHMARKS](BENCHMARKS.md#a-constant-qp-in-uneven-steps)). `-g 250` allows up to 250 frames between keyframes, `libx265`'s default maximum: without it, ffmpeg gives this encoder a keyframe every 12 frames, a generic default its VideoToolbox wrapper passes on. `-bf 1` allows B-frames, which VideoToolbox uses by default and ffmpeg turns off with its generic default of 0 (the wrapper only reads whether the value is 0, not a number of B-frames). Each made the episode 17% smaller than without it (see [BENCHMARKS](BENCHMARKS.md#keyframe-interval-and-b-frames)). `dump_extra` repeats the parameter sets before every keyframe: this encoder writes the quality into them, and without it the segments put back together would be decoded with the parameters of the first one. It comes after the chroma location filter, so that the parameter sets it repeats declare the location (checked on both builds with a `libx265` encode whose parameter sets were out of band, as VideoToolbox's are; VideoToolbox itself was not run).
@@ -575,19 +575,19 @@ sptenc drives VideoToolbox's quality setting, from 1 (worst) to 100 (best), inve
 
 **libsvtav1**
 ```bash
-ffmpeg [...] -c:v 'libsvtav1' -preset '3' -qp 'X' [...]
+ffmpeg [...] [-content_light 'MaxCLL,MaxFALL'] -i 'INPUT' -map '0:V:0' -vf 'setpts=…' -c:v 'libsvtav1' -pix_fmt 'yuv420p10le' -preset '3' -qp 'X' [...]
 ```
 
 **av1_nvenc**
 ```bash
-ffmpeg [...] -c:v 'av1_nvenc' -preset 'p7' -tune 'hq' -rc 'constqp' -qp 'X' -spatial-aq 0 -temporal-aq 0 -rc-lookahead 32 [...]
+ffmpeg [...] -i 'INPUT' -vf 'setpts=…,hwupload,scale_cuda=format=p010le' -map '0:V:0' -c:v 'av1_nvenc' -preset 'p7' -tune 'hq' -rc 'constqp' -qp 'X' -spatial-aq 0 -temporal-aq 0 -rc-lookahead 32 [...]
 ```
 
 `-rc-lookahead 32` is left out for a PQ source, as with `hevc_nvenc`.
 
 **av1_vaapi**
 ```bash
-ffmpeg [...] -c:v 'av1_vaapi' -profile:v 'main' -rc_mode 'CQP' -global_quality 'X' [...]
+ffmpeg [...] -i 'INPUT' -vf 'setpts=…,hwupload,scale_vaapi=format=p010le' -map '0:V:0' -c:v 'av1_vaapi' -profile:v 'main' -rc_mode 'CQP' -global_quality 'X' [...]
 ```
 
 ## Installation details

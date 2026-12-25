@@ -243,9 +243,10 @@ type FeedRawFramesConfig struct {
 // the number of frames written.
 //
 // It is FeedFrames without the scaling and the conversion to RGB24: the same first video stream
-// alone, each frame written once, the same refusal of a frame changing its picture size, pixel
-// format, range or matrix mid-stream (a measure computes with the properties of the first frame),
-// the same handling of Output's errors and of ctx; see FeedFrames for each.
+// alone, each frame written once and numbered by its index (no error line on frames off the frame
+// grid), the same refusal of a frame changing its picture size, pixel format, range or matrix
+// mid-stream (a measure computes with the properties of the first frame), the same handling of
+// Output's errors and of ctx; see FeedFrames for each.
 //
 // # WHY A LARGER PIPE
 //

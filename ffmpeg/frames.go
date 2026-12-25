@@ -81,6 +81,24 @@ type FeedFramesConfig struct {
 // were) gave 240. With passthrough, each frame is written once: 240 and 228, the counts of
 // CountFrames and ffprobe -count_frames.
 //
+// # WHY THE FRAMES ARE NUMBERED BY THEIR INDEX
+//
+// The rawvideo muxer writes no timestamp, but ffmpeg rescales each frame's timestamp to the time
+// base of the encoder, one tick per frame, and checks it on the way: where the frames lie half a
+// frame off the grid, two of them land on one tick and ffmpeg logs an error per shared tick, every
+// frame written all the same (42 for 144 frames at 24000/1001 of an FFV1 Matroska file whose video
+// starts 20.7 ms after its audio, 6 for a Matroska file of 24 frames at 24 fps then 30 at 30 fps),
+// errors that reached RuntimeError on runs that went right. The feed uses the frames and their
+// order alone, so it numbers them by their index, as the master does (frameIndexTimestamps), the
+// pictures untouched. On FFV1, MPEG-4 part 2 (with B-frames, in AVI; in MP4 starting 0.5 s after
+// its audio; in Matroska with a hole of 12 frames), MPEG-2 PS, H.264 (with B-frames in MPEG-TS and
+// as a raw stream; in Matroska, also decoded by NVDEC) and those two files, FeedFrames and
+// FeedRawFrames wrote the same bytes and the same number of frames with the numbering as without
+// it, and logged no error (the raw H.264 stream aside, whose probe for NVDEC fails, which falls
+// back to software decoding with one line either way), with ffmpeg's master build of 2026-12
+// (N-130592). -fps_mode passthrough stays: numbered from the first frame's tick, the MP4 file
+// starting 0.5 s after its audio still gave 252 frames without it, 240 with it.
+//
 // # WHY NO RELABELLING
 //
 // The frames reach the scaler with their own colour description: the conversion to RGB is the one
@@ -275,8 +293,9 @@ func feed(ctx context.Context, config feedConfig) (frames int, err error) {
 		"-reinit_filter", "0", // the changes must be logged: see WHY ONE FILTER GRAPH FOR EVERY FRAME
 		"-i", config.path,
 		"-map", "0:V:0", // the video the master is made of, and nothing else: see WHY THE FIRST VIDEO STREAM ALONE
+		"-vf", frameIndexTimestamps, // the frames numbered by their index, nothing else: see WHY THE FRAMES ARE NUMBERED BY THEIR INDEX
 		"-fps_mode", "passthrough", // each frame written once: see WHY -fps_mode passthrough
-		// no filter of our own, the frames converted as they declare: see WHY NO RELABELLING
+		// no filter converting the frames, which are converted as they declare: see WHY NO RELABELLING
 		"-f", "rawvideo",
 	)
 	args = append(args, config.outputArgs...)

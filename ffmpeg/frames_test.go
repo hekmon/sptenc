@@ -140,6 +140,30 @@ func TestFeedFramesCount(t *testing.T) {
 	}
 }
 
+// TestFeedFramesOffGrid feeds for real the frames of a clip whose video starts 20.83 ms after a
+// FLAC audio in Matroska, its frames at 21, 63, 104 ms..., a third of them on the tick of their
+// neighbour at 1/24 s: the frames of the clip itself, every one once, and no error line
+// (feedFramesBytes fails the test on a runtime error). Without the frames numbered by their index,
+// ffmpeg logged an error per shared tick (see WHY THE FRAMES ARE NUMBERED BY THEIR INDEX in
+// FeedFrames).
+func TestFeedFramesOffGrid(t *testing.T) {
+	run := feedFramesTestTools(t)
+	dir := t.TempDir()
+	clip := filepath.Join(dir, "clip.mkv")
+	run("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24", "-frames:v", "48", "-c:v", "ffv1", clip)
+	audio := filepath.Join(dir, "audio.mka")
+	run("-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "2.2", "-c:a", "flac", audio)
+	offGrid := filepath.Join(dir, "offgrid.mkv")
+	run("-itsoffset", "0.0208333", "-i", clip, "-i", audio, "-map", "0:v", "-map", "1:a", "-c", "copy", offGrid)
+	wantFrames, want := feedFramesBytes(t, clip, false)
+	if wantFrames != 48 {
+		t.Fatalf("the clip: %d frames written instead of 48", wantFrames)
+	}
+	if frames, raw := feedFramesBytes(t, offGrid, false); frames != wantFrames || !bytes.Equal(raw, want) {
+		t.Errorf("frames off the grid: %d frames written, want %d, the clip's: %t", frames, wantFrames, bytes.Equal(raw, want))
+	}
+}
+
 // TestFeedFramesPixels feeds for real a clip of flat colours changing at known frames (red 0 to 6,
 // green 7 to 13, blue 14 to 25, grey 26 to 37), 4:2:0 limited range declared with BT.709's matrix:
 // every pixel of frame N is the colour of frame N of the source, within 4 codes. The test writes
