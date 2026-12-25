@@ -233,8 +233,10 @@ func (hp *hdr10Plus) fromPackets(packetsRead []ffmpeg.PacketMetadata, timeBase, 
 // reads what keeping them takes from the source, in one read (ffmpeg.ReadPacketMetadata): the RPU
 // and the HDR10+ messages of every packet, sptenc's own reading, and the stream given to
 // hdr10plus_tool extract as it is read, ffprobe reading the source beside it for the presentation
-// timestamps. A failure of the read drops both; one of hdr10plus_tool drops HDR10+ alone. The error
-// is the cancellation of the run alone.
+// timestamps, hdr10plus_tool given the parameter sets of the first keyframe before it
+// (ffmpeg.HEVCParameterSets, a short run reading the source up to that keyframe). A failure of the
+// read drops both; one of hdr10plus_tool or of the parameter sets drops HDR10+ alone. The error is
+// the cancellation of the run alone.
 //
 // # WHY ONE READ
 //
@@ -277,14 +279,27 @@ func planDynamicMetadata(ctx context.Context, w io.Writer, path string, stream *
 		if !debug {
 			defer os.Remove(extracted)
 		}
-		if extraction, err = hdr10plustool.Extract(ctx, extracted, runtimeError); err != nil {
-			if countCancelled(ctx, err) {
-				return err
+		// the parameter sets of the first keyframe, given to hdr10plus_tool before the stream: it
+		// parses the slices of the packets before that keyframe of a source cut there with them
+		// (see ffmpeg.HEVCParameterSets)
+		sets, setsErr := ffmpeg.HEVCParameterSets(ctx, ffmpeg.HEVCParameterSetsConfig{Path: path, Debug: printDebug, RuntimeError: runtimeError})
+		switch {
+		case setsErr != nil:
+			if countCancelled(ctx, setsErr) {
+				return setsErr
 			}
-			hp.drop("hdr10plus_tool could not be started: " + firstLine(err))
-		} else {
-			tee = append(tee, extraction)
-			printDebug(fmt.Sprintf("Extract the HDR10+ metadata of the stream read: %s extract --skip-reorder - -o %s", hdr10plustool.Binary, extracted))
+			hp.drop("the parameter sets of its first keyframe, which hdr10plus_tool is given before the stream, could not be read: " + firstLine(setsErr))
+		default:
+			if extraction, err = hdr10plustool.Extract(ctx, extracted, runtimeError); err != nil {
+				if countCancelled(ctx, err) {
+					return err
+				}
+				hp.drop("hdr10plus_tool could not be started: " + firstLine(err))
+				break
+			}
+			tee = append(tee, &setsFirst{w: extraction, sets: sets})
+			printDebug(fmt.Sprintf("Extract the HDR10+ metadata of the stream read, the parameter sets of its first keyframe first: %s extract --skip-reorder - -o %s",
+				hdr10plustool.Binary, extracted))
 		}
 	}
 	packets, teeErrs, readErr := ffmpeg.ReadPacketMetadata(ctx, ffmpeg.PacketMetadataConfig{Path: path, Tee: tee,
@@ -323,9 +338,33 @@ func planDynamicMetadata(ctx context.Context, w io.Writer, path string, stream *
 	return nil
 }
 
-// hdr10PlusSuffixAlone tells whether the first packet of the video of a PQ HEVC file whose first
-// frame shows no HDR10+ (what path names) carries HDR10+ in a suffix SEI NAL unit alone (see
-// ffmpeg.FirstPacketMetadata), which hdrSource.dynamicMetadataWarning then says the output does not
+// setsFirst gives w the parameter sets of a stream (sets) before the stream, in the write of its
+// first bytes: one write, whose failure is the stream's, as teeAndRead tells a writer that failed
+// (ffmpeg.ReadPacketMetadata's teeErrs).
+//
+// # WHY IN THE FIRST WRITE
+//
+// Written apart, the sets would have a write and a failure of their own, which nothing could tell
+// from the stream's: hdr10plus_tool closing its input before reading them fails every write after
+// them too.
+type setsFirst struct {
+	w    io.Writer
+	sets []byte // nil once written
+}
+
+func (s *setsFirst) Write(p []byte) (int, error) {
+	if s.sets == nil {
+		return s.w.Write(p)
+	}
+	sets := s.sets
+	s.sets = nil
+	n, err := s.w.Write(slices.Concat(sets, p))
+	return max(0, n-len(sets)), err
+}
+
+// hdr10PlusSuffixAlone tells whether the packet of the first keyframe of the video of a PQ HEVC
+// file whose first frame, that keyframe's, shows no HDR10+ (what path names) carries HDR10+ in a
+// suffix SEI NAL unit alone (see ffmpeg.FirstPacketMetadata), which hdrSource.dynamicMetadataWarning then says the output does not
 // carry. A read that fails is said on w and taken as none; the error is the cancellation of the
 // run alone.
 //
@@ -341,7 +380,7 @@ func hdr10PlusSuffixAlone(ctx context.Context, w io.Writer, path string) (bool, 
 		if countCancelled(ctx, err) {
 			return false, err
 		}
-		fmt.Fprintf(w, "WARNING: the first packet of the source could not be read for HDR10+ in suffix SEI NAL units: %s\n", firstLine(err))
+		fmt.Fprintf(w, "WARNING: the packet of the first keyframe of the source could not be read for HDR10+ in suffix SEI NAL units: %s\n", firstLine(err))
 		return false, nil
 	}
 	return len(packet.HDR10Plus) == 0 && packet.HDR10PlusSuffix > 0, nil

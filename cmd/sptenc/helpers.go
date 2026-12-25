@@ -145,9 +145,10 @@ type hdrSource struct {
 	// hdr10Plus is what encode does with the HDR10+ of a file (see planHDR10Plus), nil when the
 	// file carries none and for a pre-split directory, whose HDR10+ is dropped.
 	hdr10Plus *hdr10Plus
-	// hdr10PlusSuffix tells the first packet of a file whose first frame shows no HDR10+ carries
-	// HDR10+ in a suffix SEI NAL unit alone, which the output does not carry (see
-	// planDynamicMetadata); false for a pre-split directory, whose packets are not read.
+	// hdr10PlusSuffix tells the packet of the first keyframe of a file whose first frame (that
+	// keyframe's) shows no HDR10+ carries HDR10+ in a suffix SEI NAL unit alone, which the output
+	// does not carry (see planDynamicMetadata); false for a pre-split directory, whose packets are
+	// not read.
 	hdr10PlusSuffix bool
 	// light is what encode does with the content light level of a PQ source (see planLightLevel):
 	// the one it declares kept, or one measured on its pictures.
@@ -422,7 +423,7 @@ func (source hdrSource) dynamicMetadataWarning(what string) string {
 	}
 	warning := fmt.Sprintf("WARNING: %s carries %s, which the output does not carry: %s", what, dropped, source.outputDescription())
 	if source.hdr10PlusSuffix {
-		warning += " (its first packet carries its HDR10+ in a suffix SEI NAL unit alone, and sptenc keeps the HDR10+ of prefix SEI NAL units alone)"
+		warning += " (the packet of its first keyframe carries its HDR10+ in a suffix SEI NAL unit alone, and sptenc keeps the HDR10+ of prefix SEI NAL units alone)"
 	}
 	return warning
 }

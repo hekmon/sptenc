@@ -428,6 +428,68 @@ func TestEncodeKeepsHDR10PlusHighPOCCut(t *testing.T) {
 	hpKeptAfterLeadingPictures(t, ctx, source, 400, 256, 3)
 }
 
+// TestEncodeKeepsDynamicMetadataCutBeforeKeyframe runs encode for real (libx265) on a source carrying
+// Dolby Vision profile 8.1 and HDR10+ on every frame, the first 5 packets of its video dropped
+// (dvCutBeforeKeyframe): its packets before the first keyframe decode to no frame. The metadata of
+// every packet are read, those packets' left out, said, and the output's frames carry the RPUs and
+// the HDR10+ of the source's frames, each its own: those of the uncut stream's last frames, read
+// apart from sptenc (dvShownRPUsApart, and the HDR10+ ffmpeg's decoder gives the frames). The
+// stream copies reading the source used to drop the packets before the first keyframe, and both
+// were dropped on a count that did not match ffprobe's list of the packets; copied, hdr10plus_tool
+// failed on them without the parameter sets of the first keyframe given before the stream.
+func TestEncodeKeepsDynamicMetadataCutBeforeKeyframe(t *testing.T) {
+	dvEncodeTools(t)
+	hpTools(t)
+	ctx := context.Background()
+	source := dynamicSource(t, ctx, t.TempDir(), "cut.mkv", dvCutBeforeKeyframe, dynamicOptions{hdr10Plus: -1})
+	const uncutFrames = 96
+	uncutHP := hpShownFrames(t, ctx, source+".uncut.mkv")
+	uncutRPUs := dvShownRPUsApart(t, ctx, source+".uncut.mkv")
+	if len(uncutHP) != uncutFrames || len(uncutRPUs) != uncutFrames {
+		t.Fatalf("want %d frames in the uncut stream, got %d and %d RPUs", uncutFrames, len(uncutHP), len(uncutRPUs))
+	}
+	list, err := exec.CommandContext(ctx, ffmpeg.FFProbeBinary, "-v", "error", "-select_streams", "V:0", "-show_entries", "packet=flags",
+		"-of", "csv=p=0", source).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags := strings.Fields(string(list))
+	shown := hpShownFrames(t, ctx, source)
+	packets, frames := len(flags), len(shown)
+	if packets != uncutFrames-5 || strings.Contains(flags[0], "K") || frames >= packets || frames == 0 {
+		t.Fatalf("want %d packets, the first not a keyframe, some decoding to no frame, got %d packets (the first's flags %q) and %d frames",
+			uncutFrames-5, packets, flags[0], frames)
+	}
+	if !slices.Equal(shown, uncutHP[uncutFrames-frames:]) {
+		t.Fatalf("want the source's frames those of the uncut stream's last %d, got the first MaxScl %v", frames, hpMaxScl(shown))
+	}
+	leading := packets - frames
+	doviTool, mkvmerge := dvVersions(t)
+	dir := t.TempDir()
+	log, output, err := dvEncode(t, dir, dir, nil, source)
+	if err != nil {
+		t.Fatalf("encode: %s\n%s", err, log)
+	}
+	for _, said := range []string{
+		fmt.Sprintf("Keeping Dolby Vision as profile 8.1 (source profile 8.1), %d RPUs read from its %d packets, put on its frames once they are counted\n", packets, packets),
+		fmt.Sprintf("Keeping HDR10+, %d messages read from its %d packets, put on its frames once they are counted\n", packets, packets),
+		fmt.Sprintf("\tLeft out the RPUs of %d packets the decoder shows no frame of\n", leading),
+		fmt.Sprintf("\tLeft out the HDR10+ metadata of %d packets the decoder shows no frame of\n", leading),
+		fmt.Sprintf("\tDolby Vision kept: profile 8.1, %d RPUs\n", frames),
+		fmt.Sprintf("\tHDR10+ kept: %d frames\n", frames)} {
+		if strings.Count(log, said) != 1 {
+			t.Errorf("want %q once, got\n%s", said, log)
+		}
+	}
+	if strings.Contains(log, "WARNING") {
+		t.Errorf("want no warning, got\n%s", log)
+	}
+	checkHPKept(t, "cut before a keyframe", output, shown,
+		fmt.Sprintf("from the source, hdr10plus_tool %s, the metadata of %d packets showing no frame left out", hpVersion(t), leading), "")
+	checkDVKept(t, "cut before a keyframe", readDVOutput(t, ctx, output), uncutRPUs[uncutFrames-frames:],
+		fmt.Sprintf("profile 8.1 from source profile 8.1, RPUs as the source's, dovi_tool %s, mkvmerge %s", doviTool, mkvmerge))
+}
+
 // hpExtractedMaxScl reads the first MaxScl of every entry of a JSON file hdr10plus_tool extracted,
 // in its order.
 func hpExtractedMaxScl(t *testing.T, path string) (values []int) {
@@ -495,7 +557,7 @@ func TestPlanHDR10PlusSuffixAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const why = " (its first packet carries its HDR10+ in a suffix SEI NAL unit alone, and sptenc keeps the HDR10+ of prefix SEI NAL units alone)"
+	const why = " (the packet of its first keyframe carries its HDR10+ in a suffix SEI NAL unit alone, and sptenc keeps the HDR10+ of prefix SEI NAL units alone)"
 	for _, tc := range []struct {
 		name    string
 		options dynamicOptions
@@ -588,6 +650,10 @@ func TestPlanHDR10PlusDrops(t *testing.T) {
 			"hdr10plus_tool failed: exit status 3, its standard error ending with:\n\tError: made up", true},
 		{"extraction stops early", both, hpStandIn(t, "case \"$1\" in extract) head -c 1000 > /dev/null; exit 0;; esac\nexec \"$real\" \"$@\"\n"),
 			"hdr10plus_tool failed: it stopped reading the stream, ending with status 0: ", true},
+		// reading nothing, the parameter sets of the first keyframe included, which are given to it
+		// in the first write of the stream
+		{"extraction reads nothing", both, hpStandIn(t, "case \"$1\" in extract) exec 0<&-; exit 0;; esac\nexec \"$real\" \"$@\"\n"),
+			"hdr10plus_tool failed: it stopped reading the stream, ending with status 0: ", true},
 		{"an entry fewer", both, hpStandIn(t, "case \"$1\" in extract) "+output+
 			"\"$real\" \"$@\" || exit $?\npython3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d[\"SceneInfo\"].pop(); json.dump(d, open(sys.argv[1], \"w\"))' \"$out\"; exit $?;; esac\nexec \"$real\" \"$@\"\n"),
 			"hdr10plus_tool extracted 47 entries from its 48 packets", true},
@@ -623,6 +689,50 @@ func TestPlanHDR10PlusDrops(t *testing.T) {
 				t.Errorf("want Dolby Vision kept with the RPUs of 48 packets, got %+v", source.dolbyVision)
 			}
 		})
+	}
+}
+
+// TestPlanHDR10PlusParameterSetsUnread runs the plan of the dynamic metadata of a source carrying
+// both with an ffmpeg standing in that fails the read of the parameter sets of the first keyframe
+// alone (ffmpeg.HEVCParameterSets), running the real ffmpeg for every other command: HDR10+ is
+// dropped with that cause, hdr10plus_tool being given no stream it could parse the packets before
+// that keyframe of, and Dolby Vision is kept.
+func TestPlanHDR10PlusParameterSetsUnread(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in is a shell script")
+	}
+	hpTools(t)
+	dvTools(t)
+	ctx := context.Background()
+	source := dynamicSource(t, ctx, t.TempDir(), "both.mkv", dvProfile81, dynamicOptions{hdr10Plus: -1})
+	real, err := exec.LookPath(ffmpeg.FFMPEGBinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	standIn := filepath.Join(t.TempDir(), "ffmpeg")
+	script := "#!/bin/sh\n" +
+		"for arg; do case \"$arg\" in *filter_units=pass_types=32*) echo 'made up: no parameter sets' >&2; exit 1;; esac; done\n" +
+		"exec " + shellQuote(real) + " \"$@\"\n"
+	if err = os.WriteFile(standIn, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	previous := ffmpeg.FFMPEGBinary
+	ffmpeg.FFMPEGBinary = standIn
+	t.Cleanup(func() { ffmpeg.FFMPEGBinary = previous })
+	tool, err := exec.LookPath(hdr10plustool.Binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	said, decided, err := hpPlan(t, ctx, source, tool)
+	if err != nil {
+		t.Fatalf("want no error, got %v\n%s", err, said)
+	}
+	const cause = "the parameter sets of its first keyframe, which hdr10plus_tool is given before the stream, could not be read: "
+	if hp := decided.hdr10Plus; hp == nil || hp.kept || !strings.HasPrefix(hp.dropped, cause) || !strings.Contains(hp.dropped, "exit status 1") {
+		t.Errorf("want HDR10+ dropped for %q and the status of ffmpeg, got %+v", cause, hp)
+	}
+	if !decided.dolbyVisionKept() || len(decided.dolbyVision.packets) != 48 {
+		t.Errorf("want Dolby Vision kept with the RPUs of 48 packets, got %+v", decided.dolbyVision)
 	}
 }
 

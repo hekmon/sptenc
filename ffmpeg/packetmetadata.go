@@ -122,6 +122,26 @@ type PacketMetadataConfig struct {
 // prevention bytes removed (the size of an SEI message counts the bytes without them), every
 // message counted and not every NAL unit (an SEI NAL unit may hold several messages, of which
 // hdr10plus_tool reads the first HDR10+ one), the suffix ones counted apart.
+//
+// # WHY THE PACKETS BEFORE THE FIRST KEYFRAME ARE COPIED
+//
+// A stream copy drops the packets before the first keyframe unless told to copy them (-copyinkf),
+// where ffprobe lists every packet: a libx265 stream of 96 frames with its HDR10+ and RPUs, its
+// first 5 packets dropped (noise=drop=lt(n\,5)), lists 91 packets, of which ffmpeg copied 73
+// without -copyinkf and 91 with it, and the pairing failed on the count (ffmpeg's master build of
+// 2026-12, N-130592), dropping the source's Dolby Vision and HDR10+. Those packets decode to no
+// frame (the decoder starts at the keyframe, 73 frames there): their metadata are read, and left
+// out once the frames are counted (see the callers' shownPackets), as those of the leading
+// pictures of an open GOP are. hdr10plus_tool, given the same stream (Tee) after the parameter
+// sets of the first keyframe (HEVCParameterSets), gives them their entries, one per packet.
+//
+// That holds of packets coded with the parameter sets the file declares (its decoder
+// configuration record, or those of its first keyframe). A packet coded with others, a stream
+// joined from two encodes cut before the second one's first keyframe, is one hevc_metadata can not
+// parse: it prints "Failed to read access unit from packet" and drops it, ffmpeg ending with status
+// 0, and the count fails as it did without -copyinkf (62 packets listed, 51 read, 11 dropped, on
+// two libx265 streams of other SAO, weighted prediction and picture order count settings joined by
+// mkvmerge, which declared the second one's parameter sets, cut 30 packets in).
 func ReadPacketMetadata(ctx context.Context, config PacketMetadataConfig) (packets []PacketMetadata, teeErrs []error, err error) {
 	if config.Path == "" {
 		return nil, nil, errors.New("input path can not be empty")
@@ -154,7 +174,7 @@ func ReadPacketMetadata(ctx context.Context, config PacketMetadataConfig) (packe
 		filters += fmt.Sprintf(",filter_units=pass_types=%d|%d|%d|%d", hevcNALUnitAUD, hevcNALUnitPrefixSEI, hevcNALUnitSuffixSEI, hevcNALUnitDolbyVision)
 	}
 	args := []string{"-loglevel", "error", "-nostats", "-i", config.Path,
-		"-map", "0:V:0", "-c:v", "copy", "-bsf:v", filters, "-f", "hevc", "pipe:1"}
+		"-map", "0:V:0", "-c:v", "copy", "-copyinkf", "-bsf:v", filters, "-f", "hevc", "pipe:1"}
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Read the dynamic HDR metadata of every packet: %s", getPrintableCMDLine(FFMPEGBinary, args)))
 	}
@@ -198,17 +218,21 @@ func ReadPacketMetadata(ctx context.Context, config PacketMetadataConfig) (packe
 	return packets, teeErrs, err
 }
 
-// FirstPacketMetadata reads the dynamic HDR metadata of the first packet of the video of a file
-// (path, its first video stream that is not a cover, V:0, HEVC), as ReadPacketMetadata reads every
-// packet's, without its presentation timestamp: ffmpeg copies that packet alone into a pipe, kept
-// to the NAL units read here. One short run, at ProcessPriority.
+// FirstPacketMetadata reads the dynamic HDR metadata of the packet of the first keyframe of the
+// video of a file (path, its first video stream that is not a cover, V:0, HEVC), as
+// ReadPacketMetadata reads every packet's, without its presentation timestamp: ffmpeg copies that
+// packet alone into a pipe, kept to the NAL units read here, the stream copy dropping the packets
+// before it (no -copyinkf). One short run, at ProcessPriority.
 //
-// # WHY THE FIRST PACKET
+// # WHY THE PACKET OF THE FIRST KEYFRAME
 //
 // ffmpeg's HEVC decoder gives a frame the HDR10+ of its prefix SEI NAL units alone: a source
 // carrying its HDR10+ in suffix SEI NAL units alone shows none in the side data of its first frame,
-// where a source is told to carry HDR10+ (see ReadHDRSideData). Its first packet's NAL units tell
-// it.
+// where a source is told to carry HDR10+ (see ReadHDRSideData), and that frame's packet's NAL units
+// tell it. The frame is the first keyframe's (FirstFrameSideData, WHY A KEYFRAME): a stream cut
+// between two keyframes starts with packets that decode to no frame, and the packet read is the one
+// of the frame whose side data showed no HDR10+, not one of those (ReadPacketMetadata copies them,
+// see WHY THE PACKETS BEFORE THE FIRST KEYFRAME ARE COPIED).
 func FirstPacketMetadata(ctx context.Context, path string, runtimeError func(err error)) (packet PacketMetadata, err error) {
 	if path == "" {
 		return packet, errors.New("input path can not be empty")
@@ -232,6 +256,66 @@ func FirstPacketMetadata(ctx context.Context, path string, runtimeError func(err
 		return packet, fmt.Errorf("%s wrote %d packets where the first one was asked for", FFMPEGBinary, len(reader.packets))
 	}
 	return reader.packets[0], nil
+}
+
+// The HEVC NAL unit types of the parameter sets.
+const (
+	hevcNALUnitVPS = 32
+	hevcNALUnitSPS = 33
+	hevcNALUnitPPS = 34
+)
+
+// HEVCParameterSetsConfig holds the configuration of HEVCParameterSets.
+type HEVCParameterSetsConfig struct {
+	// Path is the file read, its first video stream that is not a cover (V:0), HEVC
+	Path string
+	// Reporting
+	Debug        func(msg string)
+	RuntimeError func(err error) // non fatal errors: a priority that could not be lowered
+}
+
+// HEVCParameterSets gives the parameter sets of the first keyframe of the video of a file as a raw
+// HEVC stream: its VPS, SPS and PPS NAL units, each after a start code, those of the file's decoder
+// configuration record (Matroska, MP4), which hevc_mp4toannexb writes before the first keyframe,
+// or those the stream holds before it (MPEG-TS). ffmpeg copies the first keyframe alone, the
+// packets before it dropped, kept to those NAL units. One short run, at ProcessPriority. A stream
+// whose first keyframe has none is refused.
+//
+// # WHY
+//
+// A raw stream holds its parameter sets before its keyframes, and the packets before the first
+// keyframe of a stream cut there come before any (see ReadPacketMetadata, WHY THE PACKETS BEFORE
+// THE FIRST KEYFRAME ARE COPIED): hdr10plus_tool, which parses the slices of every access unit,
+// refused such a stream ("Error: Invalid PPS index", exit status 1, hdr10plus_tool 1.7.2), and
+// given these parameter sets first gave one entry per packet, those packets included, where they
+// were coded with these sets. On a stream starting on a keyframe its output was the same, byte for
+// byte, with and without them: hevc_mp4toannexb writes the same sets again before that keyframe.
+func HEVCParameterSets(ctx context.Context, config HEVCParameterSetsConfig) (sets []byte, err error) {
+	if config.Path == "" {
+		return nil, errors.New("input path can not be empty")
+	}
+	args := []string{"-loglevel", "error", "-nostats", "-i", config.Path, "-map", "0:V:0", "-frames:v", "1", "-c:v", "copy",
+		"-bsf:v", fmt.Sprintf("hevc_mp4toannexb,filter_units=pass_types=%d|%d|%d", hevcNALUnitVPS, hevcNALUnitSPS, hevcNALUnitPPS),
+		"-f", "hevc", "pipe:1"}
+	if config.Debug != nil {
+		config.Debug(fmt.Sprintf("Read the parameter sets of the first keyframe: %s", getPrintableCMDLine(FFMPEGBinary, args)))
+	}
+	if sets, err = runCapture(ctx, FFMPEGBinary, args, config.RuntimeError); err != nil {
+		return nil, err
+	}
+	found := map[int]bool{}
+	for _, nal := range annexBNALUnits(sets) {
+		if len(nal) < 2 {
+			return nil, fmt.Errorf("a NAL unit of %d bytes in the parameter sets %s wrote", len(nal), FFMPEGBinary)
+		}
+		found[int(nal[0]>>1)&0x3f] = true
+	}
+	for _, nalType := range []int{hevcNALUnitVPS, hevcNALUnitSPS, hevcNALUnitPPS} {
+		if !found[nalType] {
+			return nil, fmt.Errorf("the first keyframe of %s has no NAL unit of type %d (VPS 32, SPS 33, PPS 34)", config.Path, nalType)
+		}
+	}
+	return sets, nil
 }
 
 // teeAndRead reads r to its end, giving what it reads to every writer of tee that has not failed

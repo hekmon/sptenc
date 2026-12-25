@@ -50,6 +50,9 @@ const (
 	// the priority it is at (processpriority.ProcessPriority.String) on its standard output and
 	// exits with status 0.
 	fakeFFmpegPriority = "priority"
+	// fakeFFmpegOutput copies the file at the path given to its standard output and exits with
+	// status 0: a run whose output is read from its standard output, given what it wrote.
+	fakeFFmpegOutput = "output"
 )
 
 // The files of fakeFFmpegPasses in its directory, and the frames it reports.
@@ -168,6 +171,16 @@ func runFakeFFmpeg(fake, path string, args []string) int {
 			return 2
 		}
 		return 234
+	case fakeFFmpegOutput:
+		output, err := os.ReadFile(path)
+		if err == nil {
+			_, err = os.Stdout.Write(output)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		return 0
 	case fakeFFmpegPriority:
 		var priority processpriority.ProcessPriority
 		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {

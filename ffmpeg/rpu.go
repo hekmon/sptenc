@@ -129,16 +129,18 @@ type VideoPacketsConfig struct {
 // VideoPackets lists the packets of the video of a file: the time base of the stream, then for
 // every packet in decode order its timestamps and keyframe flag as ffprobe lists them, and its size
 // and MD5 with the NAL units of the types RemoveTypes names taken out (ffmpeg, filter_units,
-// framemd5), the two lists paired by their order. Two long runs, at ProcessPriority. Two files whose
-// lists are equal hold the same pictures at the same times, but for what the types removed carry:
-// the check of a stream into which only NAL units of those types were added. The timestamps are
-// ffprobe's, framemd5's having gone through the fixes of ffmpeg's muxing (see PacketRPUs).
+// framemd5), the two lists paired by their order, the packets before the first keyframe included as
+// ffprobe lists them (-copyinkf, see ReadPacketMetadata, WHY THE PACKETS BEFORE THE FIRST KEYFRAME
+// ARE COPIED). Two long runs, at ProcessPriority. Two files whose lists are equal hold the same
+// pictures at the same times, but for what the types removed carry: the check of a stream into
+// which only NAL units of those types were added. The timestamps are ffprobe's, framemd5's having
+// gone through the fixes of ffmpeg's muxing (see PacketRPUs).
 func VideoPackets(ctx context.Context, config VideoPacketsConfig) (timeBase string, packets []VideoPacket, err error) {
 	if config.Path == "" {
 		return "", nil, errors.New("input path can not be empty")
 	}
 	args := []string{"-loglevel", "error", "-nostats", "-i", config.Path,
-		"-map", "0:V:0", "-c:v", "copy", "-bsf:v", "filter_units=remove_types=" + config.RemoveTypes,
+		"-map", "0:V:0", "-c:v", "copy", "-copyinkf", "-bsf:v", "filter_units=remove_types=" + config.RemoveTypes,
 		"-f", "framemd5", "pipe:1"}
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("List the video packets: %s", getPrintableCMDLine(FFMPEGBinary, args)))

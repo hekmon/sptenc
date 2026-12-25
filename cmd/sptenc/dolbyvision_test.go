@@ -94,6 +94,11 @@ const (
 	dvPartialRPUs
 	// dvProfile7BLA: dvBLA carrying the RPUs of dvProfile7MEL
 	dvProfile7BLA
+	// dvCutBeforeKeyframe: 96 frames of profile 8.1 with its FLAC audio, the first 5 packets of
+	// its video in decode order dropped by a stream copy (noise=drop=lt(n\,5)): a stream starting on
+	// packets that are not keyframes, which decode to no frame, the decoder starting at the first
+	// keyframe (the uncut file is left beside it, named with ".uncut.mkv" added)
+	dvCutBeforeKeyframe
 )
 
 // dvSource makes in dir a Dolby Vision source of the kind given, named name: a libx265 stream of
@@ -136,6 +141,9 @@ func dynamicSource(t *testing.T, ctx context.Context, dir, name string, kind dvK
 	work := t.TempDir()
 	frames, params := 48, "bframes=4:b-pyramid=1:keyint=24:min-keyint=1"
 	filter, preset := ",drawbox=enable='eq(mod(n\\,24)\\,23)':c=white:t=fill", "slow"
+	if kind == dvCutBeforeKeyframe {
+		frames = 96
+	}
 	bla := kind == dvBLA || kind == dvProfile7BLA
 	openGOP := kind == dvOpenGOPCut || kind == dvOpenGOPCutAudio || kind == dvSegmentCut || kind == dvHighPOCCut || bla
 	if openGOP {
@@ -224,7 +232,7 @@ func dynamicSource(t *testing.T, ctx context.Context, dir, name string, kind dvK
 	}
 	path := filepath.Join(dir, name)
 	muxed := path
-	if (openGOP && !bla) || kind == dvProfile5TS {
+	if (openGOP && !bla) || kind == dvProfile5TS || kind == dvCutBeforeKeyframe {
 		muxed = filepath.Join(work, "dv.mkv")
 	}
 	inputs := []string{filepath.Join(work, "dv.hevc"), audio}
@@ -253,6 +261,12 @@ func dynamicSource(t *testing.T, ctx context.Context, dir, name string, kind dvK
 		}
 	case dvProfile5TS:
 		run(ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-i", muxed, "-map", "0", "-c", "copy", path)
+	case dvCutBeforeKeyframe:
+		run(ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-i", muxed, "-map", "0", "-c", "copy",
+			"-bsf:v", `noise=drop=lt(n\,5)`, path)
+		if err := os.Rename(muxed, path+".uncut.mkv"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return path
 }

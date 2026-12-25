@@ -80,8 +80,9 @@ type VideoNALUnitsConfig struct {
 // and each of its NAL units, described by NALUnit. ffprobe gives the record and the timestamps,
 // flags and sizes of the packets, and ffmpeg copies the packets as they are into a pipe (the data
 // muxer, which converts nothing, where the raw HEVC muxer inserts the record's units before random
-// access points), cut at those sizes and into NAL units at the lengths prefixed. Three runs, the
-// long ones at ProcessPriority.
+// access points), cut at those sizes and into NAL units at the lengths prefixed, the packets before
+// the first keyframe included as ffprobe lists them (-copyinkf, see ReadPacketMetadata, WHY THE
+// PACKETS BEFORE THE FIRST KEYFRAME ARE COPIED). Three runs, the long ones at ProcessPriority.
 //
 // # WHY THE PACKETS ARE READ AS THEY ARE
 //
@@ -156,7 +157,7 @@ func VideoNALUnits(ctx context.Context, config VideoNALUnitsConfig) (stream NALU
 		stream.AccessUnits = append(stream.AccessUnits, AccessUnit{PTS: fields[0], DTS: fields[1], Keyframe: strings.Contains(fields[3], "K")})
 	}
 	// their NAL units
-	args := []string{"-loglevel", "error", "-nostats", "-i", config.Path, "-map", "0:V:0", "-c:v", "copy", "-f", "data", "pipe:1"}
+	args := []string{"-loglevel", "error", "-nostats", "-i", config.Path, "-map", "0:V:0", "-c:v", "copy", "-copyinkf", "-f", "data", "pipe:1"}
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Read the NAL units of the video packets: %s", getPrintableCMDLine(FFMPEGBinary, args)))
 	}
