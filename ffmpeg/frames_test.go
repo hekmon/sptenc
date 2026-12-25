@@ -620,7 +620,7 @@ func TestFeedFramesLogs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var debugs, runtimes int
 			err := feedFramesLogs(io.NopCloser(strings.NewReader(strings.Join(tc.lines, "\n")+"\n")),
-				func(string) { debugs++ }, func(error) { runtimes++ })
+				masterPictureChangeReasons, func(string) { debugs++ }, func(error) { runtimes++ })
 			if (err != nil) != tc.wantErr {
 				t.Errorf("expected an error: %t, got %v", tc.wantErr, err)
 			}

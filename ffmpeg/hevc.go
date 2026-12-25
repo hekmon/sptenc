@@ -65,6 +65,10 @@ const (
 type HEVCLibx265EncodeQPConfig struct {
 	// Input
 	Input string
+	// ContentLight, when not nil, is the content light level the encode declares, in place of any its
+	// input carries: ffmpeg's -content_light input option (9.0 and newer), which the decoder gives
+	// every frame and the encoder writes in its stream and its container (see ContentLightOption).
+	ContentLight *LightLevel
 	// Output
 	Preset       Libx265EncodingPreset // if unset it will be set automatically to Libx265PresetMedium
 	Quantization int
@@ -126,17 +130,25 @@ func HEVCLibx265EncodeQP(ctx context.Context, config HEVCLibx265EncodeQPConfig) 
 	default:
 		return fmt.Errorf("invalid preset: %q", config.Preset)
 	}
+	if err = validContentLight(config.ContentLight); err != nil {
+		return
+	}
 	// Prepare
 	args := []string{
 		"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
 		strconv.FormatFloat(float64(StatsPeriod)/float64(time.Second), 'f', -1, 64),
+	}
+	if config.ContentLight != nil { // the light level declared: see ContentLightOption
+		args = append(args, "-content_light", ContentLightOption(*config.ContentLight))
+	}
+	args = append(args,
 		"-i", config.Input,
 		"-map", "0:V:0", // the video alone, DO NOT map the other streams back: see WHY THE VIDEO ALONE above
 		"-c:v", "libx265",
 		"-profile:v", "main10",
 		"-pix_fmt", "yuv420p10le",
 		"-preset", string(config.Preset),
-	}
+	)
 	//// quality
 	if config.Quantization == HEVCLossless {
 		args = append(args,
@@ -233,6 +245,10 @@ type HEVCNVEncEncodeQPConfig struct {
 	// input is then PQ only if PQ says so: a caller knowing the source is PQ (encode, from the
 	// source checkHDRSource checked) sets it.
 	PQ bool
+	// ContentLight, when not nil, is the content light level the encode declares, in place of any its
+	// input carries: ffmpeg's -content_light input option (9.0 and newer), which the decoder gives
+	// every frame and the encoder writes in its stream and its container (see ContentLightOption).
+	ContentLight *LightLevel
 	// Output
 	Preset       NVEncEncodingPreset // if unset it will be set automatically to NVEncPresetP4
 	Quantization int
@@ -268,6 +284,9 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	default:
 		return fmt.Errorf("invalid preset: %q", preset)
 	}
+	if err = validContentLight(config.ContentLight); err != nil {
+		return
+	}
 	// Auto-detect NVDEC compatibility from input codec, and whether the input is PQ, which config.PQ
 	// may say already: either one is enough to go without a lookahead (see the lookahead below)
 	nvdec := false
@@ -296,6 +315,9 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 			"-hwaccel_output_format", "cuda",
 			"-hwaccel_device", "nv",
 		)
+	}
+	if config.ContentLight != nil { // the light level declared: see ContentLightOption
+		args = append(args, "-content_light", ContentLightOption(*config.ContentLight))
 	}
 	args = append(args, "-i", config.Input)
 	if nvdec {

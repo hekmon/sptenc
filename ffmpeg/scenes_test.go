@@ -30,7 +30,7 @@ func TestPictureChange(t *testing.T) {
 		"unreadable":                         {"[graph -1 input from stream 0:0 @ 0x1] filter context - 320x240, incoming frame - 352x288", "can not tell what changes"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := pictureChange(tc.line)
+			err := pictureChange(tc.line, masterPictureChangeReasons)
 			switch {
 			case tc.wantErr == "" && err != nil:
 				t.Errorf("expected no error, got %s", err)
@@ -40,6 +40,33 @@ func TestPictureChange(t *testing.T) {
 				t.Errorf("expected %q in the error, got %s", tc.wantErr, err)
 			}
 		})
+	}
+}
+
+// TestPictureChangeReasons: the reason of a refusal is the caller's, the master's for FeedFrames and
+// the measure's for FeedRawFrames, for a change of picture size and for one of range.
+func TestPictureChangeReasons(t *testing.T) {
+	const (
+		size       = "[graph -1 input from stream 0:0 @ 0x1] filter context - w: 320 h: 240 fmt: 0 csp: unknown range: unknown alpha: unspecified, incoming frame - w: 160 h: 120 fmt: 0 csp: bt709 range: tv alpha: unspecified pts_time: 0.583333"
+		colorRange = "[graph -1 input from stream 0:0 @ 0x1] filter context - w: 320 h: 240 fmt: 0 csp: unknown range: unknown alpha: unspecified, incoming frame - w: 320 h: 240 fmt: 0 csp: unknown range: pc alpha: unspecified pts_time: 0.583333"
+	)
+	for _, tc := range []struct {
+		name    string
+		line    string
+		reasons pictureChangeReasons
+		want    string
+	}{
+		{"size, master", size, masterPictureChangeReasons, "mid-stream (320x240 to 160x120): " + masterPictureChangeReasons.pictures + ": "},
+		{"range, master", colorRange, masterPictureChangeReasons, "range (tv to pc) mid-stream: " + masterPictureChangeReasons.colours + ": "},
+		{"size, measure", size, measurePictureChangeReasons, "mid-stream (320x240 to 160x120): " + measurePictureChangeReasons.pictures + ": "},
+		{"range, measure", colorRange, measurePictureChangeReasons, "range (tv to pc) mid-stream: " + measurePictureChangeReasons.colours + ": "},
+	} {
+		if err := pictureChange(tc.line, tc.reasons); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: want %q in the error, got %v", tc.name, tc.want, err)
+		}
+	}
+	if err := pictureChange(size, measurePictureChangeReasons); err != nil && strings.Contains(err.Error(), "master") {
+		t.Errorf("the measure's refusal names the master: %s", err)
 	}
 }
 

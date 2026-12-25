@@ -218,6 +218,10 @@ const (
 type AV1SVTAV1EncodeQPConfig struct {
 	// Input
 	Input string
+	// ContentLight, when not nil, is the content light level the encode declares, in place of any its
+	// input carries: ffmpeg's -content_light input option (9.0 and newer), which the decoder gives
+	// every frame and the encoder writes in its stream and its container (see ContentLightOption).
+	ContentLight *LightLevel
 	// Output
 	Preset       int    // 1 (slowest, best compression) to 13 (fastest), if unset it will be set automatically to AV1SVTAV1PresetDefault
 	Quantization int    // AV1Lossless is rejected: SVT-AV1 has no lossless mode
@@ -251,16 +255,24 @@ func AV1SVTAV1EncodeQP(ctx context.Context, config AV1SVTAV1EncodeQPConfig) (err
 	if config.Preset < AV1SVTAV1PresetMin || config.Preset > AV1SVTAV1PresetMax {
 		return fmt.Errorf("preset must be %d-%d, got %d", AV1SVTAV1PresetMin, AV1SVTAV1PresetMax, config.Preset)
 	}
+	if err = validContentLight(config.ContentLight); err != nil {
+		return
+	}
 	// Prepare
 	args := []string{
 		"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
 		strconv.FormatFloat(float64(StatsPeriod)/float64(time.Second), 'f', -1, 64),
+	}
+	if config.ContentLight != nil { // the light level declared: see ContentLightOption
+		args = append(args, "-content_light", ContentLightOption(*config.ContentLight))
+	}
+	args = append(args,
 		"-i", config.Input,
 		"-map", "0:V:0", // the video alone: see HEVCLibx265EncodeQP
 		"-c:v", "libsvtav1",
 		"-pix_fmt", "yuv420p10le", // force 10-bit output (wrapper only supports yuv420p/yuv420p10le anyway)
 		"-preset", strconv.Itoa(config.Preset),
-	}
+	)
 	// // quality
 	// -qp in the FFmpeg wrapper is true CQP: rate_control_mode 0 with aq_mode explicitly
 	// disabled (libsvtav1.c). The QP asked is the QP applied, deterministic for the

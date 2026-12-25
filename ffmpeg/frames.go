@@ -8,7 +8,6 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/hekmon/sptenc/childprocess"
 
@@ -189,19 +188,63 @@ func FeedFrames(ctx context.Context, config FeedFramesConfig) (frames int, err e
 		err = errors.New("output writer cannot be nil")
 		return
 	}
+	return feed(ctx, feedConfig{
+		path:            config.Path,
+		output:          config.Output,
+		frameSize:       config.Width * config.Height * 3,
+		outputArgs:      []string{"-pix_fmt", "rgb24", "-s", strconv.Itoa(config.Width) + "x" + strconv.Itoa(config.Height)},
+		nvDec:           config.NVDec,
+		nvDevice:        config.NVDevice,
+		vaapiDec:        config.VAAPIDec,
+		vaapiDevice:     config.VAAPIDevice,
+		d3d12Dec:        config.D3D12Dec,
+		d3d12Device:     config.D3D12Device,
+		videoToolboxDec: config.VideoToolboxDec,
+		changeReasons:   masterPictureChangeReasons,
+		debug:           config.Debug,
+		runtimeError:    config.RuntimeError,
+		framesReport:    config.FramesReport,
+	})
+}
+
+// feedConfig is what FeedFrames and FeedRawFrames hand feed: the frames of the first video stream
+// of path, in the format outputArgs asks for (the rawvideo muxer's options), of frameSize bytes
+// each, written to output; rawPipe asks for a larger pipe (see rawFramesPipe).
+type feedConfig struct {
+	path            string
+	output          io.Writer
+	frameSize       int
+	outputArgs      []string
+	rawPipe         bool
+	nvDec           bool
+	nvDevice        int
+	vaapiDec        bool
+	vaapiDevice     string
+	d3d12Dec        bool
+	d3d12Device     int
+	videoToolboxDec bool
+	codec           CodecName            // of the video stream, when the caller knows it already (saves a probe)
+	changeReasons   pictureChangeReasons // why a change mid-stream is refused (see pictureChange)
+	debug           func(msg string)
+	runtimeError    func(err error)
+	framesReport    func(frames int)
+}
+
+// feed runs the ffmpeg of FeedFrames and FeedRawFrames: see FeedFrames for every choice it makes.
+func feed(ctx context.Context, config feedConfig) (frames int, err error) {
 	// Ignore the hardware decoders incompatible with the input codec
-	dec := HWDecoderConfig{NVDec: config.NVDec, VAAPIDec: config.VAAPIDec, D3D12Dec: config.D3D12Dec, VideoToolboxDec: config.VideoToolboxDec}.
-		compatibleWith(ctx, config.Path, "", config.RuntimeError)
-	config.NVDec, config.VAAPIDec, config.D3D12Dec, config.VideoToolboxDec = dec.NVDec, dec.VAAPIDec, dec.D3D12Dec, dec.VideoToolboxDec
+	dec := HWDecoderConfig{NVDec: config.nvDec, VAAPIDec: config.vaapiDec, D3D12Dec: config.d3d12Dec, VideoToolboxDec: config.videoToolboxDec}.
+		compatibleWith(ctx, config.path, config.codec, config.runtimeError)
+	config.nvDec, config.vaapiDec, config.d3d12Dec, config.videoToolboxDec = dec.NVDec, dec.VAAPIDec, dec.D3D12Dec, dec.VideoToolboxDec
 	// Apply defaults
-	if config.NVDevice == 0 {
-		config.NVDevice = CUDADefaultDevice
+	if config.nvDevice == 0 {
+		config.nvDevice = CUDADefaultDevice
 	}
-	if config.VAAPIDevice == "" {
-		config.VAAPIDevice = VAAPIDefaultDevice
+	if config.vaapiDevice == "" {
+		config.vaapiDevice = VAAPIDefaultDevice
 	}
-	if config.D3D12Device == 0 {
-		config.D3D12Device = D3D12VADefaultDevice
+	if config.d3d12Device == 0 {
+		config.d3d12Device = D3D12VADefaultDevice
 	}
 	// Prepare command
 	args := []string{
@@ -210,37 +253,36 @@ func FeedFrames(ctx context.Context, config FeedFramesConfig) (frames int, err e
 		"-loglevel", "level+warning", // the change lines are warnings: see WHY THE WARNING LEVEL
 	}
 	// Hardware decode paths
-	if config.NVDec {
+	if config.nvDec {
 		args = append(args, "-hwaccel", "cuda")
-		if config.NVDevice >= 0 {
-			args = append(args, "-hwaccel_device", strconv.Itoa(config.NVDevice))
+		if config.nvDevice >= 0 {
+			args = append(args, "-hwaccel_device", strconv.Itoa(config.nvDevice))
 		}
-	} else if config.VAAPIDec {
+	} else if config.vaapiDec {
 		args = append(args, "-hwaccel", "vaapi")
-		if config.VAAPIDevice != "" {
-			args = append(args, "-vaapi_device", config.VAAPIDevice)
+		if config.vaapiDevice != "" {
+			args = append(args, "-vaapi_device", config.vaapiDevice)
 		}
-	} else if config.D3D12Dec {
+	} else if config.d3d12Dec {
 		args = append(args, "-hwaccel", "d3d12va")
-		if config.D3D12Device >= 0 {
-			args = append(args, "-hwaccel_device", strconv.Itoa(config.D3D12Device))
+		if config.d3d12Device >= 0 {
+			args = append(args, "-hwaccel_device", strconv.Itoa(config.d3d12Device))
 		}
-	} else if config.VideoToolboxDec {
+	} else if config.videoToolboxDec {
 		args = append(args, "-hwaccel", "videotoolbox")
 	}
 	args = append(args,
 		"-reinit_filter", "0", // the changes must be logged: see WHY ONE FILTER GRAPH FOR EVERY FRAME
-		"-i", config.Path,
+		"-i", config.path,
 		"-map", "0:V:0", // the video the master is made of, and nothing else: see WHY THE FIRST VIDEO STREAM ALONE
 		"-fps_mode", "passthrough", // each frame written once: see WHY -fps_mode passthrough
 		// no filter of our own, the frames converted as they declare: see WHY NO RELABELLING
 		"-f", "rawvideo",
-		"-pix_fmt", "rgb24",
-		"-s", strconv.Itoa(config.Width)+"x"+strconv.Itoa(config.Height),
-		"pipe:1",
 	)
-	if config.Debug != nil {
-		config.Debug(fmt.Sprintf("Feed frames with: %s", getPrintableCMDLine(FFMPEGBinary, args)))
+	args = append(args, config.outputArgs...)
+	args = append(args, "pipe:1")
+	if config.debug != nil {
+		config.debug(fmt.Sprintf("Feed frames with: %s", getPrintableCMDLine(FFMPEGBinary, args)))
 	}
 	// ffmpeg is killed when ctx is done, and when the call stops it for a cause of its own: see WHY
 	// FFMPEG IS KILLED
@@ -248,18 +290,30 @@ func FeedFrames(ctx context.Context, config FeedFramesConfig) (frames int, err e
 	defer stop(nil)
 	cmd := childprocess.CommandContext(cmdCtx, FFMPEGBinary, args...)
 	// Prepare output handling: stdout for the frames, stderr for the changes and the errors
-	stdoutPipe, err := cmd.StdoutPipe()
+	var (
+		stdoutPipe io.ReadCloser
+		started    = func() {}
+	)
+	if config.rawPipe {
+		stdoutPipe, started, err = rawFramesPipe(cmd, config.debug)
+	} else {
+		stdoutPipe, err = cmd.StdoutPipe()
+	}
 	if err != nil {
 		err = fmt.Errorf("error setting up stdout pipe: %w", err)
 		return
 	}
+	defer stdoutPipe.Close() // a pipe of rawFramesPipe is not closed by Wait
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
+		started()
 		err = fmt.Errorf("error setting up stderr pipe: %w", err)
 		return
 	}
 	// Start program
-	if err = cmd.Start(); err != nil {
+	err = cmd.Start()
+	started()
+	if err != nil {
 		err = fmt.Errorf("error starting %s: %w\n%s", FFMPEGBinary, err, getPrintableCMDLine(FFMPEGBinary, args))
 		return
 	}
@@ -268,44 +322,16 @@ func FeedFrames(ctx context.Context, config FeedFramesConfig) (frames int, err e
 	var changeErr error
 	go func() {
 		defer close(logsDone)
-		if changeErr = feedFramesLogs(stderrPipe, config.Debug, config.RuntimeError); changeErr != nil {
+		if changeErr = feedFramesLogs(stderrPipe, config.changeReasons, config.debug, config.runtimeError); changeErr != nil {
 			stop(changeErr) // the source is refused: no need to decode the rest of it
 		}
 	}()
-	if prioErr := processpriority.Set(cmd.Process.Pid, ProcessPriority); prioErr != nil && config.RuntimeError != nil {
-		config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, prioErr))
+	if prioErr := processpriority.Set(cmd.Process.Pid, ProcessPriority); prioErr != nil && config.runtimeError != nil {
+		config.runtimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, prioErr))
 	}
 	// Read the frames
-	frameSize := config.Width * config.Height * 3
-	reader := bufio.NewReaderSize(stdoutPipe, frameSize*16)
-	frame := make([]byte, frameSize)
-	var (
-		readErr      error
-		partial      int
-		writeErr     error
-		lastReport   time.Time
-		lastReported = -1
-	)
-	for cmdCtx.Err() == nil { // nothing more is written once stopped, buffered frames included
-		var n int
-		if n, readErr = io.ReadFull(reader, frame); readErr != nil {
-			partial = n
-			break
-		}
-		if _, writeErr = config.Output.Write(frame); writeErr != nil {
-			stop(writeErr)
-			break
-		}
-		frames++
-		if ctx.Err() != nil { // that Write was the last: see WHY CTX ITSELF IS CHECKED AFTER EACH WRITE
-			stop(context.Cause(ctx))
-			break
-		}
-		if config.FramesReport != nil && time.Since(lastReport) >= StatsPeriod {
-			config.FramesReport(frames)
-			lastReport, lastReported = time.Now(), frames
-		}
-	}
+	frames, partial, reported, readErr, writeErr := readFrames(ctx, cmdCtx, stop, stdoutPipe, config.frameSize,
+		config.output, config.framesReport)
 	<-logsDone
 	runErr := cmd.Wait()
 	// Interpret
@@ -315,29 +341,29 @@ func FeedFrames(ctx context.Context, config FeedFramesConfig) (frames int, err e
 	case changeErr != nil:
 		err = changeErr
 	case cause != nil:
-		err = fmt.Errorf("frames feed of %s interrupted after %d frames: %w", config.Path, frames, cause)
+		err = fmt.Errorf("frames feed of %s interrupted after %d frames: %w", config.path, frames, cause)
 	case runErr != nil:
 		err = fmt.Errorf("error during %s execution: %w\n%s", FFMPEGBinary, runErr, getPrintableCMDLine(FFMPEGBinary, args))
 	case readErr != io.EOF && readErr != io.ErrUnexpectedEOF:
 		err = fmt.Errorf("error reading the frames from %s: %w", FFMPEGBinary, readErr)
 	case partial != 0:
 		err = fmt.Errorf("%s output does not make whole frames: %d frames of %d bytes, then %d bytes",
-			FFMPEGBinary, frames, frameSize, partial)
+			FFMPEGBinary, frames, config.frameSize, partial)
 	default:
-		if config.FramesReport != nil && lastReported != frames {
-			config.FramesReport(frames)
+		if config.framesReport != nil && reported != frames {
+			config.framesReport(frames)
 		}
 	}
 	return
 }
 
 // feedFramesLogs reads the logs of FeedFrames' ffmpeg (-loglevel level+warning) and returns the
-// first change of the frames properties pictureChange refuses, after reading every line. The other
+// first change of the frames properties pictureChange refuses, for reasons, after reading every line. The other
 // warnings go to debug, the errors and the lines without a level to runtimeError: see WHY THE
 // WARNING LEVEL in FeedFrames. A line without a level is the continuation of the line before it,
 // and goes where that line went (see ffmpegLineLevels); a first line without one goes to
 // runtimeError.
-func feedFramesLogs(ffmpegOutput io.ReadCloser, debug func(string), runtimeError func(error)) (err error) {
+func feedFramesLogs(ffmpegOutput io.ReadCloser, reasons pictureChangeReasons, debug func(string), runtimeError func(error)) (err error) {
 	defer ffmpegOutput.Close()
 	scanner := bufio.NewScanner(ffmpegOutput)
 	levels := ffmpegLineLevels{}
@@ -346,7 +372,7 @@ func feedFramesLogs(ffmpegOutput io.ReadCloser, debug func(string), runtimeError
 		level := levels.of(line)
 		switch {
 		case strings.Contains(line, graphPropertiesMarker) && strings.Contains(line, framePropertiesMarker):
-			if changeErr := pictureChange(line); changeErr != nil && err == nil {
+			if changeErr := pictureChange(line, reasons); changeErr != nil && err == nil {
 				err = changeErr
 			}
 		case level == "warning":

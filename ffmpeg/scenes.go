@@ -54,8 +54,9 @@ const (
 // be read: see WHY A CHANGE OF PICTURE SIZE, PIXEL FORMAT, RANGE OR MATRIX IS REFUSED in
 // FeedFrames. A matrix appearing where the first frame declared none is not one, nor a change
 // between BT.601's two labels. A line that does not give the range and the matrix can not rule a
-// change out, and fails like an unreadable one.
-func pictureChange(line string) error {
+// change out, and fails like an unreadable one. The error gives why the change is refused as the
+// caller's reasons say it (see pictureChangeReasons).
+func pictureChange(line string, reasons pictureChangeReasons) error {
 	_, after, _ := strings.Cut(line, graphPropertiesMarker)
 	graphProperties, frameProperties, _ := strings.Cut(after, framePropertiesMarker)
 	type properties struct{ size, format, matrix, colorRange string }
@@ -90,8 +91,8 @@ func pictureChange(line string) error {
 		return fmt.Errorf("can not tell what changes mid-stream in the video: %s", line)
 	}
 	if graph.size != frame.size || graph.format != frame.format {
-		return fmt.Errorf("the video changes its picture size or pixel format mid-stream (%s to %s): the master converts such frames and the final VMAF refuses the source, which it would do only once every segment is encoded: %s",
-			graph.size, frame.size, line)
+		return fmt.Errorf("the video changes its picture size or pixel format mid-stream (%s to %s): %s: %s",
+			graph.size, frame.size, reasons.pictures, line)
 	}
 	bt601 := func(matrix string) bool { return matrix == "smpte170m" || matrix == "bt470bg" }
 	var change string
@@ -103,6 +104,27 @@ func pictureChange(line string) error {
 	default:
 		return nil
 	}
-	return fmt.Errorf("the video changes its %s mid-stream: scene detection reads it, but the master converts such frames and the final VMAF refuses the source, which it would do only once every segment is encoded: %s",
-		change, line)
+	return fmt.Errorf("the video changes its %s mid-stream: %s: %s", change, reasons.colours, line)
+}
+
+// pictureChangeReasons are why a reader of frames refuses a change pictureChange finds: pictures for
+// a change of picture size or pixel format, colours for a change of range or matrix.
+type pictureChangeReasons struct {
+	pictures, colours string
+}
+
+// masterPictureChangeReasons are FeedFrames': the frames it feeds are those the master is made of,
+// which converts such frames, and the final VMAF refuses such a source (see WHY A CHANGE OF PICTURE
+// SIZE, PIXEL FORMAT, RANGE OR MATRIX IS REFUSED in FeedFrames).
+var masterPictureChangeReasons = pictureChangeReasons{
+	pictures: "the master converts such frames and the final VMAF refuses the source, which it would do only once every segment is encoded",
+	colours:  "scene detection reads it, but the master converts such frames and the final VMAF refuses the source, which it would do only once every segment is encoded",
+}
+
+// measurePictureChangeReasons are FeedRawFrames': its caller measures the frames with the
+// properties of the first one (the size and layout of a frame, how its samples turn into R'G'B'),
+// so that a frame of other properties would be read as it is not.
+var measurePictureChangeReasons = pictureChangeReasons{
+	pictures: "the frames are measured with the picture size and pixel format of the first one, and those after the change would be read in a layout they do not have",
+	colours:  "the frames are measured with the range and matrix of the first one, and those after the change would be turned into R'G'B' with values they do not declare",
 }
