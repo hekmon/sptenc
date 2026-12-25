@@ -229,7 +229,7 @@ func TestPacketRPUs(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	dv, base, rpus := dvTestClip(t, ctx, dir)
-	packets, err := PacketRPUs(ctx, PacketRPUsConfig{Path: dv, TempDir: t.TempDir()})
+	packets, err := PacketRPUs(ctx, PacketRPUsConfig{Path: dv})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestPacketRPUs(t *testing.T) {
 		}
 	}
 	// no RPU
-	packets, err = PacketRPUs(ctx, PacketRPUsConfig{Path: base, TempDir: t.TempDir()})
+	packets, err = PacketRPUs(ctx, PacketRPUsConfig{Path: base})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestPacketRPUs(t *testing.T) {
 	// cancelled
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err = PacketRPUs(cancelled, PacketRPUsConfig{Path: dv, TempDir: t.TempDir()}); err != context.Canceled {
+	if _, err = PacketRPUs(cancelled, PacketRPUsConfig{Path: dv}); err != context.Canceled {
 		t.Errorf("a cancelled context: want its error, got %v", err)
 	}
 }

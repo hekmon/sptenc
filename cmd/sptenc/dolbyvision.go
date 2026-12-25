@@ -167,7 +167,7 @@ func planDolbyVision(ctx context.Context, w io.Writer, what, path string, stream
 		}
 	}
 	runtimeError := func(err error) { printRuntimeError(ctx, w, "", err) }
-	packets, err := ffmpeg.PacketRPUs(ctx, ffmpeg.PacketRPUsConfig{Path: path, TempDir: workingDir, Debug: printDebug, RuntimeError: runtimeError})
+	packets, err := ffmpeg.PacketRPUs(ctx, ffmpeg.PacketRPUsConfig{Path: path, Debug: printDebug, RuntimeError: runtimeError})
 	if err != nil {
 		if countCancelled(ctx, err) {
 			return nil, err
@@ -430,7 +430,7 @@ func checkDolbyVisionOutput(ctx context.Context, w io.Writer, path, workingDir s
 		return fmt.Errorf("a Dolby Vision configuration record of profile %d, compatibility %d, enhancement layer %t, RPU %t, where profile 8, compatibility 1, an RPU and no enhancement layer was written",
 			record.Profile, record.BLCompatibilityID, record.ELPresent, record.RPUPresent)
 	}
-	packets, err := ffmpeg.PacketRPUs(ctx, ffmpeg.PacketRPUsConfig{Path: path, TempDir: workingDir,
+	packets, err := ffmpeg.PacketRPUs(ctx, ffmpeg.PacketRPUsConfig{Path: path,
 		Debug: func(s string) {
 			if debug {
 				fmt.Fprintf(w, "DEBUG: %s\n", s)

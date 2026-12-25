@@ -1,17 +1,11 @@
 package ffmpeg
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-
-	"github.com/hekmon/processpriority"
-	"github.com/hekmon/sptenc/childprocess"
 )
 
 // PacketRPU is the Dolby Vision RPU of one packet of an HEVC video stream, with the packet's
@@ -32,21 +26,15 @@ type PacketRPU struct {
 type PacketRPUsConfig struct {
 	// Path is the file read, its first video stream that is not a cover (V:0), HEVC
 	Path string
-	// TempDir is where the RPUs are written while ffmpeg reads, removed once read
-	TempDir string
 	// Reporting
 	Debug        func(msg string)
 	RuntimeError func(err error) // non fatal errors: a priority that could not be lowered
 }
 
 // PacketRPUs reads the Dolby Vision RPU of every packet of the video of a file, in decode order,
-// with the packet's presentation timestamp: ffmpeg copies the stream, each packet given an access
-// unit delimiter of its own and keeping it and its RPU alone (hevc_metadata=aud=insert,
-// filter_units=pass_types=35|62), written as a raw HEVC stream, while ffprobe lists the
-// presentation timestamps of the packets, the two paired by their order. Two long runs, at
-// ProcessPriority, run at once: both read the whole file, the second mostly from the page cache.
-// Which packets show a frame, and in which order, is the caller's to tell (by the timestamps of
-// the frames decoded, see CountFramesConfig.Timestamps).
+// with the packet's presentation timestamp: the RPUs ReadPacketMetadata reads, a packet holding two
+// refused. Which packets show a frame, and in which order, is the caller's to tell (by the
+// timestamps of the frames decoded, see CountFramesConfig.Timestamps).
 //
 // # WHY THE RPUS ARE READ HERE, AND NOT BY DOVI_TOOL
 //
@@ -77,116 +65,41 @@ type PacketRPUsConfig struct {
 // output of dovi_tool inject-rpu, which adds its own), and their count is checked against the
 // packets listed.
 func PacketRPUs(ctx context.Context, config PacketRPUsConfig) (packets []PacketRPU, err error) {
-	if config.Path == "" || config.TempDir == "" {
-		return nil, errors.New("input path and temporary directory can not be empty")
-	}
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	// the timestamps
-	probeArgs := []string{"-loglevel", "error", "-select_streams", "V:0", "-show_entries", "packet=pts",
-		"-of", "csv=p=0", config.Path}
-	if config.Debug != nil {
-		config.Debug(fmt.Sprintf("List the presentation timestamps of the packets: %s", getPrintableCMDLine(FFProbeBinary, probeArgs)))
-	}
-	type probed struct {
-		list []byte
-		err  error
-	}
-	probeDone := make(chan probed, 1)
-	go func() {
-		list, err := runCapture(runCtx, FFProbeBinary, probeArgs, config.RuntimeError)
-		if err != nil {
-			cancel()
-		}
-		probeDone <- probed{list, err}
-	}()
-	// the RPUs
-	rawPath := filepath.Join(config.TempDir, "rpus.hevc")
-	defer os.Remove(rawPath)
-	args := []string{"-loglevel", "error", "-nostats", "-y", "-i", config.Path,
-		"-map", "0:V:0", "-c:v", "copy", "-bsf:v", "hevc_metadata=aud=insert,filter_units=pass_types=35|62",
-		"-f", "hevc", rawPath}
-	if config.Debug != nil {
-		config.Debug(fmt.Sprintf("Read the Dolby Vision RPU of every packet: %s", getPrintableCMDLine(FFMPEGBinary, args)))
-	}
-	readErr := func() error {
-		cmd := childprocess.CommandContext(runCtx, FFMPEGBinary, args...)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		if err := cmd.Start(); err != nil {
-			return fmt.Errorf("error starting %s: %w\n%s", FFMPEGBinary, err, getPrintableCMDLine(FFMPEGBinary, args))
-		}
-		if err := processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
-			config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
-		}
-		if err := cmd.Wait(); err != nil {
-			return fmt.Errorf("error during %s execution: %w\n%s\n%s", FFMPEGBinary, err, stderr.String(), getPrintableCMDLine(FFMPEGBinary, args))
-		}
-		return nil
-	}()
-	if readErr != nil {
-		cancel()
-	}
-	probe := <-probeDone
-	switch {
-	case ctx.Err() != nil:
-		return nil, ctx.Err()
-	case readErr != nil:
-		return nil, readErr
-	case probe.err != nil:
-		return nil, probe.err
-	}
-	raw, err := os.ReadFile(rawPath)
+	read, _, err := ReadPacketMetadata(ctx, PacketMetadataConfig{Path: config.Path, Debug: config.Debug, RuntimeError: config.RuntimeError})
 	if err != nil {
-		return nil, fmt.Errorf("failed to read the RPUs ffmpeg wrote: %w", err)
+		return nil, err
 	}
-	return pairPacketRPUs(raw, probe.list)
+	return RPUsOfPackets(read)
+}
+
+// RPUsOfPackets gives the RPUs of packets read by ReadPacketMetadata, a packet holding two refused.
+func RPUsOfPackets(read []PacketMetadata) (packets []PacketRPU, err error) {
+	packets = make([]PacketRPU, len(read))
+	for i, p := range read {
+		if p.RPUs > 1 {
+			return nil, fmt.Errorf("packet %d holds two RPUs", i+1)
+		}
+		packets[i] = PacketRPU{PTS: p.PTS, HasPTS: p.HasPTS, RPU: p.RPU}
+	}
+	return packets, nil
 }
 
 // pairPacketRPUs gives each packet of ffprobe's list of presentation timestamps (list, "N/A" for a
 // packet without one) its RPU from the raw stream of delimiters and RPUs (raw), in their order: see
 // PacketRPUs.
 func pairPacketRPUs(raw, list []byte) (packets []PacketRPU, err error) {
-	var rpus [][]byte // one entry per delimiter
-	for _, nal := range annexBNALUnits(raw) {
-		if len(nal) < 2 {
-			return nil, fmt.Errorf("a NAL unit of %d bytes", len(nal))
-		}
-		switch (nal[0] >> 1) & 0x3f {
-		case 35: // access unit delimiter
-			rpus = append(rpus, nil)
-		case 62: // Dolby Vision RPU
-			if len(rpus) == 0 {
-				return nil, errors.New("an RPU before any access unit delimiter")
-			}
-			if rpus[len(rpus)-1] != nil {
-				return nil, fmt.Errorf("packet %d holds two RPUs", len(rpus))
-			}
-			rpus[len(rpus)-1] = bytes.Clone(nal[2:])
-		}
+	reader := &packetMetadataReader{}
+	if err = reader.write(raw); err != nil {
+		return nil, err
 	}
-	for line := range strings.SplitSeq(string(list), "\n") {
-		// ffprobe 9.0.2 ends with a comma the line of a packet holding side data (every packet of
-		// an MPEG-TS file), the side data list printing nothing; its master build of 2026-12 does not
-		if line = strings.TrimRight(strings.TrimSpace(line), ","); line == "" {
-			continue
-		}
-		packet := PacketRPU{}
-		if line != "N/A" {
-			if packet.PTS, err = strconv.ParseInt(line, 10, 64); err != nil {
-				return nil, fmt.Errorf("packet %d: presentation timestamp %q: %w", len(packets)+1, line, err)
-			}
-			packet.HasPTS = true
-		}
-		packets = append(packets, packet)
+	if err = reader.end(); err != nil {
+		return nil, err
 	}
-	if len(rpus) != len(packets) {
-		return nil, fmt.Errorf("%s lists %d packets, %s read %d", FFProbeBinary, len(packets), FFMPEGBinary, len(rpus))
+	read, err := reader.pair(list)
+	if err != nil {
+		return nil, err
 	}
-	for i := range packets {
-		packets[i].RPU = rpus[i]
-	}
-	return
+	return RPUsOfPackets(read)
 }
 
 // VideoPacket is a packet of a video stream as VideoPackets lists it.

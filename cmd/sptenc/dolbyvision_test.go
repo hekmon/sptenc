@@ -278,7 +278,7 @@ func dvStripRPUsFrom(t *testing.T, path string, n int) {
 // own, the frames' timestamps from ffprobe, not from ffmpeg.CountFrames.
 func dvShownRPUs(t *testing.T, ctx context.Context, path string) (rpus [][]byte, withoutPTS int) {
 	t.Helper()
-	packets, err := ffmpeg.PacketRPUs(ctx, ffmpeg.PacketRPUsConfig{Path: path, TempDir: t.TempDir()})
+	packets, err := ffmpeg.PacketRPUs(ctx, ffmpeg.PacketRPUsConfig{Path: path})
 	if err != nil {
 		t.Fatalf("failed to read the RPUs of %s: %s", filepath.Base(path), err)
 	}
@@ -851,7 +851,7 @@ func TestMapDolbyVisionFramesBLA(t *testing.T) {
 	if len(want) != 93 || withoutPTS != 0 {
 		t.Fatalf("want 93 frames and every packet with a timestamp, got %d and %d without", len(want), withoutPTS)
 	}
-	packets, err := ffmpeg.PacketRPUs(ctx, ffmpeg.PacketRPUsConfig{Path: source, TempDir: t.TempDir()})
+	packets, err := ffmpeg.PacketRPUs(ctx, ffmpeg.PacketRPUsConfig{Path: source})
 	if err != nil || len(packets) != 96 {
 		t.Fatalf("want the RPUs of 96 packets, got %d (%v)", len(packets), err)
 	}
