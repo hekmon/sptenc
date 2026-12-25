@@ -33,3 +33,10 @@ func lookMKVPropEdit() string {
 	}
 	return name
 }
+
+// InstallerDir is the directory of InstallerMKVPropEdit, where the installer puts mkvmerge and
+// mkvextract beside it (see MKVMerge).
+const InstallerDir = `C:\Program Files\MKVToolNix`
+
+// executableSuffix is what the file name of a program ends with on Windows.
+const executableSuffix = ".exe"

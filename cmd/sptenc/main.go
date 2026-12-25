@@ -14,6 +14,7 @@ import (
 
 	"github.com/hekmon/sptenc"
 	"github.com/hekmon/sptenc/childprocess"
+	"github.com/hekmon/sptenc/dovitool"
 	"github.com/hekmon/sptenc/ffmpeg"
 	"github.com/hekmon/sptenc/mkvtoolnix"
 	"github.com/hekmon/sptenc/transnetv2"
@@ -29,6 +30,7 @@ const (
 	ffmpegPathFlagName      = "ffmpeg-path"
 	ffprobePathFlagName     = "ffprobe-path"
 	mkvpropeditPathFlagName = "mkvpropedit-path"
+	doviToolPathFlagName    = "dovi-tool-path"
 	licenseFlagName         = "license"
 )
 
@@ -171,6 +173,12 @@ func rootCommand() *cli.Command {
 				DefaultText: mkvpropeditDefaultText(),
 				OnlyOnce:    true,
 			},
+			&cli.StringFlag{
+				Name:     doviToolPathFlagName,
+				Usage:    "dovi_tool binary path, optional: encode keeps a source's Dolby Vision with it",
+				Value:    dovitool.Binary,
+				OnlyOnce: true,
+			},
 			&cli.BoolFlag{
 				Name:     licenseFlagName,
 				Usage:    "print the licences of sptenc and of TransNetV2, whose network and weights it embeds",
@@ -206,6 +214,12 @@ func rootCommand() *cli.Command {
 				}
 			} else if mkvtoolnix.MKVPropEdit == mkvtoolnix.InstallerMKVPropEdit && cmd.Bool(debugFlagName) {
 				fmt.Printf("DEBUG: using %s, the PATH holding no mkvpropedit\n", shellescape.Quote(mkvtoolnix.MKVPropEdit))
+			}
+			if cmd.String(doviToolPathFlagName) != dovitool.Binary {
+				dovitool.Binary = cmd.String(doviToolPathFlagName)
+				if cmd.Bool(debugFlagName) {
+					fmt.Printf("DEBUG: using %s as custom dovi_tool path\n", shellescape.Quote(dovitool.Binary))
+				}
 			}
 			return ctx, nil
 		},
