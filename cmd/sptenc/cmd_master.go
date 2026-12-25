@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hekmon/sptenc/ffmpeg"
+	"github.com/hekmon/sptenc/lightlevel"
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/hekmon/cunits/v3"
@@ -227,8 +228,16 @@ func createMaster(ctx context.Context, inputFilePath, outputFile string, debug b
 //   - The duration a segment's container declares can end 1 ms later than the one Segment
 //     writes (seen at 24000/1001 and 60000/1001 fps): the frames and their timestamps are the
 //     same, and nothing but the progress bars reads that duration.
+//
+// # THE LIGHT LEVEL, MEASURED BY THE MASTER'S FFMPEG
+//
+// Given a light level to measure (light, see planLightLevel; nil for none, split's case), the
+// master's ffmpeg also writes every frame as decoded, before the master's conversions, to the
+// measure (see ffmpeg.FFV1VideoMasterConfig.RawFrames): one decode of the source for both, the
+// values known before the search's first encode. The measure must have seen every frame counted,
+// or the run fails.
 func createMasterSegments(ctx context.Context, inputFilePath, outputDir string, scenes []ffmpeg.Scene, debug bool,
-	decoderCfg ffmpeg.HWDecoderConfig, rgbToYUV ffmpeg.YUVMatrix, dropped string, timestamps bool) (
+	decoderCfg ffmpeg.HWDecoderConfig, rgbToYUV ffmpeg.YUVMatrix, dropped string, timestamps bool, light *lightLevelPlan) (
 	totalFrames int, counted *ffmpeg.FFProbeBinaryStream, err error) {
 	if totalFrames, _, counted, err = countMasterFrames(ctx, inputFilePath, debug, decoderCfg, timestamps); err != nil {
 		return
@@ -236,15 +245,36 @@ func createMasterSegments(ctx context.Context, inputFilePath, outputDir string, 
 	if dropped != "" {
 		fmt.Fprintln(liveprogress.Bypass(), dropped)
 	}
-	fmt.Fprintln(liveprogress.Bypass(), "Creating the ffv1 lossless intra frames master, cut into its segments...")
-	start := time.Now()
 	masterConfig := decoderCfg.ToFFV1MasterConfig()
 	masterConfig.RGBToYUV = rgbToYUV
 	masterConfig.SegmentsDir = outputDir
 	masterConfig.ScenesFrames = scenesFrames(scenes)
+	var measure *lightlevel.Measure
+	if light != nil && light.measure {
+		if measure, err = lightlevel.New(light.config); err != nil {
+			err = fmt.Errorf("failed to measure the content light level: %w", err)
+			return
+		}
+		fmt.Fprintln(liveprogress.Bypass(), light.startLine())
+		masterConfig.RawFrames, masterConfig.RawFormat = measure, light.format
+		masterConfig.RawWidth, masterConfig.RawHeight = light.config.Width, light.config.Height
+		fmt.Fprintln(liveprogress.Bypass(), "Creating the ffv1 lossless intra frames master, cut into its segments, its ffmpeg measuring the light level...")
+	} else {
+		fmt.Fprintln(liveprogress.Bypass(), "Creating the ffv1 lossless intra frames master, cut into its segments...")
+	}
+	start := time.Now()
 	if err = liveFFV1Master(ctx, inputFilePath, "", totalFrames, debug, masterConfig); err != nil {
 		err = fmt.Errorf("failed to encode the ffv1 master segments: %w", err)
 		return
+	}
+	if measure != nil {
+		result := measure.Result()
+		if result.Frames != totalFrames {
+			err = fmt.Errorf("the content light level was measured on %d %s where the source holds %d", result.Frames,
+				pluralize(result.Frames, "frame", "frames"), totalFrames)
+			return
+		}
+		light.result, light.elapsed = &result, time.Since(start)
 	}
 	var size int64
 	for i := range len(scenes) + 1 {
@@ -261,6 +291,11 @@ func createMasterSegments(ctx context.Context, inputFilePath, outputDir string, 
 	}
 	fmt.Fprintf(liveprogress.Bypass(), "\tMaster created in %s, as %d %s (%s)\n",
 		time.Since(start).Round(time.Second), len(scenes)+1, segments, cunits.ImportInBytes(float64(size)))
+	if measure != nil {
+		for _, line := range light.resultLines() {
+			fmt.Fprintln(liveprogress.Bypass(), line)
+		}
+	}
 	return
 }
 

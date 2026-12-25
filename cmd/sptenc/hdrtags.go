@@ -26,5 +26,5 @@ func (source hdrSource) metadataHDR(bandingPQ bool) *metadata.HDR {
 		return nil
 	}
 	return &metadata.HDR{BandingPQ: bandingPQ, DynamicMetadataDropped: source.droppedDynamicMetadata(),
-		DolbyVision: source.dolbyVision.tag()}
+		DolbyVision: source.dolbyVision.tag(), ContentLightLevel: source.light.tag()}
 }

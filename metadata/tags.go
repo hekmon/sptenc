@@ -70,6 +70,8 @@ const (
 	// carries (see HDR)
 	sptencHDRDynamicMetadataDroppedTagKey = "sptenc_hdr_dynamic_metadata_dropped"
 	sptencHDRDolbyVisionTagKey            = "sptenc_hdr_dolby_vision"
+	// how the content light level declared on the output was measured (see HDR.ContentLightLevel)
+	sptencHDRContentLightLevelTagKey = "sptenc_hdr_content_light_level"
 )
 
 // The dynamic metadata an HDR source can carry and an output of sptenc does not, as
@@ -101,10 +103,18 @@ const (
 // nothing when it is empty: the profile written (8.1), the source's, how its RPUs were converted and
 // the versions of dovi_tool and mkvmerge, which the RPUs' bytes and the configuration record depend
 // on.
+//
+// ContentLightLevel says how the content light level the output declares was measured on the
+// source, written as sptenc_hdr_content_light_level, nothing when it is empty: the light level the
+// source declared, kept, is no measure of sptenc's. It names the method ("measured: maxRGB, PQ,
+// whole picture, bilinear chroma at the declared siting"), the values being in the container and the
+// bitstream of the output, where a player reads them: a value is not repeated in a tag that could
+// disagree with them.
 type HDR struct {
 	BandingPQ              bool
 	DynamicMetadataDropped []string
 	DolbyVision            string
+	ContentLightLevel      string
 }
 
 // SceneCuts tells how the segments of an encode were cut, when sptenc detected its scenes (encode
@@ -177,6 +187,9 @@ func GenerateTags(vc core.VMAFChecker, cambi core.CAMBIChecker, encoder ffmpeg.E
 	}
 	if hdr != nil && hdr.DolbyVision != "" {
 		flags = append(flags, "-metadata:s:v:0", fmt.Sprintf("%s=%s", sptencHDRDolbyVisionTagKey, hdr.DolbyVision))
+	}
+	if hdr != nil && hdr.ContentLightLevel != "" {
+		flags = append(flags, "-metadata:s:v:0", fmt.Sprintf("%s=%s", sptencHDRContentLightLevelTagKey, hdr.ContentLightLevel))
 	}
 	// QP Stats
 	minQP, maxQP := statsQP.GetMinMaxQPs()

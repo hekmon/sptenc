@@ -234,7 +234,7 @@ var splitCommand = &cli.Command{
 		if !cmd.Bool(masterFlagName) {
 			// The master, written cut into its segments: see createMasterSegments
 			if _, _, err = createMasterSegments(ctx, inputFilePath, outputDir, scenes, cmd.Bool(debugFlagName), decoderCfg, rgbToYUV,
-				dropped, false); err != nil {
+				dropped, false, nil); err != nil {
 				return fmt.Errorf("failed to create the master segments: %w", err)
 			}
 			return

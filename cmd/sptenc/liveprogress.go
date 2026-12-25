@@ -201,6 +201,10 @@ func liveFFV1Master(ctx context.Context, inputFilePath, finalFile string, nbFram
 		D3D12Dec:        masterConfig.D3D12Dec,
 		D3D12Device:     masterConfig.D3D12Device,
 		VideoToolboxDec: masterConfig.VideoToolboxDec,
+		RawFrames:       masterConfig.RawFrames,
+		RawFormat:       masterConfig.RawFormat,
+		RawWidth:        masterConfig.RawWidth,
+		RawHeight:       masterConfig.RawHeight,
 		Debug: func(s string) {
 			if debug {
 				fmt.Fprintf(liveprogress.Bypass(), "DEBUG: %s\n", s)

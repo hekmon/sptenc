@@ -391,6 +391,9 @@ var encodeCommand = &cli.Command{
 				ffmpeg.VMAFModel(cmd.String(vmafModelFlagName)), firstFrameSideData(inputPath, cmd.Bool(debugFlagName))); err != nil {
 				return
 			}
+			if err = checkContentLightOption(ctx, hdr.light); err != nil {
+				return
+			}
 			if sourceRGBToYUV, err = sourceYUVMatrix(cmd, bypass, videoStream); err != nil {
 				return
 			}
@@ -428,7 +431,7 @@ var encodeCommand = &cli.Command{
 			// The master, written cut into its segments: see createMasterSegments
 			var counted *ffmpeg.FFProbeBinaryStream
 			if sourceTotalFrames, counted, err = createMasterSegments(ctx, inputPath, workingDir, scenes,
-				cmd.Bool(debugFlagName), decoderCfg, sourceRGBToYUV, "", hdr.dolbyVisionKept()); err != nil {
+				cmd.Bool(debugFlagName), decoderCfg, sourceRGBToYUV, "", hdr.dolbyVisionKept(), &hdr.light); err != nil {
 				return fmt.Errorf("failed to create the master segments: %w", err)
 			}
 			// the RPUs put on the frames of the master, one per frame, before the search (see
@@ -533,6 +536,9 @@ var encodeCommand = &cli.Command{
 				ffmpeg.VMAFModel(cmd.String(vmafModelFlagName)), firstSegmentFrame); err != nil {
 				return
 			}
+			if err = checkContentLightOption(ctx, hdr.light); err != nil {
+				return
+			}
 		}
 		// The VMAF model of the run and how it scores, now that the resolution is known (a file
 		// had it set up before its master already)
@@ -572,10 +578,23 @@ var encodeCommand = &cli.Command{
 			original       originalFrames // what was found of the original file's video
 			segmentsFrames int            // the sum of the segments' frames
 		)
+		// The light level of PQ segments declaring none, measured on them before anything long is
+		// written, decoding them as their count does: its frames are their count (see
+		// liveMeasureSegmentsLightLevel), and it is made whatever --skip-original-frame-check says
+		var measuredFrames *int
+		if inputInfos.IsDir() && hdr.light.measure {
+			var frames int
+			if frames, err = liveMeasureSegmentsLightLevel(ctx, &hdr.light, segmentsPaths, segmentsDurations, segmentsMasters,
+				cmd.Bool(debugFlagName), hwDecoder); err != nil {
+				return
+			}
+			measuredFrames = &frames
+		}
 		checkOriginalFrames := inputInfos.IsDir() && !cmd.Bool(skipOriginalFrameCheckFlagName)
 		if checkOriginalFrames {
 			if original, segmentsFrames, err = checkSegmentsFrames(ctx, bypass, cmd.String(originalFileFlagName), originalStats,
-				segmentsPaths, segmentsDurations, videoStream.RFrameRate, segmentsMasters, cmd.Bool(debugFlagName), hwDecoder); err != nil {
+				segmentsPaths, segmentsDurations, videoStream.RFrameRate, segmentsMasters, cmd.Bool(debugFlagName), hwDecoder,
+				measuredFrames); err != nil {
 				return
 			}
 		}
@@ -587,6 +606,9 @@ var encodeCommand = &cli.Command{
 				return
 			}
 		}
+
+		// The light level measured on a PQ source, declared by every encode (see planLightLevel)
+		encoderAdapter.ContentLight = hdr.light.contentLight()
 
 		// Get the stats cache (after probing so we know the VMAF model)
 		qpMin, qpMax, qpFound := encoderAdapter.QPRange()

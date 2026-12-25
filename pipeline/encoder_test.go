@@ -263,3 +263,34 @@ func TestEncoderAdapter_NVEncLookahead(t *testing.T) {
 		}
 	}
 }
+
+// TestEncoderAdapter_ContentLight reads the command line of libx265, hevc_nvenc and libsvtav1,
+// given to the debug callback before an ffmpeg that does not exist fails to start: the adapter's
+// light level is declared by -content_light before the input, and nothing is declared without one.
+func TestEncoderAdapter_ContentLight(t *testing.T) {
+	ffmpegBinary, ffprobeBinary := ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary
+	t.Cleanup(func() { ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary = ffmpegBinary, ffprobeBinary })
+	dir := t.TempDir()
+	ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary = filepath.Join(dir, "no-ffmpeg"), filepath.Join(dir, "no-ffprobe")
+	for _, encoder := range []ffmpeg.Encoder{ffmpeg.HEVCEncoderLibx265, ffmpeg.HEVCEncoderNVEnc, ffmpeg.AV1EncoderSVTAV1} {
+		qpMin, qpMax, _ := ffmpeg.GetEncoderQPRange(encoder)
+		for _, light := range []*ffmpeg.LightLevel{nil, {MaxContent: 1234, MaxAverage: 567}} {
+			var lines []string
+			adapter := &EncoderAdapter{Encoder: encoder, SourcePQ: true, ContentLight: light}
+			if err := adapter.Encode(context.Background(), filepath.Join(dir, "segment.mkv"), filepath.Join(dir, "encode.mkv"),
+				(qpMin+qpMax)/2, core.VideoStream{}, nil, func(msg string) { lines = append(lines, msg) }, nil); err == nil {
+				t.Errorf("%s, %v: want the start of ffmpeg failing, got no error", encoder, light)
+			}
+			if len(lines) != 1 {
+				t.Fatalf("%s, %v: want one command line, got %q", encoder, light, lines)
+			}
+			option, input := strings.Index(lines[0], " -content_light "), strings.Index(lines[0], " -i ")
+			switch {
+			case light == nil && option >= 0:
+				t.Errorf("%s: no light level, got\n%s", encoder, lines[0])
+			case light != nil && (!strings.Contains(lines[0], " -content_light 1234,567 ") || option > input):
+				t.Errorf("%s: want -content_light 1234,567 before the input, got\n%s", encoder, lines[0])
+			}
+		}
+	}
+}

@@ -142,6 +142,9 @@ type hdrSource struct {
 	// dolbyVision is what encode does with the Dolby Vision of a file (see planDolbyVision), nil
 	// when the file carries none and for a pre-split directory, whose Dolby Vision is dropped.
 	dolbyVision *dolbyVision
+	// light is what encode does with the content light level of a PQ source (see planLightLevel):
+	// the one it declares kept, or one measured on its pictures.
+	light lightLevelPlan
 }
 
 // checkHDRSource decides what encode does with the video stream it is about to work on, named what
@@ -161,9 +164,11 @@ type hdrSource struct {
 //     an HDR model converts the pictures from what they declare (see ffmpeg.VMAFColors);
 //  3. Dolby Vision whose base layer is no HDR10 picture (compatibility 0, profile 5's IPT-PQ-c2), or
 //     whose configuration record ffprobe can not read (see ffmpeg.HDRSideDataError);
-//  4. a mastering display or a light level declared, with an encoder not known to keep them in
-//     every segment (see hdrStaticMetadataRefusal);
-//  5. a model sptenc knows to be an SDR one forced on it.
+//  4. no content light level declared, or one of its values 0, on pictures whose light level sptenc
+//     can not measure (see planLightLevel);
+//  5. an encoder not known to keep the mastering display and the content light level in every
+//     segment, which the output of every PQ source declares (see hdrStaticMetadataRefusal);
+//  6. a model sptenc knows to be an SDR one forced on it.
 //
 // A model sptenc does not know is classified by libvmaf (see checkLibVMAF), and its family is
 // checked against the source's by setupVMAF, still before any long step.
@@ -244,7 +249,10 @@ func checkHDRSource(ctx context.Context, stream *ffmpeg.FFProbeBinaryStream, wha
 	if err = dolbyVisionBaseLayerRefusal(what, source.sideData); err != nil {
 		return hdrSource{}, err
 	}
-	if err = hdrStaticMetadataRefusal(what, encoder, source.sideData); err != nil {
+	if source.light, err = planLightLevel(what, stream, source.sideData); err != nil {
+		return hdrSource{}, err
+	}
+	if err = hdrStaticMetadataRefusal(what, encoder, source.sideData, source.light.measure); err != nil {
 		return hdrSource{}, err
 	}
 	if forced.Description() != "" && !forced.IsHDR() {
@@ -319,9 +327,19 @@ func hdrSideDataRefusal(what, where string, err error) error {
 //     (a depth of 1 still zeroed a segment of 1 frame).
 var hdrStaticEncoders = []ffmpeg.Encoder{ffmpeg.HEVCEncoderLibx265, ffmpeg.HEVCEncoderNVEnc, ffmpeg.AV1EncoderSVTAV1}
 
-// hdrStaticMetadataRefusal refuses, for a PQ source declaring a mastering display or a light level
-// (data, see ffmpeg.FrameThenStream), an encoder that is not one of hdrStaticEncoders; nil for a
-// source declaring neither, whatever the encoder, its colours being checked at the end of the run.
+// hdrStaticMetadataRefusal refuses, for a PQ source, an encoder that is not one of
+// hdrStaticEncoders: the output of every PQ source declares a content light level, the source's
+// (data, see ffmpeg.FrameThenStream) or the one measured on its pictures (measured, see
+// planLightLevel), and the mastering display the source declares. nil for an encoder of
+// hdrStaticEncoders.
+//
+// # WHY EVERY PQ SOURCE
+//
+// A PQ source declaring no light level, or 0 and 0, gets the one measured on its pictures, so every
+// PQ output declares one (0 and 0 only where no pixel is above 0 cd/m², decided after the
+// encoder): an encoder losing it in some segments leaves a file whose light level changes from a
+// keyframe to the next. Until the light level was measured, a PQ source declaring neither a
+// mastering display nor a light level was taken with every encoder, nothing being there to lose.
 //
 // # WHY THE OTHER ENCODERS ARE REFUSED
 //
@@ -329,31 +347,49 @@ var hdrStaticEncoders = []ffmpeg.Encoder{ffmpeg.HEVCEncoderLibx265, ffmpeg.HEVCE
 //     player reading the stream does not see: no OBU in encodes of PQ FFV1 clips of 1, 12 and 40
 //     frames declaring both, ffmpeg 9.0.2 and its master build of 2026-12, where the same count
 //     finds them in a libsvtav1 encode.
-//   - The others (hevc_vaapi, hevc_d3d12va, hevc_videotoolbox, av1_vaapi) were not measured keeping
-//     them.
+//   - hevc_videotoolbox and hevc_d3d12va: ffmpeg does not hand them either (videotoolboxenc.c,
+//     d3d12va_encode_hevc.c and d3d12va_encode.c of ffmpeg 9.0.2 hold no reference to a content
+//     light level nor to a mastering display, read).
+//   - hevc_vaapi and av1_vaapi write them from the side data of the frames they are given
+//     (vaapi_encode_h265.c and vaapi_encode_av1.c of ffmpeg 9.0.2, read), on their keyframes: not
+//     measured keeping them in every segment with sptenc's arguments.
+//   - libaom-av1 (not offered by the CLI): not measured.
 //
 // Rejected: every encoder allowed and the difference warned of at the end, hours of encode for a
-// warning. A PQ source declaring neither is allowed with every encoder: nothing is there to lose.
-func hdrStaticMetadataRefusal(what string, encoder ffmpeg.Encoder, data ffmpeg.HDRSideData) error {
+// warning.
+func hdrStaticMetadataRefusal(what string, encoder ffmpeg.Encoder, data ffmpeg.HDRSideData, measured bool) error {
+	if slices.Contains(hdrStaticEncoders, encoder) {
+		return nil
+	}
 	var declared []string
 	if !data.MasteringDisplay.None() {
-		declared = append(declared, "a mastering display")
+		declared = append(declared, "the mastering display")
 	}
-	if !data.LightLevel.None() {
-		declared = append(declared, "a content light level")
+	if !measured {
+		declared = append(declared, "the content light level")
 	}
-	if len(declared) == 0 || slices.Contains(hdrStaticEncoders, encoder) {
-		return nil
+	carried := ""
+	switch {
+	case len(declared) > 0 && measured:
+		carried = declared[0] + " it declares and the content light level measured on its pictures"
+	case len(declared) > 0:
+		carried = strings.Join(declared, " and ") + " it declares"
+	default:
+		carried = "the content light level measured on its pictures"
 	}
 	var does string
 	switch encoder {
 	case ffmpeg.AV1EncoderNVEnc:
 		does = "av1_nvenc writes in the container only, not in the AV1 stream"
+	case ffmpeg.HEVCEncoderVideoToolbox, ffmpeg.HEVCEncoderD3D12VA:
+		does = "ffmpeg does not hand " + string(encoder)
+	case ffmpeg.HEVCEncoderVAAPI, ffmpeg.AV1EncoderVAAPI:
+		does = string(encoder) + " writes from the frames it is given but is not measured to keep in every segment"
 	default:
 		does = string(encoder) + " is not measured to keep in every segment"
 	}
-	return fmt.Errorf("%s declares %s, which %s: use %s, %s or %s for this source",
-		what, strings.Join(declared, " and "), does, ffmpeg.HEVCEncoderLibx265, ffmpeg.HEVCEncoderNVEnc, ffmpeg.AV1EncoderSVTAV1)
+	return fmt.Errorf("%s is coded with the PQ transfer, and its output declares %s on every keyframe, which %s: use %s, %s or %s for this source",
+		what, carried, does, ffmpeg.HEVCEncoderLibx265, ffmpeg.HEVCEncoderNVEnc, ffmpeg.AV1EncoderSVTAV1)
 }
 
 // dynamicMetadataWarning returns the warning of a PQ source carrying dynamic metadata its output
@@ -1801,10 +1837,13 @@ func verifyHDRMetadata(ctx context.Context, outputPath string, hdr hdrSource, so
 		fmt.Fprintf(bypass, "WARNING: output file has no video stream, can not verify its HDR metadata\n")
 		return nil
 	}
+	// the light level measured on the source where it was measured (see planLightLevel)
+	expected := hdr.sideData
+	expected.LightLevel = hdr.light.expected(expected.LightLevel)
 	if container, err := ffmpeg.ReadHDRSideData(outStream.SideDataList); err != nil {
 		fmt.Fprintf(bypass, "WARNING: could not read the HDR metadata of the output's container: %s\n", err)
 	} else {
-		for _, warning := range hdrStaticMetadataWarnings("container", hdr.sideData, container) {
+		for _, warning := range hdrStaticMetadataWarnings("container", expected, container, hdr.light.reference()) {
 			fmt.Fprintln(bypass, warning)
 		}
 	}
@@ -1819,7 +1858,7 @@ func verifyHDRMetadata(ctx context.Context, outputPath string, hdr hdrSource, so
 	case len(keyframes) == 0:
 		fmt.Fprintf(bypass, "WARNING: could not read the HDR metadata of the output's keyframes: no packet is flagged as one\n")
 	default:
-		for _, warning := range keyframesStaticMetadataWarnings(hdr.sideData, keyframes) {
+		for _, warning := range keyframesStaticMetadataWarnings(expected, keyframes, hdr.light.reference()) {
 			fmt.Fprintln(bypass, warning)
 		}
 	}
@@ -1848,7 +1887,10 @@ func verifyHDRMetadata(ctx context.Context, outputPath string, hdr hdrSource, so
 // differs from the source's (see ffmpeg.MasteringDisplay.Equal and ffmpeg.LightLevel.Equal), in the
 // order of the first keyframe holding it, giving how many keyframes hold it and the time of the
 // first and of the last one. A line per keyframe would print one per segment of an encode.
-func keyframesStaticMetadataWarnings(source ffmpeg.HDRSideData, keyframes []ffmpeg.KeyframeHDR) (warnings []string) {
+//
+// lightReference names what the light level is compared with: "the source", or "the value measured
+// on the source" where it was measured (see lightLevelPlan.reference).
+func keyframesStaticMetadataWarnings(source ffmpeg.HDRSideData, keyframes []ffmpeg.KeyframeHDR, lightReference string) (warnings []string) {
 	type difference struct {
 		value       string
 		count       int
@@ -1873,17 +1915,17 @@ func keyframesStaticMetadataWarnings(source ffmpeg.HDRSideData, keyframes []ffmp
 			add(1, keyframe.Data.LightLevel.String(), keyframe.Time)
 		}
 	}
-	for kind, what := range [2]struct{ name, source string }{
-		{"mastering display", describeMasteringDisplay(source.MasteringDisplay)},
-		{"content light level", source.LightLevel.String()},
+	for kind, what := range [2]struct{ name, reference, source string }{
+		{"mastering display", "the source", describeMasteringDisplay(source.MasteringDisplay)},
+		{"content light level", lightReference, source.LightLevel.String()},
 	} {
 		for _, d := range kinds[kind] {
 			where := "at " + keyframeTime(d.first)
 			if d.count > 1 {
 				where = "from " + keyframeTime(d.first) + " to " + keyframeTime(d.last)
 			}
-			warnings = append(warnings, fmt.Sprintf("WARNING: output %s in its bitstream (%s) does not match the source (%s) on %d of %d keyframes, %s",
-				what.name, d.value, what.source, d.count, len(keyframes), where))
+			warnings = append(warnings, fmt.Sprintf("WARNING: output %s in its bitstream (%s) does not match %s (%s) on %d of %d keyframes, %s",
+				what.name, d.value, what.reference, what.source, d.count, len(keyframes), where))
 		}
 	}
 	return
@@ -1903,14 +1945,15 @@ func keyframeTime(seconds string) string {
 // (place: "container" or "bitstream"), whose HDR side data is output, against the source's: one for
 // the mastering display, one for the light level, each when they differ (see
 // ffmpeg.MasteringDisplay.Equal and ffmpeg.LightLevel.Equal, which take a value of zeros for none).
-func hdrStaticMetadataWarnings(place string, source, output ffmpeg.HDRSideData) (warnings []string) {
+// lightReference names what the light level is compared with (see keyframesStaticMetadataWarnings).
+func hdrStaticMetadataWarnings(place string, source, output ffmpeg.HDRSideData, lightReference string) (warnings []string) {
 	if !output.MasteringDisplay.Equal(source.MasteringDisplay) {
 		warnings = append(warnings, fmt.Sprintf("WARNING: output mastering display in its %s (%s) does not match the source (%s)",
 			place, describeMasteringDisplay(output.MasteringDisplay), describeMasteringDisplay(source.MasteringDisplay)))
 	}
 	if !output.LightLevel.Equal(source.LightLevel) {
-		warnings = append(warnings, fmt.Sprintf("WARNING: output content light level in its %s (%s) does not match the source (%s)",
-			place, output.LightLevel, source.LightLevel))
+		warnings = append(warnings, fmt.Sprintf("WARNING: output content light level in its %s (%s) does not match %s (%s)",
+			place, output.LightLevel, lightReference, source.LightLevel))
 	}
 	return
 }
@@ -2024,23 +2067,30 @@ type originalFrames struct {
 //     with. A frame lost in one segment and one added in another cancel out.
 //   - --skip-original-frame-check turns the comparison off, nothing of it is counted nor printed:
 //     the frame checks of the encodes and before the final VMAF are not this one.
+//   - measured, when not nil, is the sum of the segments' frames the measure of their light level
+//     decoded (see liveMeasureSegmentsLightLevel), decoded as the count decodes them: they are not
+//     decoded a second time.
 func checkSegmentsFrames(ctx context.Context, out io.Writer, originalPath string, originalStats ffmpeg.FFProbeStats,
 	segments []string, durations []time.Duration, segmentsRate string, segmentsMasters, debug bool,
-	dec ffmpeg.HWDecoderConfig) (original originalFrames, segmentsFrames int, err error) {
+	dec ffmpeg.HWDecoderConfig, measured *int) (original originalFrames, segmentsFrames int, err error) {
 	if original, err = countOriginalFrames(ctx, out, originalPath, originalStats, segmentsRate, segments[0], debug, dec); err != nil {
 		return
 	}
-	fmt.Fprintln(out, "Counting the frames of the segments...")
-	segmentsDecoder := dec
-	if segmentsMasters {
-		segmentsDecoder = ffmpeg.HWDecoderConfig{} // see the comment of this function, WHY DECODED
+	if measured != nil {
+		segmentsFrames = *measured
+	} else {
+		fmt.Fprintln(out, "Counting the frames of the segments...")
+		segmentsDecoder := dec
+		if segmentsMasters {
+			segmentsDecoder = ffmpeg.HWDecoderConfig{} // see the comment of this function, WHY DECODED
+		}
+		start := time.Now()
+		if segmentsFrames, err = liveCountSegmentsFrames(ctx, segments, durations, debug, segmentsDecoder); err != nil {
+			return
+		}
+		fmt.Fprintf(out, "\tCounted %d %s in the %d %s in %s\n", segmentsFrames, pluralize(segmentsFrames, "frame", "frames"),
+			len(segments), pluralize(len(segments), "segment", "segments"), time.Since(start).Round(time.Second))
 	}
-	start := time.Now()
-	if segmentsFrames, err = liveCountSegmentsFrames(ctx, segments, durations, debug, segmentsDecoder); err != nil {
-		return
-	}
-	fmt.Fprintf(out, "\tCounted %d %s in the %d %s in %s\n", segmentsFrames, pluralize(segmentsFrames, "frame", "frames"),
-		len(segments), pluralize(len(segments), "segment", "segments"), time.Since(start).Round(time.Second))
 	for _, line := range segmentsComparisonLines(segmentsFrames, segmentsRate, original) {
 		fmt.Fprintln(out, line)
 	}

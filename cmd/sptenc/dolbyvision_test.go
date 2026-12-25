@@ -717,7 +717,8 @@ func TestEncodeKeepsDolbyVisionProfile7(t *testing.T) {
 // source declaring no mastering display nor light level: the encodes' first packet then holds no
 // parameter set, and mkvextract writes the SEI message of the decoder configuration (libx265's
 // options) in-band before it, which the check of the stream carrying the RPUs must take out. The
-// output carries every RPU, each on its own frame, with no warning.
+// output carries every RPU, each on its own frame, with no warning, and declares the light level
+// measured on the source.
 func TestEncodeKeepsDolbyVisionWithoutStaticMetadata(t *testing.T) {
 	dvEncodeTools(t)
 	ctx := context.Background()
@@ -737,6 +738,14 @@ func TestEncodeKeepsDolbyVisionWithoutStaticMetadata(t *testing.T) {
 	}
 	checkDVKept(t, "no static metadata", readDVOutput(t, ctx, output), rpus,
 		fmt.Sprintf("profile 8.1 from source profile 8.1, RPUs as the source's, dovi_tool %s, mkvmerge %s", doviTool, mkvmerge))
+	// declaring no light level, the source has one measured, which the output rewritten by mkvmerge
+	// declares (the end check, silent, compared every keyframe with it)
+	if !strings.Contains(log, "\tMeasured MaxCLL ") {
+		t.Errorf("want the light level measured, got\n%s", log)
+	}
+	if light := testFileHDRSideData(t, ctx, output).LightLevel; light.None() {
+		t.Errorf("want the output declaring the measured light level, got %s", light)
+	}
 }
 
 // TestEncodeKeepsDolbyVisionOpenGOPCut runs encode for real (libx265) on a source cut by a stream

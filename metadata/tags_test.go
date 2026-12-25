@@ -304,6 +304,9 @@ func TestGenerateTagsHDR(t *testing.T) {
 		kept    = "sptenc_hdr_dolby_vision="
 		// a value of sptenc_hdr_dolby_vision as encode writes it
 		dolbyVision = "profile 8.1 from source profile 7 MEL, RPUs converted by mode 2, dovi_tool 2.3.5, mkvmerge v82.0"
+		light       = "sptenc_hdr_content_light_level="
+		// a value of sptenc_hdr_content_light_level as encode writes it
+		measured = "measured: maxRGB, PQ, whole picture, bilinear chroma at the declared siting"
 	)
 	for _, tc := range []struct {
 		name    string
@@ -352,6 +355,17 @@ func TestGenerateTagsHDR(t *testing.T) {
 			name: "PQ, Dolby Vision kept and HDR10+ dropped", summary: withoutBanding, model: ffmpeg.VMAFModelHDRFHD,
 			hdr:   &HDR{BandingPQ: true, DynamicMetadataDropped: []string{DynamicMetadataHDR10Plus}, DolbyVision: dolbyVision},
 			after: map[string][]string{"sptenc_encoder_preset=": {dropped + "HDR10+", kept + dolbyVision}},
+		},
+		{
+			name: "PQ, the light level measured", cambi: meanGate, summary: withBanding, model: ffmpeg.VMAFModelHDRUHD,
+			hdr:   &HDR{BandingPQ: true, ContentLightLevel: measured},
+			after: map[string][]string{"sptenc_encoder_preset=": {light + measured}, "sptenc_cambi_conf_mean=": {eotf}},
+		},
+		{
+			name: "PQ, every HDR tag", summary: withoutBanding, model: ffmpeg.VMAFModelHDRFHD,
+			hdr: &HDR{BandingPQ: true, DynamicMetadataDropped: []string{DynamicMetadataHDR10Plus}, DolbyVision: dolbyVision,
+				ContentLightLevel: measured},
+			after: map[string][]string{"sptenc_encoder_preset=": {dropped + "HDR10+", kept + dolbyVision, light + measured}},
 		},
 	} {
 		// the tags of the same results without HDR, then the HDR tags inserted where they go

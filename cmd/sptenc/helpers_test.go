@@ -465,9 +465,15 @@ func TestHDRStaticMetadataWarnings(t *testing.T) {
 		{"kind by kind, the mastering display missing", "bitstream", kindByKind, data(hdrTestLightLevel), []string{
 			"WARNING: output mastering display in its bitstream (none) does not match the source (" + display + ")"}},
 	} {
-		if got := hdrStaticMetadataWarnings(tc.place, tc.source, tc.output); !slices.Equal(got, tc.warnings) {
+		if got := hdrStaticMetadataWarnings(tc.place, tc.source, tc.output, "the source"); !slices.Equal(got, tc.warnings) {
 			t.Errorf("%s: want the warnings %q, got %q", tc.name, tc.warnings, got)
 		}
+	}
+	// a light level measured on the source is named so, the mastering display still the source's
+	if got, want := hdrStaticMetadataWarnings("container", hdr10, data(), "the value measured on the source"), []string{
+		"WARNING: output mastering display in its container (none) does not match the source (" + display + ")",
+		"WARNING: output content light level in its container (none) does not match the value measured on the source (" + light + ")"}; !slices.Equal(got, want) {
+		t.Errorf("measured: want the warnings %q, got %q", want, got)
 	}
 }
 
@@ -619,9 +625,15 @@ func TestKeyframesStaticMetadataWarnings(t *testing.T) {
 			"WARNING: output mastering display in its bitstream (" + display + ") does not match the source (none) on 1 of 1 keyframes, at 0s",
 			"WARNING: output content light level in its bitstream (" + light + ") does not match the source (none) on 1 of 1 keyframes, at 0s"}},
 	} {
-		if got := keyframesStaticMetadataWarnings(tc.source, tc.keyframes); !slices.Equal(got, tc.warnings) {
+		if got := keyframesStaticMetadataWarnings(tc.source, tc.keyframes, "the source"); !slices.Equal(got, tc.warnings) {
 			t.Errorf("%s: want the warnings %q, got %q", tc.name, tc.warnings, got)
 		}
+	}
+	// a light level measured on the source is named so, the mastering display still the source's
+	if got, want := keyframesStaticMetadataWarnings(hdr10, keyframes(times, data()), "the value measured on the source"), []string{
+		"WARNING: output mastering display in its bitstream (none) does not match the source (" + display + ") on 1 of 1 keyframes, at 0s",
+		"WARNING: output content light level in its bitstream (none) does not match the value measured on the source (" + light + ") on 1 of 1 keyframes, at 0s"}; !slices.Equal(got, want) {
+		t.Errorf("measured: want the warnings %q, got %q", want, got)
 	}
 }
 
@@ -906,6 +918,7 @@ func TestCheckHDRSource(t *testing.T) {
 		forced              ffmpeg.VMAFModel
 		read                bool   // whether the first frame is read
 		refusal, warning    string // the error, the warning of the dynamic metadata
+		declaredKept        bool   // a PQ source whose light level is kept, nothing measured
 	}{
 		// SDR sources: nothing read, a model sptenc knows to be an HDR one refused
 		{name: "BT.709", stream: stream(`"codec_type": "video", "color_transfer": "bt709"`)},
@@ -950,26 +963,45 @@ func TestCheckHDRSource(t *testing.T) {
 			refusal: "the source x.mkv declares HDR metadata in its first frame that can not be read: Mastering display metadata: "},
 		{name: "the first frame not read", stream: stream(hdrTestPQColors), read: true,
 			refusal: "failed to read the HDR metadata of the first frame of the source x.mkv: no frame"},
-		// 4. static metadata with an encoder not keeping it: see TestHDRStaticMetadataRefusal
+		// 5. an encoder not keeping the static metadata: see TestHDRStaticMetadataRefusal
 		{name: "static metadata, av1_nvenc", stream: stream(hdrTestPQColors), frame: frame(hdrTestMastering, hdrTestLightLevel),
 			encoder: ffmpeg.AV1EncoderNVEnc, forced: ffmpeg.VMAFModelFHD, read: true,
-			refusal: "the source x.mkv declares a mastering display and a content light level, which av1_nvenc writes in the container only, not in the AV1 stream: use libx265, hevc_nvenc or libsvtav1 for this source"},
+			refusal: "the source x.mkv is coded with the PQ transfer, and its output declares the mastering display and the content light level it declares on every keyframe, which av1_nvenc writes in the container only, not in the AV1 stream: use libx265, hevc_nvenc or libsvtav1 for this source"},
 		{name: "static metadata in the stream alone, av1_nvenc", stream: stream(hdrTestPQColors, hdrTestLightLevel), frame: frame(),
 			encoder: ffmpeg.AV1EncoderNVEnc, read: true,
-			refusal: "the source x.mkv declares a content light level, which av1_nvenc writes in the container only, not in the AV1 stream: use libx265, hevc_nvenc or libsvtav1 for this source"},
+			refusal: "the source x.mkv is coded with the PQ transfer, and its output declares the content light level it declares on every keyframe, which av1_nvenc writes in the container only, not in the AV1 stream: use libx265, hevc_nvenc or libsvtav1 for this source"},
 		{name: "no static metadata, av1_nvenc", stream: stream(hdrTestPQColors), frame: frame(hdrTestLightLevel0),
-			encoder: ffmpeg.AV1EncoderNVEnc, read: true},
-		{name: "static metadata, libx265", stream: stream(hdrTestPQColors), frame: frame(hdrTestMastering, hdrTestLightLevel), read: true},
+			encoder: ffmpeg.AV1EncoderNVEnc, read: true,
+			refusal: "the source x.mkv is coded with the PQ transfer, and its output declares the content light level measured on its pictures on every keyframe, which av1_nvenc writes in the container only, not in the AV1 stream: use libx265, hevc_nvenc or libsvtav1 for this source"},
+		{name: "no static metadata, hevc_videotoolbox", stream: stream(hdrTestPQColors), frame: frame(),
+			encoder: ffmpeg.HEVCEncoderVideoToolbox, read: true,
+			refusal: "the source x.mkv is coded with the PQ transfer, and its output declares the content light level measured on its pictures on every keyframe, which ffmpeg does not hand hevc_videotoolbox: use libx265, hevc_nvenc or libsvtav1 for this source"},
+		// 4. the light level measured where pictures can not be read exactly
+		{name: "float pictures", stream: stream(`"codec_type": "video", "pix_fmt": "gbrpf32le", "color_transfer": "smpte2084", "color_primaries": "bt2020", "color_space": "gbr"`),
+			frame: frame(), read: true,
+			refusal: "the source x.mkv declares no content light level, and sptenc measures the light level it declares on the output on its pictures, which it can not do here: pixel format gbrpf32le: float samples"},
+		{name: "an R'G'B' pixel format whose conversion changes samples", stream: stream(`"codec_type": "video", "pix_fmt": "gbrap12le", "color_transfer": "smpte2084", "color_primaries": "bt2020", "color_space": "gbr"`),
+			frame: frame(hdrTestLightLevel0), read: true,
+			refusal: "the source x.mkv declares no content light level, and sptenc measures the light level it declares on the output on its pictures, which it can not do here: pixel format gbrap12le: ffmpeg's conversion of its samples into planes at their bit depth changes them"},
+		{name: "a matrix the measure does not know", stream: stream(hdrTestPQ + `, "color_primaries": "bt2020", "color_space": "bt2020c"`),
+			frame: frame(), read: true,
+			refusal: "the source x.mkv declares no content light level, and sptenc measures the light level it declares on the output on its pictures, which it can not do here: its matrix bt2020c is none of bt2020nc, bt709, smpte170m, bt470bg, fcc and smpte240m"},
+		{name: "a chroma location the measure does not know", stream: stream(hdrTestPQColors + `, "chroma_location": "elsewhere"`),
+			frame: frame(), read: true,
+			refusal: "the source x.mkv declares no content light level, and sptenc measures the light level it declares on the output on its pictures, which it can not do here: its chroma location \"elsewhere\" is none the measure knows"},
+		{name: "a light level declared whole on float pictures: nothing measured", stream: stream(`"codec_type": "video", "pix_fmt": "gbrpf32le", "color_transfer": "smpte2084", "color_primaries": "bt2020", "color_space": "gbr"`),
+			frame: frame(hdrTestLightLevel), read: true, declaredKept: true},
+		{name: "static metadata, libx265", stream: stream(hdrTestPQColors), frame: frame(hdrTestMastering, hdrTestLightLevel), read: true, declaredKept: true},
 		{name: "static metadata, hevc_nvenc", stream: stream(hdrTestPQColors), frame: frame(hdrTestMastering, hdrTestLightLevel),
-			encoder: ffmpeg.HEVCEncoderNVEnc, read: true},
-		// 5. a model sptenc knows to be an SDR one
+			encoder: ffmpeg.HEVCEncoderNVEnc, read: true, declaredKept: true},
+		// 6. a model sptenc knows to be an SDR one
 		{name: "an SDR model forced on PQ", stream: stream(hdrTestPQColors), frame: frame(), forced: ffmpeg.VMAFModelV0FHD, read: true,
 			refusal: "the VMAF model vmaf_v0.6.1 forced by --vmaf-model is an SDR model, whose scores on HDR pictures are not meaningful, and the source x.mkv declares the smpte2084 transfer (PQ): an HDR model scores it (hdr_vmaf_v1.1.8_3d0h for its height)"},
 		{name: "a model sptenc does not know forced on PQ", stream: stream(hdrTestPQColors), frame: frame(), forced: "vmaf_v9", read: true},
 		{name: "an HDR model forced on PQ", stream: stream(hdrTestPQColors), frame: frame(), forced: ffmpeg.VMAFModelHDRUHDFar, read: true},
 		// taken, the dynamic metadata warned about
 		{name: "Dolby Vision profile 7", stream: stream(hdrTestPQColors, fmt.Sprintf(hdrTestDVRecord, 7, 6)), read: true,
-			frame:   frame(hdrTestMastering, hdrTestLightLevel, hdrTestRPU),
+			frame: frame(hdrTestMastering, hdrTestLightLevel, hdrTestRPU), declaredKept: true,
 			warning: "WARNING: the source x.mkv carries Dolby Vision (profile 7, compatibility 6) dynamic metadata and a Dolby Vision enhancement layer, which the output does not carry: the output is HDR10, its base layer and static metadata"},
 		{name: "Dolby Vision of compatibility 1, no enhancement layer", stream: stream(hdrTestPQColors, fmt.Sprintf(hdrTestDVRecordNoEL, 8, 1)), frame: frame(), read: true,
 			warning: "WARNING: the source x.mkv carries Dolby Vision (profile 8, compatibility 1) dynamic metadata, which the output does not carry: the output is HDR10, its base layer and static metadata"},
@@ -979,7 +1011,7 @@ func TestCheckHDRSource(t *testing.T) {
 			warning: "WARNING: the source x.mkv carries Dolby Vision (profile 7, compatibility 6) and HDR10+ dynamic metadata and a Dolby Vision enhancement layer, which the output does not carry: the output is HDR10, its base layer and static metadata"},
 		{name: "an RPU without a record, and HDR10+", stream: stream(hdrTestPQColors), frame: frame(hdrTestRPU, hdrTestHDR10Plus), read: true,
 			warning: "WARNING: the source x.mkv carries Dolby Vision (an RPU, no configuration record) and HDR10+ dynamic metadata, which the output does not carry: the output is HDR10, its base layer and static metadata"},
-		{name: "HDR10+", stream: stream(hdrTestPQColors), frame: frame(hdrTestHDR10Plus), encoder: ffmpeg.HEVCEncoderVideoToolbox, read: true,
+		{name: "HDR10+", stream: stream(hdrTestPQColors), frame: frame(hdrTestHDR10Plus), read: true,
 			warning: "WARNING: the source x.mkv carries HDR10+ dynamic metadata, which the output does not carry: the output is HDR10, its base layer and static metadata"},
 		{name: "HDR10", stream: stream(hdrTestPQColors), frame: frame(hdrTestMastering), read: true},
 	} {
@@ -1013,14 +1045,19 @@ func TestCheckHDRSource(t *testing.T) {
 		}
 		if pq := tc.read && err == nil; source.pq != pq {
 			t.Errorf("%s: want PQ %t, got %t", tc.name, pq, source.pq)
+		} // a PQ source measures its light level unless it declares both values above 0
+		if pq := tc.read && err == nil; source.light.measure != (pq && !tc.declaredKept) {
+			t.Errorf("%s: want the light level measured %t, got %t", tc.name, pq && !tc.declaredKept, source.light.measure)
 		}
+
 	}
 }
 
-// TestHDRStaticMetadataRefusal holds which encoder a PQ source declaring a mastering display or a
-// light level is encoded with, every encoder sptenc knows against each declaration: libx265,
-// hevc_nvenc and libsvtav1 alone, and every encoder for a source declaring none (a light level of
-// 0 and 0 among them).
+// TestHDRStaticMetadataRefusal holds the encoders a PQ source is taken with, every encoder against
+// each declaration: libx265, hevc_nvenc and libsvtav1 whatever the source declares, the others
+// refused for every PQ source, the output declaring a content light level whether the source
+// declares one or it is measured, each refusal naming what the output declares and the encoder's
+// own reason.
 func TestHDRStaticMetadataRefusal(t *testing.T) {
 	display := hdrTestFrame(t, `{"side_data_list": [`+hdrTestMastering+`]}`)
 	light := hdrTestFrame(t, `{"side_data_list": [`+hdrTestLightLevel+`]}`)
@@ -1037,31 +1074,33 @@ func TestHDRStaticMetadataRefusal(t *testing.T) {
 	declarations := []struct {
 		name     string
 		data     ffmpeg.HDRSideData
-		declared string // empty: declares none
+		measured bool
+		carried  string // what the output declares
 	}{
-		{"none", ffmpeg.HDRSideData{}, ""},
-		{"a light level of 0 and 0", read(none), ""},
-		{"a mastering display", read(display), "a mastering display"},
-		{"a light level", read(light), "a content light level"},
-		{"both", both, "a mastering display and a content light level"},
+		{"none", ffmpeg.HDRSideData{}, true, "the content light level measured on its pictures"},
+		{"a light level of 0 and 0", read(none), true, "the content light level measured on its pictures"},
+		{"a mastering display", read(display), true, "the mastering display it declares and the content light level measured on its pictures"},
+		{"a light level", read(light), false, "the content light level it declares"},
+		{"both", both, false, "the mastering display and the content light level it declares"},
 	}
 	does := map[ffmpeg.Encoder]string{ // empty: keeps them
 		ffmpeg.HEVCEncoderLibx265:      "",
 		ffmpeg.AV1EncoderSVTAV1:        "",
 		ffmpeg.HEVCEncoderNVEnc:        "",
 		ffmpeg.AV1EncoderNVEnc:         "av1_nvenc writes in the container only, not in the AV1 stream",
-		ffmpeg.HEVCEncoderVAAPI:        "hevc_vaapi is not measured to keep in every segment",
-		ffmpeg.HEVCEncoderD3D12VA:      "hevc_d3d12va is not measured to keep in every segment",
-		ffmpeg.HEVCEncoderVideoToolbox: "hevc_videotoolbox is not measured to keep in every segment",
-		ffmpeg.AV1EncoderVAAPI:         "av1_vaapi is not measured to keep in every segment",
+		ffmpeg.HEVCEncoderVAAPI:        "hevc_vaapi writes from the frames it is given but is not measured to keep in every segment",
+		ffmpeg.HEVCEncoderD3D12VA:      "ffmpeg does not hand hevc_d3d12va",
+		ffmpeg.HEVCEncoderVideoToolbox: "ffmpeg does not hand hevc_videotoolbox",
+		ffmpeg.AV1EncoderVAAPI:         "av1_vaapi writes from the frames it is given but is not measured to keep in every segment",
 		ffmpeg.AV1EncoderLibaom:        "libaom-av1 is not measured to keep in every segment",
 	}
 	for encoder, does := range does {
 		for _, declaration := range declarations {
-			err := hdrStaticMetadataRefusal("the source x.mkv", encoder, declaration.data)
+			err := hdrStaticMetadataRefusal("the source x.mkv", encoder, declaration.data, declaration.measured)
 			var want string
-			if declaration.declared != "" && does != "" {
-				want = "the source x.mkv declares " + declaration.declared + ", which " + does + ": use libx265, hevc_nvenc or libsvtav1 for this source"
+			if does != "" {
+				want = "the source x.mkv is coded with the PQ transfer, and its output declares " + declaration.carried +
+					" on every keyframe, which " + does + ": use libx265, hevc_nvenc or libsvtav1 for this source"
 			}
 			if got := fmt.Sprint(err); (want == "" && err != nil) || (want != "" && got != want) {
 				t.Errorf("%s, %s: want %q, got %v", encoder, declaration.name, want, err)

@@ -18,8 +18,13 @@ type EncoderAdapter struct {
 	// SourcePQ tells that the source is coded with the PQ transfer (the first segment of a
 	// pre-split directory standing for every one): the NVENC encoders then run without a lookahead
 	// (see ffmpeg.HEVCNVEncEncodeQP). Read by them alone.
-	SourcePQ  bool
-	VMAFModel ffmpeg.VMAFModel
+	SourcePQ bool
+	// ContentLight is the light level every encode declares (see
+	// ffmpeg.HEVCLibx265EncodeQPConfig.ContentLight): the one measured on a PQ source declaring
+	// none, nil to leave the encoders what their input declares. Read by libx265, hevc_nvenc and
+	// libsvtav1, the encoders a PQ source is taken with.
+	ContentLight *ffmpeg.LightLevel
+	VMAFModel    ffmpeg.VMAFModel
 	// VMAFModelCAMBI tells whether the model feeds on CAMBI (see ffmpeg.VMAFCAMBIProbe), and
 	// VMAFScore which of its scores the thresholds gate (see ffmpeg.VMAFScore): fidelity, which
 	// is the only score of a model without CAMBI.
@@ -58,6 +63,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 	case ffmpeg.HEVCEncoderLibx265:
 		err = ffmpeg.HEVCLibx265EncodeQP(ctx, ffmpeg.HEVCLibx265EncodeQPConfig{
 			Input:             input,
+			ContentLight:      e.ContentLight,
 			Preset:            ffmpeg.Libx265PresetSlow,
 			Quantization:      qp,
 			Output:            output,
@@ -69,6 +75,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 		err = ffmpeg.HEVCNVEncEncodeQP(ctx, ffmpeg.HEVCNVEncEncodeQPConfig{
 			Input:             input,
 			Device:            e.NVIDIAGPUIndex,
+			ContentLight:      e.ContentLight,
 			PQ:                e.SourcePQ,
 			Preset:            ffmpeg.NVEncPresetP7,
 			Quantization:      qp,
@@ -120,6 +127,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 	case ffmpeg.AV1EncoderSVTAV1:
 		err = ffmpeg.AV1SVTAV1EncodeQP(ctx, ffmpeg.AV1SVTAV1EncodeQPConfig{
 			Input:             input,
+			ContentLight:      e.ContentLight,
 			Preset:            ffmpeg.AV1SVTAV1PresetDefault,
 			Quantization:      qp,
 			Output:            output,
