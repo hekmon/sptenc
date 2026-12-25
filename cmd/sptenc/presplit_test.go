@@ -344,6 +344,37 @@ func TestEncodePreSplitFrameRate(t *testing.T) {
 	}
 }
 
+// TestEncodePreSplitChromaLocation runs encode for real on a pre-split directory whose second segment
+// is subsampled at another chroma location than the two others, and declares it: the run fails at
+// once with the error naming the segment and both locations, and nothing was encoded, where such a
+// directory completed with status 0 into an output declaring the first segment's location for the
+// odd segment's pictures too.
+func TestEncodePreSplitChromaLocation(t *testing.T) {
+	encodeTools(t)
+	ctx := context.Background()
+	original := testSegmentSized(t, ctx, t.TempDir(), "original.mkv", 320, 192)
+	dir, work := t.TempDir(), t.TempDir()
+	source := "testsrc2=size=320x192:rate=24:duration=0.5"
+	testSegmentSited(t, ctx, dir, "seg_01.mkv", source, "yuv420p", "left")
+	testSegmentSited(t, ctx, dir, "seg_02.mkv", source, "yuv420p", "center")
+	testSegmentSited(t, ctx, dir, "seg_03.mkv", source, "yuv420p", "left")
+	log, err := runSptenc(t, nil, "--"+debugFlagName, "encode", "--"+encoderFlagName, string(ffmpeg.HEVCEncoderLibx265),
+		"--"+statsCacheDirFlagName, filepath.Join(work, "cache"), "--"+cacheProfileFlagName, "test",
+		"--"+tmpDirFlagName, work, "--"+originalFileFlagName, original, dir, filepath.Join(work, "output.mkv"))
+	if err == nil {
+		t.Fatalf("expected the directory refused, the run completed\n%s", log)
+	}
+	if want := "segment seg_02.mkv declares the center chroma location where seg_01.mkv declares the left chroma location: the segments of a directory must all declare the same chroma location"; !strings.Contains(log, want) {
+		t.Errorf("expected %q in:\n%s", want, log)
+	}
+	if written, _ := filepath.Glob(filepath.Join(work, "sptenc-*", "seg_*")); len(written) > 0 {
+		t.Errorf("expected no master nor encode, found %v", written)
+	}
+	if _, statErr := os.Stat(filepath.Join(work, "output.mkv")); statErr == nil {
+		t.Error("expected no output")
+	}
+}
+
 // TestEncodePreSplitPictureSize runs encode for real on a pre-split directory whose second segment
 // has another picture size than the first: the run fails at once with the error naming the
 // segment and both sizes, and nothing was encoded (the temporary directory holds no encoded

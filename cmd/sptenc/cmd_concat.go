@@ -382,6 +382,24 @@ var concatCommand = &cli.Command{
 // "not declared" stays a value of its own: what a decoder assumes for an undeclared matrix is not
 // ffmpeg's rule alone.
 //
+// # WHY THE CHROMA LOCATION IS COMPARED
+//
+// The chroma location says where the chroma samples of subsampled pictures sit against their luma,
+// and the output declares the first file's for every frame, Matroska's ChromaSiting for FFV1 files
+// and the first file's parameter sets for HEVC ones. Measured on three files of 24 frames of 320x192
+// 4:2:0, cut from one 4:4:4 clip subsampled with the left location for the first and the third and
+// with the center or the top left one for the second, each declaring its own, as FFV1 and as their
+// libx265 encodes, with ffmpeg's master build of 2026-12 (N-130592) and 9.0.2: status 0, no warning,
+// the output declaring left for its 72 frames and its odd third identical to its file relabelled
+// alike, but against it read as each declares it, the chroma upsampled from its location by the
+// master build's scaler, at 35.20 and 35.21 dB (center, FFV1 and HEVC) and 38.20 and 38.52 dB (top
+// left); with the center FFV1 file first, the output declared center and its two other thirds came
+// out at 35.62 and 35.32 dB (BENCHMARKS.md,
+// Files of a concat declaring another chroma location). It is compared after the transfer, along
+// the axes the pixel format subsamples alone (see sameChromaLocation: 4:2:2 left and topleft are the
+// same pictures), "not declared" a value of its own: see probePreSplitSegments, WHY ANOTHER CHROMA
+// LOCATION IS REFUSED.
+//
 // # WHY THE HDR METADATA OF PQ FILES ARE COMPARED, AS EACH FILE DECODES THEM
 //
 // The output's container declares the first file's mastering display, light level and Dolby Vision
@@ -506,6 +524,11 @@ func concatSameDeclarations(ctx context.Context, path, firstPath string, video, 
 	case colors.Transfer != firstColors.Transfer:
 		return fmt.Errorf("%s declares %s where %s declares %s: the files of a directory must all declare the same transfer",
 			name, declares("transfer", colors.Transfer), firstName, declares("transfer", firstColors.Transfer))
+	// every file holds the first one's pixel format by now: the chroma location of pictures whose
+	// chroma is subsampled (see WHY THE CHROMA LOCATION IS COMPARED)
+	case !sameChromaLocation(declaredChromaLocation(video), declaredChromaLocation(first), first.PixFmt):
+		return fmt.Errorf("%s declares %s where %s declares %s: the files of a directory must all declare the same chroma location",
+			name, declares("chroma location", declaredChromaLocation(video)), firstName, declares("chroma location", declaredChromaLocation(first)))
 	// every file declares the first one's transfer by now: the HDR metadata of PQ files (see WHY THE
 	// HDR METADATA OF PQ FILES ARE COMPARED, AS EACH FILE DECODES THEM), an SDR file being compared
 	// as it always was

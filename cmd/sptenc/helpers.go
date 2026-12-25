@@ -1316,6 +1316,47 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // directory it was refused as holding YUV pictures, naming the wrong reason. Nothing is decoded
 // here: a segment whose pictures do not match what it declares is not detected.
 //
+// # WHY ANOTHER CHROMA LOCATION IS REFUSED
+//
+// The chroma location says where the chroma samples of subsampled pictures sit against their luma,
+// and a reader upsamples the chroma from there. Each segment is encoded from its own file, and
+// libx265 declares the location of its input, but the merge of the encodes and the output declare
+// the first segment's for every frame, the parameter sets of the merge being the first encode's
+// (BENCHMARKS.md, Pre-split segments declaring another chroma location). Measured with libx265 on
+// three FFV1 segments of 24 frames of 320x192 4:2:0, cut from one 4:4:4 clip subsampled with the
+// left location for the first and the third and with the center or the top left one for the
+// second, each declaring its own, with ffmpeg's master build of 2026-12 (N-130592) and 9.0.2: status
+// 0, no warning, the output declaring left; the odd third of the output, read as each file declares
+// it (the chroma upsampled to 4:4:4 from its location by the master build's scaler, which reads the
+// location of the frames where 9.0.2's does not), at 32.93 dB (center) and 34.40 dB (top left)
+// against its source segment, where the thirds whose location was kept are at 36.33 to 36.57 dB and
+// the odd third relabelled alike at 36.28 and 36.08 dB, the order of the control's 36.23. The luma
+// is the same in both pairings: what is lost is the place of the chroma. The final VMAF is not
+// touched: its reference, the merge of the segments, also declares left for the odd segment's
+// pictures, and scored 93.994308 and 93.927037 of fidelity against the control's 94.045182, the
+// odd segment searched to the control's QP. Hence the location is compared, after the transfer it
+// sits with among the declarations and before the HDR metadata, which take a decode.
+//
+// It is compared along the axes the pixel format subsamples alone (see chromaSubsampling and
+// sameChromaLocation): on 4:4:4, RGB and XYZ pictures a location changes nothing, and the master
+// build carries a 4:2:0 source's onto the RGB frames converted from it, so that a rule on every
+// pixel format would refuse RGB segments for a label that changes nothing of them; 4:2:2 left and
+// topleft, and 4:4:0 left and center, are the same pictures (MD5 of the decoded frames).
+//
+// "Not declared" (ffprobe gives no chroma_location, or names it unspecified) is a value of its own,
+// as for the matrix, the primaries and the transfer: what a reader assumes for a missing location is
+// not one rule. ffmpeg's H.264, HEVC and MPEG-4 decoders report left for 4:2:0 streams declaring none
+// (libx264, libx265 and mpeg4 files written without one were probed as left), where the master
+// build's scaler reads a missing location as center (the same left-sited 4:2:0 pictures upsampled at
+// 33.32 dB on Cb against their 4:4:4 source read as declaring none or center, 37.15 read as left).
+// What it costs: sound segments mixing none and left are refused. Such mixes come from FFV1, ProRes,
+// DNxHR and AV1 files, which can declare none, where H.264, HEVC and MPEG-4 streams always read as
+// declaring one: FFV1 and libsvtav1 files written from frames declaring none declare none; FFV1
+// segments that sptenc split from an H.264 source declaring left declared left with ffmpeg's master
+// build and none with 9.0.2; an FFV1 file from that source declared left in Matroska and none in
+// MOV, and ProRes from it left in Matroska with the master build and none in MOV or with 9.0.2;
+// DNxHR in MOV declared none with both builds (probed with ffprobe of the master build).
+//
 // # WHY THE HDR METADATA OF PQ SEGMENTS ARE COMPARED, FROM THEIR FIRST FRAME
 //
 // Each segment is encoded alone, and an encoder writes in its stream the mastering display and the
@@ -1451,6 +1492,11 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, firstFram
 			case colors.Transfer != firstColors.Transfer:
 				err = fmt.Errorf("segment %s declares %s where %s declares %s: the segments of a directory must all declare the same transfer",
 					name, declares("transfer", colors.Transfer), firstName, declares("transfer", firstColors.Transfer))
+			// every segment holds the first one's pixel format by now: the chroma location of
+			// pictures whose chroma is subsampled (see WHY ANOTHER CHROMA LOCATION IS REFUSED)
+			case !sameChromaLocation(declaredChromaLocation(video), declaredChromaLocation(first), first.PixFmt):
+				err = fmt.Errorf("segment %s declares %s where %s declares %s: the segments of a directory must all declare the same chroma location",
+					name, declares("chroma location", declaredChromaLocation(video)), firstName, declares("chroma location", declaredChromaLocation(first)))
 			// the HDR metadata of PQ segments, every segment declaring the first one's transfer by
 			// now (see WHY THE HDR METADATA OF PQ SEGMENTS ARE COMPARED, FROM THEIR FIRST FRAME)
 			case firstColors.Transfer == "smpte2084" && readHDR() != nil:

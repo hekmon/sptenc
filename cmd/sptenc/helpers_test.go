@@ -2784,6 +2784,243 @@ func TestProbePreSplitSegmentsColors(t *testing.T) {
 	}
 }
 
+// testSegmentSited makes a segment of the lavfi source given (FFV1 in Matroska), its pictures
+// brought to 4:4:4 then subsampled to the pixel format given by the scale filter at the chroma
+// location given, which the segment then declares, and checks that its probe declares that
+// location. The 4:4:4 step makes the subsampling real: testsrc2 is 4:2:0 already, and a scale from
+// it would only label its pictures.
+func testSegmentSited(t *testing.T, ctx context.Context, dir, name, source, pixFmt, location string, options ...string) string {
+	t.Helper()
+	path := testSegmentDeclaring(t, ctx, dir, name, source,
+		append(options, "-vf", "format=yuv444p,scale=out_chroma_loc="+location+",format="+pixFmt, "-c:v", "ffv1")...)
+	if got := probeChromaLocation(t, ctx, path); got != location {
+		t.Fatalf("%s declares the %q chroma location, want %q", name, got, location)
+	}
+	return path
+}
+
+// decodedMD5 returns the MD5 of the decoded frames of a file (ffmpeg's md5 muxer), to tell whether
+// two files hold the same pictures.
+func decodedMD5(t *testing.T, ctx context.Context, path string) string {
+	t.Helper()
+	output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, "-v", "error", "-nostdin", "-i", path, "-map", "0:V:0", "-f", "md5", "-").Output()
+	if err != nil {
+		t.Fatalf("failed to decode %s: %s", filepath.Base(path), err)
+	}
+	return strings.TrimSpace(string(output))
+}
+
+// samePictures fails the test unless the files of each group decode to the same pictures and the
+// groups to different ones: a pair of locations a test calls the same pictures is that, and a pair
+// it calls different holds a chroma placed elsewhere and not a label alone.
+func samePictures(t *testing.T, ctx context.Context, groups ...[]string) {
+	t.Helper()
+	seen := map[string]string{}
+	for _, group := range groups {
+		sum := decodedMD5(t, ctx, group[0])
+		for _, path := range group[1:] {
+			if other := decodedMD5(t, ctx, path); other != sum {
+				t.Fatalf("%s and %s were expected to hold the same pictures: %s and %s", filepath.Base(group[0]), filepath.Base(path), sum, other)
+			}
+		}
+		if previous, ok := seen[sum]; ok {
+			t.Fatalf("%s and %s were expected to hold different pictures: both %s", previous, filepath.Base(group[0]), sum)
+		}
+		seen[sum] = filepath.Base(group[0])
+	}
+}
+
+// probeChromaLocation returns the chroma location the video stream of a file declares, as
+// declaredChromaLocation reads it.
+func probeChromaLocation(t *testing.T, ctx context.Context, path string) string {
+	t.Helper()
+	stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: path})
+	if err != nil {
+		t.Fatalf("failed to probe %s: %s", filepath.Base(path), err)
+	}
+	video := stats.VideoTrack()
+	if video == nil {
+		t.Fatalf("%s holds no video stream", filepath.Base(path))
+	}
+	return declaredChromaLocation(video)
+}
+
+// TestChromaLocationReading checks, on literal values, along which axes each kind of pixel format
+// has its chroma subsampled (4:2:0 and 4:1:0 both, 4:2:2 and 4:1:1 horizontally, 4:4:0 vertically, a
+// missing pixel format both; RGB, 4:4:4, XYZ and gray none), that the unspecified location reads as
+// none declared, and which pairs of locations are the same place: along the subsampled axes alone,
+// "not declared" a value of its own there, every pair the same on a format without a subsampled
+// axis.
+func TestChromaLocationReading(t *testing.T) {
+	for pixFmt, want := range map[string][2]bool{
+		"yuv420p": {true, true}, "yuv420p10le": {true, true}, "nv12": {true, true}, "p010le": {true, true}, "yuv410p": {true, true}, "": {true, true},
+		"yuv422p10le": {true, false}, "yuv411p": {true, false}, "uyvy422": {true, false}, "y210le": {true, false},
+		"yuv440p": {false, true}, "yuvj440p": {false, true},
+		"yuv444p10le": {false, false}, "yuvj444p": {false, false}, "gbrp16le": {false, false}, "rgb24": {false, false},
+		"xyz12le": {false, false}, "xyzp12le": {false, false}, "gray10le": {false, false}, "ya8": {false, false}, "monow": {false, false},
+	} {
+		if horizontal, vertical := chromaSubsampling(pixFmt); [2]bool{horizontal, vertical} != want {
+			t.Errorf("chromaSubsampling(%q) = %v, %v, want %v", pixFmt, horizontal, vertical, want)
+		}
+	}
+	for location, want := range map[string]string{"": "", "unspecified": "", "left": "left", "center": "center", "topleft": "topleft"} {
+		if got := declaredChromaLocation(&ffmpeg.FFProbeBinaryStream{ChromaLocation: location}); got != want {
+			t.Errorf("declaredChromaLocation(%q) = %q, want %q", location, got, want)
+		}
+	}
+	for _, tc := range []struct {
+		a, b, pixFmt string
+		want         bool
+	}{
+		{"left", "left", "yuv420p", true},
+		{"left", "center", "yuv420p", false},
+		{"left", "topleft", "yuv420p", false},
+		{"left", "bottomleft", "yuv420p", false},
+		{"top", "topleft", "yuv420p", false},
+		{"left", "", "yuv420p", false},
+		{"", "", "yuv420p", true},
+		{"left", "topleft", "yuv422p10le", true},
+		{"left", "bottomleft", "yuv422p10le", true},
+		{"center", "top", "yuv422p10le", true},
+		{"center", "bottom", "yuv422p10le", true},
+		{"left", "center", "yuv422p10le", false},
+		{"left", "", "yuv422p10le", false},
+		{"left", "center", "yuv440p", true},
+		{"topleft", "top", "yuv440p", true},
+		{"bottomleft", "bottom", "yuv440p", true},
+		{"left", "topleft", "yuv440p", false},
+		{"top", "bottom", "yuv440p", false},
+		{"left", "", "yuv440p", false},
+		{"left", "center", "yuv444p10le", true},
+		{"left", "", "gbrp10le", true},
+		{"left", "center", "xyz12le", true},
+		{"left", "somewhere", "yuv422p", false},
+		{"somewhere", "somewhere", "yuv422p", true},
+	} {
+		if got := sameChromaLocation(tc.a, tc.b, tc.pixFmt); got != tc.want {
+			t.Errorf("sameChromaLocation(%q, %q, %q) = %v, want %v", tc.a, tc.b, tc.pixFmt, got, tc.want)
+		}
+	}
+}
+
+// TestChromaSubsamplingMatchesFFprobe holds chromaSubsampling against the pixel formats of the
+// ffprobe it runs (-show_pixel_formats): a YUV format (not RGB, not a palette, three components or
+// more, hardware ones left out) is subsampled horizontally where its log2_chroma_w is above 0 and
+// vertically where its log2_chroma_h is, and any other format along neither axis.
+func TestChromaSubsamplingMatchesFFprobe(t *testing.T) {
+	if _, err := exec.LookPath(ffmpeg.FFProbeBinary); err != nil {
+		t.Skipf("%s not found: %s", ffmpeg.FFProbeBinary, err)
+	}
+	output, err := exec.CommandContext(t.Context(), ffmpeg.FFProbeBinary, "-v", "error", "-show_pixel_formats", "-of", "json").Output()
+	if err != nil {
+		t.Fatalf("failed to list the pixel formats: %s", err)
+	}
+	var list struct {
+		PixelFormats []struct {
+			Name        string         `json:"name"`
+			Components  int            `json:"nb_components"`
+			Log2ChromaW int            `json:"log2_chroma_w"`
+			Log2ChromaH int            `json:"log2_chroma_h"`
+			Flags       map[string]int `json:"flags"`
+		} `json:"pixel_formats"`
+	}
+	if err = json.Unmarshal(output, &list); err != nil {
+		t.Fatalf("failed to read the pixel formats: %s", err)
+	}
+	if len(list.PixelFormats) == 0 {
+		t.Fatal("no pixel format listed")
+	}
+	for _, format := range list.PixelFormats {
+		if format.Flags["hwaccel"] == 1 {
+			continue
+		}
+		yuv := format.Flags["rgb"] == 0 && format.Flags["palette"] == 0 && format.Components >= 3
+		want := [2]bool{yuv && format.Log2ChromaW > 0, yuv && format.Log2ChromaH > 0}
+		if horizontal, vertical := chromaSubsampling(format.Name); [2]bool{horizontal, vertical} != want {
+			t.Errorf("chromaSubsampling(%q) = %v, %v, want %v", format.Name, horizontal, vertical, want)
+		}
+	}
+}
+
+// TestProbePreSplitSegmentsChromaLocation probes real segments whose chroma is subsampled at several
+// chroma locations, each declaring its own: a segment declaring another one than the first is
+// refused, naming both files and both locations, in both orders, a segment declaring none against
+// one declaring left included ("not declared" is a value of its own). The pictures of the 4:2:0
+// segments at left, center and topleft differ, so each refusal is of a chroma placed elsewhere, not
+// of a label. The comparison runs along the axes the pixel format subsamples alone: 4:2:2 left and
+// topleft, and 4:4:0 left and center, are the same pictures and are accepted, where 4:2:2 left and
+// center, and 4:4:0 left and topleft, differ and are refused. It sits after the transfer and before
+// the frame rate. Segments whose chroma is not subsampled are not compared: 4:4:4 segments labelled
+// left and center are accepted, and so are RGB ones labelled left and center (by setparams after the
+// conversion, a label both builds write: ffmpeg's master build of 2026-12 and 9.0.2).
+func TestProbePreSplitSegmentsChromaLocation(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	source := "testsrc2=size=64x64:rate=24:duration=0.5"
+	var (
+		left      = testSegmentSited(t, ctx, dir, "seg_01.mkv", source, "yuv420p", "left")
+		leftAgain = testSegmentSited(t, ctx, dir, "seg_02.mkv", source, "yuv420p", "left")
+		center    = testSegmentSited(t, ctx, dir, "seg_03.mkv", source, "yuv420p", "center")
+		topLeft   = testSegmentSited(t, ctx, dir, "seg_04.mkv", source, "yuv420p", "topleft")
+		none      = testSegmentDeclaring(t, ctx, dir, "seg_05.mkv", source, "-pix_fmt", "yuv420p", "-c:v", "ffv1")
+		transfer  = testSegmentSited(t, ctx, dir, "seg_06.mkv", "testsrc2=size=64x64:rate=24:duration=0.5,setparams=color_trc=smpte170m", "yuv420p", "center")
+		at25      = testSegmentSited(t, ctx, dir, "seg_07.mkv", "testsrc2=size=64x64:rate=25:duration=0.5", "yuv420p", "center")
+		labelled  = func(name, pixFmt, location string) string {
+			return testSegmentDeclaring(t, ctx, dir, name, source, "-vf", "format="+pixFmt+",setparams=chroma_location="+location, "-c:v", "ffv1")
+		}
+		fullLeft   = labelled("seg_08.mkv", "yuv444p10le", "left")
+		fullCenter = labelled("seg_09.mkv", "yuv444p10le", "center")
+		rgbLeft    = labelled("seg_10.mkv", "gbrp10le", "left")
+		rgbCenter  = labelled("seg_11.mkv", "gbrp10le", "center")
+		left422    = testSegmentSited(t, ctx, dir, "seg_12.mkv", source, "yuv422p10le", "left")
+		topLeft422 = testSegmentSited(t, ctx, dir, "seg_13.mkv", source, "yuv422p10le", "topleft")
+		center422  = testSegmentSited(t, ctx, dir, "seg_14.mkv", source, "yuv422p10le", "center")
+		left440    = testSegmentSited(t, ctx, dir, "seg_15.mkv", source, "yuv440p", "left")
+		center440  = testSegmentSited(t, ctx, dir, "seg_16.mkv", source, "yuv440p", "center")
+		topLeft440 = testSegmentSited(t, ctx, dir, "seg_17.mkv", source, "yuv440p", "topleft")
+	)
+	samePictures(t, ctx, []string{left, leftAgain}, []string{center}, []string{topLeft})
+	samePictures(t, ctx, []string{left422, topLeft422}, []string{center422})
+	samePictures(t, ctx, []string{left440, center440}, []string{topLeft440})
+	if got := probeChromaLocation(t, ctx, none); got != "" {
+		t.Fatalf("seg_05.mkv declares the %q chroma location, want none", got)
+	}
+	if left, center := probeChromaLocation(t, ctx, fullLeft), probeChromaLocation(t, ctx, fullCenter); left != "left" || center != "center" {
+		t.Fatalf("the 4:4:4 segments declare the %q and %q chroma locations, want left and center", left, center)
+	}
+	accepted := [][]string{{left, leftAgain}, {fullLeft, fullCenter}, {fullCenter, fullLeft},
+		{left422, topLeft422}, {topLeft422, left422}, {left440, center440}, {center440, left440}}
+	if probeChromaLocation(t, ctx, rgbLeft) != probeChromaLocation(t, ctx, rgbCenter) {
+		accepted = append(accepted, []string{rgbLeft, rgbCenter})
+	} else {
+		t.Logf("the RGB segments declare the same chroma location to this ffmpeg (%q): their pair tells nothing", probeChromaLocation(t, ctx, rgbLeft))
+	}
+	for _, segments := range accepted {
+		if _, _, err := probeSegments(ctx, segments); err != nil {
+			t.Errorf("%v: %s", segments, err)
+		}
+	}
+	for _, tc := range []struct {
+		segments []string
+		refusal  string
+	}{
+		{[]string{left, center}, "segment seg_03.mkv declares the center chroma location where seg_01.mkv declares the left chroma location: the segments of a directory must all declare the same chroma location"},
+		{[]string{center, left}, "segment seg_01.mkv declares the left chroma location where seg_03.mkv declares the center chroma location: the segments of a directory must all declare the same chroma location"},
+		{[]string{left, topLeft}, "segment seg_04.mkv declares the topleft chroma location where seg_01.mkv declares the left chroma location: the segments of a directory must all declare the same chroma location"},
+		{[]string{left, none}, "segment seg_05.mkv declares no chroma location where seg_01.mkv declares the left chroma location: the segments of a directory must all declare the same chroma location"},
+		{[]string{none, left}, "segment seg_01.mkv declares the left chroma location where seg_05.mkv declares no chroma location: the segments of a directory must all declare the same chroma location"},
+		{[]string{left422, center422}, "segment seg_14.mkv declares the center chroma location where seg_12.mkv declares the left chroma location: the segments of a directory must all declare the same chroma location"},
+		{[]string{left440, topLeft440}, "segment seg_17.mkv declares the topleft chroma location where seg_15.mkv declares the left chroma location: the segments of a directory must all declare the same chroma location"},
+		// after the transfer, before the frame rate
+		{[]string{left, transfer}, "segment seg_06.mkv declares the smpte170m transfer where seg_01.mkv declares no transfer"},
+		{[]string{left, at25}, "segment seg_07.mkv declares the center chroma location where seg_01.mkv declares the left chroma location"},
+	} {
+		if _, _, err := probeSegments(ctx, tc.segments); err == nil || !strings.Contains(err.Error(), tc.refusal) {
+			t.Errorf("want %q, got %v", tc.refusal, err)
+		}
+	}
+}
+
 // TestProbePreSplitSegmentsInterlaced probes a real interlaced segment: it is refused wherever it
 // sits in the directory, its file and its field order named, where the first segment alone used to
 // be read (by checkProgressive, after this probe).

@@ -487,6 +487,111 @@ func TestConcatColorDescription(t *testing.T) {
 	}
 }
 
+// TestConcatChromaLocation compares real files whose chroma is subsampled at several chroma
+// locations, each declaring its own: a 4:2:0 file declaring another one than the first is refused,
+// naming both files and both locations, in both orders, a file declaring none against one declaring
+// left included ("not declared" is a value of its own), and the command run for real on such a
+// directory refuses it before writing anything. The pictures of the 4:2:0 files at left, center and
+// topleft differ, so each refusal is of a chroma placed elsewhere, not of a label. The comparison
+// runs along the axes the pixel format subsamples alone: 4:2:2 left and topleft, and 4:4:0 left and
+// center, are the same pictures and are accepted, the command run for real merging the 4:2:2 pair,
+// where 4:2:2 left and center, and 4:4:0 left and topleft, differ and are refused. It sits after the
+// transfer and before the frame rate. Files whose chroma is not subsampled are not compared: 4:4:4
+// files labelled left and center are accepted, and so are RGB ones labelled left and center (by
+// setparams after the conversion, a label both builds write: ffmpeg's master build of 2026-12 and
+// 9.0.2). A location ffprobe names unspecified reads as none declared.
+func TestConcatChromaLocation(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	sitedAs := func(name, source, pixFmt, location string) (string, *ffmpeg.FFProbeBinaryStream) {
+		path := testSegmentSited(t, ctx, dir, name, source, pixFmt, location)
+		stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: path})
+		if err != nil {
+			t.Fatalf("failed to probe %s: %s", name, err)
+		}
+		return path, stats.VideoTrack()
+	}
+	sited := func(name, source, location string) (string, *ffmpeg.FFProbeBinaryStream) {
+		return sitedAs(name, source, "yuv420p", location)
+	}
+	leftPath, left := sited("seg_01.mkv", concatSource, "left")
+	centerPath, center := sited("seg_02.mkv", concatSource, "center")
+	topLeftPath, topLeft := sited("seg_03.mkv", concatSource, "topleft")
+	nonePath, none := concatYUV420P(t, ctx, dir, "seg_04.mkv")
+	transferPath, transfer := sited("seg_05.mkv", concatSource+",setparams=color_trc=smpte170m", "center")
+	at25Path, at25 := sited("seg_06.mkv", concatSourceOf(64, 64, "25"), "center")
+	labelled := func(name, pixFmt, location string) (string, *ffmpeg.FFProbeBinaryStream) {
+		return concatFile(t, ctx, dir, name, "-vf", "format="+pixFmt+",setparams=chroma_location="+location, "-c:v", "ffv1")
+	}
+	fullLeftPath, fullLeft := labelled("seg_07.mkv", "yuv444p10le", "left")
+	fullCenterPath, fullCenter := labelled("seg_08.mkv", "yuv444p10le", "center")
+	rgbLeftPath, rgbLeft := labelled("seg_09.mkv", "gbrp10le", "left")
+	rgbCenterPath, rgbCenter := labelled("seg_10.mkv", "gbrp10le", "center")
+	left422Path, left422 := sitedAs("seg_11.mkv", concatSource, "yuv422p10le", "left")
+	topLeft422Path, topLeft422 := sitedAs("seg_12.mkv", concatSource, "yuv422p10le", "topleft")
+	center422Path, center422 := sitedAs("seg_13.mkv", concatSource, "yuv422p10le", "center")
+	left440Path, left440 := sitedAs("seg_14.mkv", concatSource, "yuv440p", "left")
+	center440Path, center440 := sitedAs("seg_15.mkv", concatSource, "yuv440p", "center")
+	topLeft440Path, topLeft440 := sitedAs("seg_16.mkv", concatSource, "yuv440p", "topleft")
+	samePictures(t, ctx, []string{leftPath}, []string{centerPath}, []string{topLeftPath})
+	samePictures(t, ctx, []string{left422Path, topLeft422Path}, []string{center422Path})
+	samePictures(t, ctx, []string{left440Path, center440Path}, []string{topLeft440Path})
+	if declaredChromaLocation(none) != "" {
+		t.Fatalf("seg_04.mkv declares the %q chroma location, want none", none.ChromaLocation)
+	}
+	if fullLeft.ChromaLocation != "left" || fullCenter.ChromaLocation != "center" {
+		t.Fatalf("the 4:4:4 files declare the %q and %q chroma locations, want left and center", fullLeft.ChromaLocation, fullCenter.ChromaLocation)
+	}
+	type file struct {
+		path  string
+		video *ffmpeg.FFProbeBinaryStream
+	}
+	accepted := [][2]file{{{leftPath, left}, {leftPath, left}}, {{fullCenterPath, fullCenter}, {fullLeftPath, fullLeft}},
+		{{fullLeftPath, fullLeft}, {fullCenterPath, fullCenter}},
+		{{topLeft422Path, topLeft422}, {left422Path, left422}}, {{left422Path, left422}, {topLeft422Path, topLeft422}},
+		{{center440Path, center440}, {left440Path, left440}}, {{left440Path, left440}, {center440Path, center440}}}
+	if declaredChromaLocation(rgbLeft) != declaredChromaLocation(rgbCenter) {
+		accepted = append(accepted, [2]file{{rgbCenterPath, rgbCenter}, {rgbLeftPath, rgbLeft}})
+	} else {
+		t.Logf("the RGB files declare the same chroma location to this ffmpeg (%q): their pair tells nothing", rgbLeft.ChromaLocation)
+	}
+	unspecified := *none
+	unspecified.ChromaLocation = "unspecified"
+	accepted = append(accepted, [2]file{{nonePath, &unspecified}, {nonePath, none}}, [2]file{{nonePath, none}, {nonePath, &unspecified}})
+	for _, pair := range accepted {
+		if err := sameDeclarations(t, pair[0].path, pair[1].path, pair[0].video, pair[1].video); err != nil {
+			t.Errorf("%s against %s: %s", filepath.Base(pair[0].path), filepath.Base(pair[1].path), err)
+		}
+	}
+	for _, tc := range []struct {
+		path, firstPath string
+		video, first    *ffmpeg.FFProbeBinaryStream
+		refusal         string
+	}{
+		{centerPath, leftPath, center, left, "seg_02.mkv declares the center chroma location where seg_01.mkv declares the left chroma location: the files of a directory must all declare the same chroma location"},
+		{leftPath, centerPath, left, center, "seg_01.mkv declares the left chroma location where seg_02.mkv declares the center chroma location: the files of a directory must all declare the same chroma location"},
+		{topLeftPath, leftPath, topLeft, left, "seg_03.mkv declares the topleft chroma location where seg_01.mkv declares the left chroma location: the files of a directory must all declare the same chroma location"},
+		{nonePath, leftPath, none, left, "seg_04.mkv declares no chroma location where seg_01.mkv declares the left chroma location: the files of a directory must all declare the same chroma location"},
+		{leftPath, nonePath, left, none, "seg_01.mkv declares the left chroma location where seg_04.mkv declares no chroma location: the files of a directory must all declare the same chroma location"},
+		{center422Path, left422Path, center422, left422, "seg_13.mkv declares the center chroma location where seg_11.mkv declares the left chroma location: the files of a directory must all declare the same chroma location"},
+		{topLeft440Path, left440Path, topLeft440, left440, "seg_16.mkv declares the topleft chroma location where seg_14.mkv declares the left chroma location: the files of a directory must all declare the same chroma location"},
+		// after the transfer, before the frame rate
+		{transferPath, leftPath, transfer, left, "seg_05.mkv declares the smpte170m transfer where seg_01.mkv declares no transfer"},
+		{at25Path, leftPath, at25, left, "seg_06.mkv declares the center chroma location where seg_01.mkv declares the left chroma location"},
+	} {
+		if err := sameDeclarations(t, tc.path, tc.firstPath, tc.video, tc.first); err == nil || !strings.Contains(err.Error(), tc.refusal) {
+			t.Errorf("want %q, got %v", tc.refusal, err)
+		}
+	}
+	concatRefused(t, concatDir(t, leftPath, centerPath, leftPath),
+		"seg_02.mkv declares the center chroma location where seg_01.mkv declares the left chroma location: the files of a directory must all declare the same chroma location")
+	if outputPath, log, err := concatRun(t, concatDir(t, left422Path, topLeft422Path)); err != nil {
+		t.Errorf("4:2:2 files at left and topleft: %s\n%s", err, log)
+	} else if _, statErr := os.Stat(outputPath); statErr != nil {
+		t.Errorf("4:2:2 files at left and topleft: no output file: %s", statErr)
+	}
+}
+
 // TestConcatFrameRate compares the frame rates of real files: a file at another rate than the first
 // one is refused, naming both files and both rates, where two rates the same up to Matroska's
 // rounding are accepted (core.SameFrameRate) and a rate that can not be read is refused. The

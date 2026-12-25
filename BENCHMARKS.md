@@ -645,6 +645,41 @@ What these runs do not settle:
 - Why the reference of the 8-bit-among-10-bit run shows the previous segment's picture at frame 34 where the reverse case's is corrupt, and why that reverse case printed no decoder line at all, was not established.
 - Whether a mislabelled range or matrix looks wrong in a real player: only the PSNR between the two readings and pictures of a saturated test pattern on one display were looked at.
 
+### Pre-split segments declaring another chroma location
+
+What `encode` did with a pre-split directory whose second segment holds its chroma at another location than the two others, and declares it, before it compared the location. Run on 2026-12-25.
+
+- **Machine:** the Ryzen 9 9950X3D under WSL2 (linux/amd64), ffmpeg's master build `N-130592-g2f9b44c128-20261223` and `n9.0.2-22-g46d8f462ee-20261001`, each run once per directory with its own ffprobe, mkvpropedit v82.0. sptenc built from `9ab8dc9`, which compared no chroma location (its outputs tag `sptenc_version=v0.1.1-0.20261224175225-9ab8dc9a8769`).
+- **Segments:** 72 frames of `testsrc2` at 320×192 and 24000/1001 fps written as FFV1 `yuv444p10le`, `tv`, `bt709` (`-vf format=yuv444p10le,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709`), then subsampled to `yuv420p10le` three times by the master build, `-vf scale=out_chroma_loc=<left|center|topleft>,format=yuv420p10le -c:v ffv1`, each declaring its location (ffprobe: `chroma_location=left`, `center`, `topleft`). The chroma planes really differ: center against left 48.37 dB on Cb and 45.84 on Cr, top left against left 47.03 and 44.78, luma identical. Three segments of 24 frames cut losslessly (`trim`, FFV1): frames 0 to 23 and 48 to 71 from the left version, frames 24 to 47 from the left (control), center or top left version. The original file: the 72 frames of the left version.
+- **Runs:** `sptenc --debug --ffmpeg-path <ffmpeg> --ffprobe-path <ffprobe> encode -e libx265 -f full_left.mkv -s <cache> -t <tmp> <directory> <output>`, an empty cache per run, the default profile.
+- **Pairings.** Every PSNR pairs by frame index (`setpts=N`). The master build's libavfilter negotiates the chroma location: where two inputs of `psnr` declare different ones it inserts a scaler converting one into the other's (`auto-inserting filter 'auto_scale_0'` under `-v verbose`), so that the same pictures labelled `left` and `center` came out at 35.61 dB on Cb (9.0.2: identical). "Relabelled alike" sets both sides to `left` (`setparams=chroma_location=left`), nothing converted. "Read as declared" upsamples each side to `yuv444p10le` from the location it declares (`scale,format=yuv444p10le`, then both relabelled unspecified so that no scaler is inserted after), with the master build: its scaler reads the location of the frames (the left version upsampled read as left at 37.15 dB on Cb against the 4:4:4 source, read as center or as declaring none at 33.32), where 9.0.2's reads none (33.32 whatever the label).
+
+Both builds gave the same figures in every run: status 0, no `WARNING:` line, QP 36 on all three segments, 5, 5 and 3 attempts. What each declared:
+
+| | control | center among left | top left among left |
+|---|---|---|---|
+| the odd segment's encode | `left` | `center` | `topleft` |
+| the merge of the encodes, the output, each of its 72 frames | `left` | `left` | `left` |
+| the merge of the source segments (the final VMAF's reference) | `left` | `left` | `left` |
+
+The output's extradata is the first encode's (`ffprobe -show_data_hash sha256`), the odd encode's not in it; its middle third holds the odd encode's frames bit for bit (`-f framemd5`). The reference holds each segment's pictures (PSNR `inf` per third, relabelled alike).
+
+PSNR of each third of the output against its source segment, average over Y, Cb and Cr (Cb, Cr):
+
+| Pairing | third | control | center among left | top left among left |
+|---|---|---|---|---|
+| relabelled alike | 1 (odd) | 36.23 (35.93, 35.03) | 36.28 (36.03, 35.04) | 36.08 (35.62, 34.79) |
+| read as declared | 0 | 36.57 | 36.57 | 36.57 |
+| read as declared | 1 (odd) | 36.56 (36.89, 36.16) | **32.93** (32.98, 30.91) | **34.40** (34.43, 32.92) |
+| read as declared | 2 | 36.33 | 36.33 | 36.33 |
+| against the 4:4:4 source, read as declared | 1 (odd) | 33.58 (33.53, 31.82) | 31.55 (31.46, 29.31) | 32.10 (31.92, 30.05) |
+
+Luma is the same in every pairing (36.67, 36.73 and 36.60 dB on the odd third): what the output loses is where the odd third's chroma sits.
+
+The final VMAF and its tags, fidelity: control `SPTENC_VMAF_RESULT_MIN=92.063484`, `HMEAN=94.045182`, `MEAN=94.056966`; center among left 91.653694, 93.994308, 94.00691; top left among left 90.448119, 93.927037, 93.939366. The odd third of the final pass is within 0.28 of that segment's own pass per frame in the master build's three runs alike (9.0.2's not compared): the reference and the encodes declaring the same location, nothing is converted, and the scores are those of the odd segment's own pictures.
+
+What these runs do not settle: synthetic segments, one encoder, one machine, one run per case and build; the odd segment second, never first or last; 4:2:0 alone (4:2:2 and 4:4:0 not run); "read as declared" is the master build's scaler, a player's upsampling was not run.
+
 ## Pre-split segments holding their video at another index
 
 What `encode` did with a pre-split directory whose segments do not all hold their video stream at the same index among their streams, before it compared those indexes (see [Pre-segmented Input](MANUAL.md#pre-segmented-input-optional)); the properties they declare are in [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property). Run the night of 2026-12-07 into 2026-12-08.
@@ -850,6 +885,32 @@ What these runs do not settle:
 - The odd file sits second in twelve directories and first in three; none puts it last, and no directory breaks two properties at once.
 - Two runs of the control gave files of the same size, 37631 bytes, and two different SHA-256 sums, so no output here is compared by its bytes; the comparisons are of declarations, packets and pictures.
 - The index pair was merged by a build of the change with its comparison removed and by the command at `c558661`, not by any committed build in between.
+
+### Files of a concat declaring another chroma location
+
+The `concat` command on the segments of [Pre-split segments declaring another chroma location](#pre-split-segments-declaring-another-chroma-location), before it compared the location, run on 2026-12-25 with sptenc built from `9ab8dc9`, with the master build and 9.0.2 alike: `sptenc --ffmpeg-path <ffmpeg> --ffprobe-path <ffprobe> concat --tmp-dir <tmp> <directory> <output>`, on the FFV1 directories, on the libx265 encodes of the three runs there (`seg_00000N_qp036.mkv`), and on the center directory with its odd file first. Every run: status 0, no `WARNING:` line, the output declaring the first file's location for its 72 frames (`left`, `center` with the center file first). Every third identical to its file relabelled alike (pairings as in that section, the master build reading). Read as declared:
+
+| Directory | odd third (Cb, Cr) |
+|---|---|
+| FFV1, center among left | 35.20 (34.78, 32.41) |
+| FFV1, top left among left | 38.20 (37.57, 35.55) |
+| libx265, center among left | 35.21 (34.83, 32.40) |
+| libx265, top left among left | 38.52 (37.87, 35.88) |
+| FFV1, center first | second and third thirds 35.62 and 35.32 |
+
+The thirds whose location the output declares are identical in both pairings. Luma identical everywhere.
+
+Labels on pictures that are not subsampled, run with both builds: 4:4:4 frames labelled `left` and `center` read as identical RGB, and their 4:2:0 masters (`scale=out_chroma_loc=left`) are identical; RGB FFV1 files converted from the left and the center versions declare `left` and `center` with the master build, none with 9.0.2. Streams declaring no location: libx264, libx265 (given frames declaring none) and mpeg4 files of 4:2:0 were probed as `left` with both builds, FFV1 and libsvtav1 ones (given frames declaring none) as declaring none.
+
+Locations along one axis, run with both builds on a 4:4:4 `testsrc2` clip of 320×192 (FFV1 `yuv444p`): `-vf format=yuv444p,scale=out_chroma_loc=<location>,format=<pixel format> -c:v ffv1` at each of the six locations, the decoded frames compared by MD5 (`-map 0:V:0 -f md5`). The same MD5s with both builds:
+
+| Pixel format | the same pictures |
+|---|---|
+| `yuv420p10le` | none: six different pictures |
+| `yuv422p10le` | left, top left, bottom left; center, top, bottom |
+| `yuv440p` | left, center; top left, top; bottom left, bottom |
+
+4:2:2 is subsampled horizontally alone and 4:4:0 vertically alone, so a location tells only its place along that axis. The files at bottom left and bottom read back from Matroska as `unspecified`, Matroska's chroma siting having no bottom place; the four others as written.
 
 ## Minimum picture sizes
 

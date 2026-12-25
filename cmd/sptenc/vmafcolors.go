@@ -570,6 +570,85 @@ func rangeOrLimited(colorRange string) string {
 	return colorRange
 }
 
+// declaredChromaLocation returns the chroma location a video stream declares (ffprobe's
+// chroma_location: left, center, topleft…), "" when it declares none. ffprobe leaves the field out
+// of its JSON for a stream declaring none, and names it unspecified where it prints every field (its
+// compact and csv writers, -show_optional_fields): unspecified means "not declared", as unknown does
+// for the colors (see declaredColors).
+func declaredChromaLocation(stream *ffmpeg.FFProbeBinaryStream) string {
+	if stream.ChromaLocation == "unspecified" {
+		return ""
+	}
+	return stream.ChromaLocation
+}
+
+// chromaSubsampling reports along which axes the pictures of ffprobe's pixel format (pix_fmt) have
+// their chroma subsampled, horizontally (4:2:0, 4:2:2, 4:1:1, 4:1:0) and vertically (4:2:0, 4:4:0,
+// 4:1:0): the axes along which their chroma location places their chroma. The lists hold every YUV
+// pixel format of ffmpeg's master build of 2026-12 (N-130592) and of 9.0.2 whose log2_chroma_w or
+// log2_chroma_h is above 0 (ffprobe -show_pixel_formats, hwaccel ones left out), which
+// TestChromaSubsamplingMatchesFFprobe holds against the ffprobe it runs. Any other pixel format has
+// no subsampled axis: RGB, gray, 4:4:4, and XYZ (xyz12, xyzp12, of a chroma resolution equal to the
+// luma's), on which a chroma location changes nothing of the pictures. Measured with both builds:
+// the same 4:4:4 frames labelled left and center read as identical RGB, and so do the 4:2:0 masters
+// subsampled from them on the left (see ffmpeg.FullChromaToMasterFilter); and the master build
+// carries the chroma location of a 4:2:0 source onto the RGB frames converted from it (gbrp10le FFV1
+// files declaring left and center), where 9.0.2 writes none. A missing pixel format is taken as
+// subsampled along both axes: nothing tells that its location changes nothing.
+func chromaSubsampling(pixFmt string) (horizontal, vertical bool) {
+	if pixFmt == "" {
+		return true, true
+	}
+	has := func(prefixes ...string) bool {
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(pixFmt, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case has("yuv420", "yuvj420", "yuva420", "nv12", "nv21", "p010", "p012", "p016", "yuv410"):
+		return true, true
+	case has("yuv422", "yuvj422", "yuva422", "nv16", "nv20", "p210", "p212", "p216", "y210", "y212", "y216",
+		"uyvy422", "yuyv422", "yvyu422", "yuv411", "yuvj411", "uyyvyy411"):
+		return true, false
+	case has("yuv440", "yuvj440"):
+		return false, true
+	}
+	return false, false
+}
+
+// sameChromaLocation reports whether two chroma locations, as declaredChromaLocation reads them,
+// place the chroma of pictures of the pixel format given at the same place: compared along the axes
+// that format subsamples alone (see chromaSubsampling). Along a full resolution axis the location
+// changes nothing. Measured with ffmpeg's master build of 2026-12 (N-130592) and 9.0.2, the six
+// locations written by the scale filter's out_chroma_loc from one 4:4:4 clip, the MD5 of the
+// decoded frames: 4:2:2 left, topleft and bottomleft are the same pictures, and so are center, top
+// and bottom; 4:4:0 left and center, topleft and top, bottomleft and bottom; the six 4:2:0 ones all
+// differ. A location not declared is a value of its own on a subsampled axis: see
+// probePreSplitSegments, WHY ANOTHER CHROMA LOCATION IS REFUSED. A location outside those six is
+// compared whole.
+func sameChromaLocation(a, b, pixFmt string) bool {
+	horizontal, vertical := chromaSubsampling(pixFmt)
+	if !horizontal && !vertical {
+		return true
+	}
+	if a == "" || b == "" {
+		return a == b
+	}
+	// where each location puts the chroma sample, horizontally (on the left, or between two luma
+	// samples) and vertically (on the top row, between two rows, or on the bottom row)
+	position := map[string][2]int{"left": {0, 1}, "center": {1, 1}, "topleft": {0, 0}, "top": {1, 0},
+		"bottomleft": {0, 2}, "bottom": {1, 2}}
+	pa, knownA := position[a]
+	pb, knownB := position[b]
+	if !knownA || !knownB {
+		return a == b
+	}
+	return (!horizontal || pa[0] == pb[0]) && (!vertical || pa[1] == pb[1])
+}
+
 // joinWords joins words as a sentence lists them: "a", "a or b", "a, b or c".
 func joinWords(words []string, conjunction string) string {
 	if len(words) < 2 {
