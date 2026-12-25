@@ -108,3 +108,56 @@ func TestEncodeOffGridSource(t *testing.T) {
 		checkSourceTimes(t, original, output)
 	})
 }
+
+// TestEncodePreSplitOneFrameSegments runs encode for real on pre-split directories of segments of
+// 1, 22, 1 and 24 frames, each holding its video and a FLAC audio, the video starting one frame
+// (41.67 ms at 24 fps) or half a frame (20.83 ms) after it, with libx265 and hevc_nvenc. An encode
+// of one frame numbered from the tick its frame rounds to held that frame at 42 ms with no decoding
+// timestamp, and the concat demuxer, given no start for that file, placed it 42 ms late: the output
+// held 2 timestamps shared by two frames and 46 of its 48 frames a frame from the original's, status
+// 0. Every frame of the output must be within a millisecond of the original's (see
+// pipeline.EncoderAdapter, which has the encodes numbered from 0).
+func TestEncodePreSplitOneFrameSegments(t *testing.T) {
+	clip := cutsClip(t, 48, nil)
+	encodeTools(t)
+	dir := t.TempDir()
+	original := filepath.Join(dir, "original.mkv")
+	offGridJoin(t, clip, original, "0", 2.1)
+	videos := make([]string, 4)
+	for i, frames := range [][2]int{{0, 1}, {1, 23}, {23, 24}, {24, 48}} {
+		videos[i] = filepath.Join(dir, fmt.Sprintf("video_%d.mkv", i))
+		offGridFFmpeg(t, "-i", clip, "-vf", fmt.Sprintf("trim=start_frame=%d:end_frame=%d,setpts=PTS-STARTPTS", frames[0], frames[1]),
+			"-c:v", "ffv1", videos[i])
+	}
+	for _, encoder := range []ffmpeg.Encoder{ffmpeg.HEVCEncoderLibx265, ffmpeg.HEVCEncoderNVEnc} {
+		t.Run(string(encoder), func(t *testing.T) {
+			// whether the machine encodes with it, asked of ffmpeg alone and not of the code tested
+			if output, err := exec.CommandContext(t.Context(), ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin",
+				"-f", "lavfi", "-i", "testsrc2=size=320x192:rate=24", "-frames:v", "1", "-c:v", string(encoder),
+				"-f", "null", "-").CombinedOutput(); err != nil {
+				t.Skipf("%s does not encode on this machine: %s\n%s", encoder, err, output)
+			}
+			for _, start := range []struct{ name, offset string }{{"one frame", "0.0416667"}, {"half a frame", "0.0208333"}} {
+				t.Run(start.name, func(t *testing.T) {
+					work := t.TempDir()
+					segments := filepath.Join(work, "segments")
+					if err := os.Mkdir(segments, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					for i, video := range videos {
+						offGridJoin(t, video, filepath.Join(segments, fmt.Sprintf("seg_%d.mkv", i)), start.offset, 1.1)
+					}
+					output := filepath.Join(work, "output.mkv")
+					log, err := runSptenc(t, []string{sptencBrightnessScorerEnv + "=1"}, "--"+debugFlagName, "encode",
+						"--"+encoderFlagName, string(encoder), "--"+statsCacheDirFlagName, filepath.Join(work, "cache"),
+						"--"+cacheProfileFlagName, "test", "--"+tmpDirFlagName, work, "--"+originalFileFlagName, original,
+						segments, output)
+					if err != nil {
+						t.Fatalf("encode: %s\n%s", err, log)
+					}
+					checkSourceTimes(t, original, output)
+				})
+			}
+		})
+	}
+}

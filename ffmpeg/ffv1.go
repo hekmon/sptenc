@@ -18,12 +18,19 @@ import (
 const masterPixelFormat = "yuv420p10le"
 
 // frameIndexTimestamps is the first filter of every encode of decoded frames, the master's and
-// each encoder function's: it gives frame N the time of the frame the first one rounds to plus N
-// frames at FRAME_RATE (the rate of the frames in the filter graph, which the encoder's time base
-// is made of), in the time base of the filter (TB), rounded to its tick. The encoder then rescales
+// each encoder function's (frameIndexTimestampsFromZero where its config's FromZero is set): it
+// gives frame N the time of the frame the first one rounds to plus N frames at FRAME_RATE (the
+// rate of the frames in the filter graph, which the encoder's time base is made of), in the time
+// base of the filter (TB), rounded to its tick. The encoder then rescales
 // each timestamp to its own time base, one tick per frame, and gets the index of the frame back.
-// The pictures are left as they are. Where the frame rate or the first timestamp is not a number,
-// the timestamps are left as they are too (a guard: no input made for this reached it).
+// The pictures are left as they are. Where the frame rate is not a number, the timestamps are left
+// as they are too (a guard: no input made for this reached it). A first frame without a timestamp
+// would not be: it would keep none, and every frame after it would come a frame late, setpts taking
+// STARTPTS from the first frame that has one (a filter graph giving the first of frames at 21, 63,
+// 104 ms... none put the others at 125, 167, 208 ms..., with 9.0.2 and the master build of 2026-12
+// alike). ffmpeg gave the first decoded frame a timestamp on every input tried, among them raw
+// MPEG-2 and H.264 streams and an AVI file of MPEG-4 part 2 with B-frames, whose first packets have
+// none. frameIndexTimestampsFromZero, counting from N alone, numbers such frames from 0.
 //
 // # WHY THE INDEX OF THE FRAME, NOT ITS TIMESTAMP
 //
@@ -58,9 +65,57 @@ const masterPixelFormat = "yuv420p10le"
 //
 // Rejected: -enc_time_base demux, which keeps the timestamps of the input, off the grid, in the
 // master and the encodes, and changes the time base of every encoder for every source; -r as an
-// input option, which numbers the frames from 0 and needs the rate in every command.
+// input option, which numbers the frames from 0 too, the master included, and needs the rate in
+// every command.
 const frameIndexTimestamps = "setpts='if(isnan(FRAME_RATE*STARTPTS),PTS," +
 	"round((round(STARTPTS*TB*FRAME_RATE)+N)/(FRAME_RATE*TB)))'"
+
+// frameIndexTimestampsFromZero numbers the frames as frameIndexTimestamps does, but from 0: frame N
+// gets the time of N frames at FRAME_RATE, whatever the time of the first one, so the encode starts
+// at 0. Where the frame rate is not a number, the timestamps are left as they are. The encoder
+// functions use it when their config's FromZero is set, which sptenc's pipeline does for every
+// encode (see pipeline.EncoderAdapter).
+//
+// # WHY FROM ZERO IN THE PIPELINE
+//
+// The merge of the encodes places each file where the previous one ends, by the file's start: the
+// concat demuxer takes the start ffprobe gives as format start_time off each file's timestamps, and
+// 0 where it gives none. An HEVC encode of a single frame holds no decoding timestamp in Matroska,
+// and ffprobe gives it no start: libx265 given a segment of one frame starting one frame after its
+// FLAC audio wrote that frame at 0.042 s, its decoding timestamp and the file's start N/A (libsvtav1
+// wrote both at 0.042 s). Placed as starting at 0, that frame lands a frame late, on the next
+// segment's first one: encode of a pre-split directory of segments of 1, 22, 1 and 24 frames, each
+// video one frame or half a frame after its audio, completed with status 0 and an output holding 2
+// timestamps shared by two frames and 46 of its 48 frames a frame from the original's, with libx265
+// and hevc_nvenc, with the master build of 2026-12 (N-130592) and with 9.0.2. Numbered from 0, every
+// encode starts at 0 and the merge places each one where its segment starts, the output on the
+// original's timestamps (TestEncodePreSplitOneFrameSegments).
+//
+// The segments sptenc cuts start at 0 already (the segment muxer resets each one's timestamps), and
+// so do their encodes either way; the segments of a pre-split directory may start later, which the
+// merge took off each encode by its start where ffprobe gives one. The outputs of encode did not
+// change, packet for packet, in 142 runs with libx265, libsvtav1, hevc_nvenc and av1_nvenc and both
+// builds: Matroska, MP4 and MPEG-TS sources at 23.976, 25, 29.97 and 59.94 fps, a video 123 ms after
+// its audio, RGB, 4:4:4 and PQ sources (PQ with the master build alone, 9.0.2 running no HDR
+// model), a pre-split directory cut by the segment muxer, its videos 41 to 83 ms after their
+// files, and one of segments of 1, 22, 1 and 24 frames starting with their video.
+//
+// Rejected: numbering every encode of the public encoder functions from 0, which changes what they
+// write for every caller (an encode kept the start of its input, rounded to a frame, before the
+// frames were numbered by their index). Not tried: placing each encode in the merge by the first
+// timestamp of its video (one more probe per segment, and inpoint lines in the concat list, which
+// the concat demuxer seeks to), a change of the merge for a start the encodes need not have.
+const frameIndexTimestampsFromZero = "setpts='if(isnan(FRAME_RATE),PTS,round(N/(FRAME_RATE*TB)))'"
+
+// encodeTimestamps returns the filter numbering the frames of an encode by their index: from 0 when
+// fromZero is set (frameIndexTimestampsFromZero), from the tick the first one rounds to otherwise
+// (frameIndexTimestamps).
+func encodeTimestamps(fromZero bool) string {
+	if fromZero {
+		return frameIndexTimestampsFromZero
+	}
+	return frameIndexTimestamps
+}
 
 // FFV1VideoMasterConfig holds the configuration for FFV1VideoMaster().
 type FFV1VideoMasterConfig struct {

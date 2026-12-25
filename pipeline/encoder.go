@@ -53,7 +53,9 @@ func (e *EncoderAdapter) QPRange() (min, max int, found bool) {
 	return ffmpeg.GetEncoderQPRange(e.Encoder)
 }
 
-// Encode produces an encoded segment at the given QP using the configured ffmpeg encoder.
+// Encode produces an encoded segment at the given QP using the configured ffmpeg encoder. Every
+// encode numbers its frames from 0 (FromZero): the merge places each encode by its start, which an
+// HEVC encode of one frame does not have (see ffmpeg.frameIndexTimestampsFromZero).
 func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp int, stream core.VideoStream,
 	progress func(core.ProgressStats), debug func(string), runtimeError func(error)) error {
 	start := time.Now()
@@ -67,6 +69,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Preset:            ffmpeg.Libx265PresetSlow,
 			Quantization:      qp,
 			Output:            output,
+			FromZero:          true,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),
@@ -80,6 +83,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Preset:            ffmpeg.NVEncPresetP7,
 			Quantization:      qp,
 			Output:            output,
+			FromZero:          true,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),
@@ -90,6 +94,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Device:            e.VAAPIRendererPath,
 			Quantization:      qp,
 			Output:            output,
+			FromZero:          true,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),
@@ -100,6 +105,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Device:            e.D3D12VAGPUIndex,
 			Quantization:      qp,
 			Output:            output,
+			FromZero:          true,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),
@@ -109,6 +115,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Input:             input,
 			Quantization:      qp,
 			Output:            output,
+			FromZero:          true,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),
@@ -120,6 +127,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			CPUUsed:           ffmpeg.AV1LibaomCPUUsedDefault,
 			Quantization:      qp,
 			Output:            output,
+			FromZero:          true,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),
@@ -131,6 +139,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Preset:            ffmpeg.AV1SVTAV1PresetDefault,
 			Quantization:      qp,
 			Output:            output,
+			FromZero:          true,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),
@@ -143,6 +152,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Preset:            ffmpeg.NVEncPresetP7,
 			Quantization:      qp,
 			Output:            output,
+			FromZero:          true,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),
@@ -153,6 +163,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Device:            e.VAAPIRendererPath,
 			Quantization:      qp,
 			Output:            output,
+			FromZero:          true,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),

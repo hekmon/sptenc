@@ -73,6 +73,10 @@ type HEVCLibx265EncodeQPConfig struct {
 	Preset       Libx265EncodingPreset // if unset it will be set automatically to Libx265PresetMedium
 	Quantization int
 	Output       string // .mkv (Matroska) file recommended: the most permissive container for stream copy
+	// FromZero numbers the frames from 0 (frameIndexTimestampsFromZero), not from the tick the
+	// first one rounds to (frameIndexTimestamps): the encode starts at 0 wherever its input's video
+	// starts. sptenc's pipeline sets it.
+	FromZero bool
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // stderr error output, stats output will be send in FFMPEGStatsReport
@@ -102,7 +106,9 @@ type HEVCLibx265EncodeQPConfig struct {
 // av1_nvenc alike; three segments whose second one alone has its video 22 ms after its audio,
 // with a timestamp shared by two frames and 51 frames a frame late. Video only, an encode
 // starts with its video wherever that is, the concat places it by its video, and both outputs
-// hold the video timestamps of the original, frame by frame.
+// hold the video timestamps of the original, frame by frame. sptenc's pipeline has its encodes
+// start at 0 since (FromZero): the concat places a file by the start ffprobe gives, which an HEVC
+// encode of one frame does not have (see frameIndexTimestampsFromZero).
 //
 // Nothing reads the other streams of an encode: the output takes its audio, subtitles and the
 // rest from the original file (see RemuxSwapVideo). The encodes of sptenc's own segments did
@@ -144,7 +150,7 @@ func HEVCLibx265EncodeQP(ctx context.Context, config HEVCLibx265EncodeQPConfig) 
 	args = append(args,
 		"-i", config.Input,
 		"-map", "0:V:0", // the video alone, DO NOT map the other streams back: see WHY THE VIDEO ALONE above
-		"-vf", frameIndexTimestamps, // every frame once on the frame grid: see frameIndexTimestamps
+		"-vf", encodeTimestamps(config.FromZero), // every frame once on the frame grid: see encodeTimestamps
 		"-c:v", "libx265",
 		"-profile:v", "main10",
 		"-pix_fmt", "yuv420p10le",
@@ -170,7 +176,7 @@ func HEVCLibx265EncodeQP(ctx context.Context, config HEVCLibx265EncodeQPConfig) 
 	}
 	//// end with output
 	args = append(args,
-		"-fps_mode", "passthrough", // every frame written once, at the timestamp frameIndexTimestamps gave it
+		"-fps_mode", "passthrough", // every frame written once, at the timestamp encodeTimestamps gave it
 		"-max_interleave_delta", "0", // disable interleave buffering limit to avoid issues with large lossless packets
 		config.Output,
 	)
@@ -254,6 +260,10 @@ type HEVCNVEncEncodeQPConfig struct {
 	Preset       NVEncEncodingPreset // if unset it will be set automatically to NVEncPresetP4
 	Quantization int
 	Output       string // .mkv (Matroska) file recommended: the most permissive container for stream copy
+	// FromZero numbers the frames from 0 (frameIndexTimestampsFromZero), not from the tick the
+	// first one rounds to (frameIndexTimestamps): the encode starts at 0 wherever its input's video
+	// starts. sptenc's pipeline sets it.
+	FromZero bool
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // stderr error output, stats output will be send in FFMPEGStatsReport
@@ -322,9 +332,9 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	}
 	args = append(args, "-i", config.Input)
 	if nvdec {
-		args = append(args, "-vf", frameIndexTimestamps+",scale_cuda=format=p010le") // convert to 10bits if necessary while staying on CUDA device between nvdec and nvenc
+		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",scale_cuda=format=p010le") // convert to 10bits if necessary while staying on CUDA device between nvdec and nvenc
 	} else {
-		args = append(args, "-vf", frameIndexTimestamps+",hwupload,scale_cuda=format=p010le") // perform the 10bits conversion in CUDA for performance (as we are going to use nvenc)
+		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",hwupload,scale_cuda=format=p010le") // perform the 10bits conversion in CUDA for performance (as we are going to use nvenc)
 	}
 	//// flux selection
 	args = append(args,
@@ -433,7 +443,7 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	}
 	//// end with output
 	args = append(args,
-		"-fps_mode", "passthrough", // every frame written once, at the timestamp frameIndexTimestamps gave it
+		"-fps_mode", "passthrough", // every frame written once, at the timestamp encodeTimestamps gave it
 		"-max_interleave_delta", "0",
 		config.Output,
 	)
@@ -511,6 +521,10 @@ type HEVCVAAPIEncodeQPConfig struct {
 	// Output
 	Quantization int    // HEVCLossless is not supported by hevc_vaapi and will return an error
 	Output       string // .mkv (Matroska) file recommended: the most permissive container for stream copy
+	// FromZero numbers the frames from 0 (frameIndexTimestampsFromZero), not from the tick the
+	// first one rounds to (frameIndexTimestamps): the encode starts at 0 wherever its input's video
+	// starts. sptenc's pipeline sets it.
+	FromZero bool
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // stderr error output, stats output will be send in FFMPEGStatsReport
@@ -565,9 +579,9 @@ func HEVCVAAPIEncodeQP(ctx context.Context, config HEVCVAAPIEncodeQPConfig) (err
 	}
 	args = append(args, "-i", config.Input)
 	if vaapidec {
-		args = append(args, "-vf", frameIndexTimestamps+",scale_vaapi=format=p010le") // convert to 10bits if necessary while staying on the GPU between decode and encode
+		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",scale_vaapi=format=p010le") // convert to 10bits if necessary while staying on the GPU between decode and encode
 	} else {
-		args = append(args, "-vf", frameIndexTimestamps+",hwupload,scale_vaapi=format=p010le") // perform the 10bits conversion on GPU for performance (as we are going to use vaapi encode)
+		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",hwupload,scale_vaapi=format=p010le") // perform the 10bits conversion on GPU for performance (as we are going to use vaapi encode)
 	}
 	//// flux selection
 	args = append(args,
@@ -585,7 +599,7 @@ func HEVCVAAPIEncodeQP(ctx context.Context, config HEVCVAAPIEncodeQPConfig) (err
 	)
 	//// end with output
 	args = append(args,
-		"-fps_mode", "passthrough", // every frame written once, at the timestamp frameIndexTimestamps gave it
+		"-fps_mode", "passthrough", // every frame written once, at the timestamp encodeTimestamps gave it
 		"-max_interleave_delta", "0",
 		config.Output,
 	)
@@ -665,6 +679,10 @@ type HEVCD3D12VAEncodeQPConfig struct {
 	// Output
 	Quantization int    // HEVCLossless is not supported by hevc_d3d12va and will return an error
 	Output       string // .mkv (Matroska) file recommended: the most permissive container for stream copy
+	// FromZero numbers the frames from 0 (frameIndexTimestampsFromZero), not from the tick the
+	// first one rounds to (frameIndexTimestamps): the encode starts at 0 wherever its input's video
+	// starts. sptenc's pipeline sets it.
+	FromZero bool
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // stderr error output, stats output will be send in FFMPEGStatsReport
@@ -727,16 +745,16 @@ func HEVCD3D12VAEncodeQP(ctx context.Context, config HEVCD3D12VAEncodeQPConfig) 
 	if d3d12dec {
 		if !is10Bit {
 			// 8-bit source: round-trip through CPU for 10-bit conversion (no scale_d3d12 filter exists)
-			args = append(args, "-vf", frameIndexTimestamps+",hwdownload,format=p010le,hwupload")
+			args = append(args, "-vf", encodeTimestamps(config.FromZero)+",hwdownload,format=p010le,hwupload")
 		} else {
 			// 10-bit source: d3d12 frames pass straight through, given their timestamps alone
-			args = append(args, "-vf", frameIndexTimestamps)
+			args = append(args, "-vf", encodeTimestamps(config.FromZero))
 		}
 	} else {
 		if is10Bit {
-			args = append(args, "-vf", frameIndexTimestamps+",hwupload") // 10-bit software frames → d3d12
+			args = append(args, "-vf", encodeTimestamps(config.FromZero)+",hwupload") // 10-bit software frames → d3d12
 		} else {
-			args = append(args, "-vf", frameIndexTimestamps+",format=p010le,hwupload") // 8-bit → 10-bit conversion, then upload
+			args = append(args, "-vf", encodeTimestamps(config.FromZero)+",format=p010le,hwupload") // 8-bit → 10-bit conversion, then upload
 		}
 	}
 	//// flux selection
@@ -755,7 +773,7 @@ func HEVCD3D12VAEncodeQP(ctx context.Context, config HEVCD3D12VAEncodeQPConfig) 
 	)
 	//// end with output
 	args = append(args,
-		"-fps_mode", "passthrough", // every frame written once, at the timestamp frameIndexTimestamps gave it
+		"-fps_mode", "passthrough", // every frame written once, at the timestamp encodeTimestamps gave it
 		"-max_interleave_delta", "0",
 		config.Output,
 	)
@@ -833,6 +851,10 @@ type HEVCVideoToolboxEncodeQPConfig struct {
 	// Output
 	Quantization int    // HEVCLossless is not supported by hevc_videotoolbox and will return an error
 	Output       string // .mkv (Matroska) file recommended: the most permissive container for stream copy
+	// FromZero numbers the frames from 0 (frameIndexTimestampsFromZero), not from the tick the
+	// first one rounds to (frameIndexTimestamps): the encode starts at 0 wherever its input's video
+	// starts. sptenc's pipeline sets it.
+	FromZero bool
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // stderr error output, stats output will be send in FFMPEGStatsReport
@@ -885,14 +907,14 @@ func HEVCVideoToolboxEncodeQP(ctx context.Context, config HEVCVideoToolboxEncode
 	if !is10Bit {
 		if vtdec {
 			// 8-bit hw decode: round-trip through CPU for 10-bit conversion
-			args = append(args, "-vf", frameIndexTimestamps+",hwdownload,format=p010le,hwupload")
+			args = append(args, "-vf", encodeTimestamps(config.FromZero)+",hwdownload,format=p010le,hwupload")
 		} else {
 			// 8-bit software decode: convert to 10-bit software frames
-			args = append(args, "-vf", frameIndexTimestamps+",format=p010le")
+			args = append(args, "-vf", encodeTimestamps(config.FromZero)+",format=p010le")
 		}
 	} else {
 		// 10-bit source: the frames pass straight through, given their timestamps alone
-		args = append(args, "-vf", frameIndexTimestamps)
+		args = append(args, "-vf", encodeTimestamps(config.FromZero))
 	}
 	//// flux selection
 	args = append(args,
@@ -956,7 +978,7 @@ func HEVCVideoToolboxEncodeQP(ctx context.Context, config HEVCVideoToolboxEncode
 	)
 	//// end with output
 	args = append(args,
-		"-fps_mode", "passthrough", // every frame written once, at the timestamp frameIndexTimestamps gave it
+		"-fps_mode", "passthrough", // every frame written once, at the timestamp encodeTimestamps gave it
 		"-max_interleave_delta", "0",
 		config.Output,
 	)
