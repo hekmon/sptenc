@@ -293,10 +293,11 @@ var encodeCommand = &cli.Command{
 			)
 		}
 		defer func() {
-			// Nothing is written in the working directory before the master, so a run that stops on
-			// its source or on the segments it was given leaves it empty: an empty directory holds
-			// nothing to inspect, and saying it is left for inspection sends the user to look at
-			// nothing
+			// Nothing is left in the working directory before the master (the RPU files of the
+			// Dolby Vision plan are removed once read, but under --debug: see planDolbyVision), so
+			// a run that stops on its source or on the segments it was given leaves it empty: an
+			// empty directory holds nothing to inspect, and saying it is left for inspection sends
+			// the user to look at nothing
 			if entries, readErr := os.ReadDir(workingDir); readErr == nil && len(entries) == 0 {
 				if os.Remove(workingDir) == nil {
 					return
@@ -401,9 +402,12 @@ var encodeCommand = &cli.Command{
 				hdr.vmafPQ(videoStream, sourceRGBToYUV)); err != nil {
 				return
 			}
-			if warning := hdr.dynamicMetadataWarning(sourceName); warning != "" {
-				fmt.Fprintln(bypass, warning)
+			// What is done with its Dolby Vision, said before the search (see planDolbyVision)
+			if hdr.dolbyVision, err = planDolbyVision(ctx, bypass, sourceName, inputPath, videoStream, hdr,
+				ffmpeg.Encoder(cmd.String(encoderFlagName)), workingDir, cmd.Bool(debugFlagName)); err != nil {
+				return
 			}
+			printDolbyVisionPlan(bypass, sourceName, hdr)
 			// Detect scenes on the original file to take advantage of hw decoding
 			threshold := cmd.Float64(thresholdFlagName)
 			fmt.Fprintf(bypass, "Detecting scenes with threshold at %s...\n", pipeline.FormatSceneThreshold(threshold))
@@ -422,10 +426,14 @@ var encodeCommand = &cli.Command{
 			)
 			sceneCuts = newSceneCuts(threshold)
 			// The master, written cut into its segments: see createMasterSegments
-			if sourceTotalFrames, err = createMasterSegments(ctx, inputPath, workingDir, scenes,
-				cmd.Bool(debugFlagName), decoderCfg, sourceRGBToYUV, ""); err != nil {
+			var counted *ffmpeg.FFProbeBinaryStream
+			if sourceTotalFrames, counted, err = createMasterSegments(ctx, inputPath, workingDir, scenes,
+				cmd.Bool(debugFlagName), decoderCfg, sourceRGBToYUV, "", hdr.dolbyVisionKept()); err != nil {
 				return fmt.Errorf("failed to create the master segments: %w", err)
 			}
+			// the RPUs put on the frames of the master, one per frame, before the search (see
+			// mapDolbyVisionFrames)
+			mapDolbyVisionFrames(bypass, hdr, counted, workingDir)
 			// Build segment paths directly from known naming convention rather than
 			// scanning the directory, which avoids filesystem ordering issues.
 			segmentsPaths = make([]string, len(scenes)+1)
@@ -717,8 +725,16 @@ var encodeCommand = &cli.Command{
 		if encodeToFlac {
 			fmt.Fprintf(bypass, "\tAll audio tracks are PCM, encoding to FLAC during video remuxing.\n")
 		}
-		tags := metadata.GenerateTags(vmafAuditor, setup.cambi, ffmpeg.Encoder(cmd.String(encoderFlagName)),
-			results, finalVMAFStats, setup.model, len(segmentsPaths), sceneCuts, hdr.metadataHDR(setup.bandingPQ))
+		// The dynamic metadata of the source given back to the encodes, decided before the tags say
+		// it (see carryDynamicMetadata)
+		newVideo, err := carryDynamicMetadata(ctx, bypass, encodedSegmentsMerged, hdr.carriers(), workingDir, cmd.Bool(debugFlagName))
+		if err != nil {
+			return
+		}
+		generateTags := func() ffmpeg.FFMEGTags {
+			return metadata.GenerateTags(vmafAuditor, setup.cambi, ffmpeg.Encoder(cmd.String(encoderFlagName)),
+				results, finalVMAFStats, setup.model, len(segmentsPaths), sceneCuts, hdr.metadataHDR(setup.bandingPQ))
+		}
 		start = time.Now()
 		// the color range, matrix, transfer and primaries a pre-split directory leaves undeclared
 		// are said to come from the original file, which is not what was encoded; the encodes of a
@@ -730,9 +746,69 @@ var encodeCommand = &cli.Command{
 		// the output is removed when the run is interrupted from here on: its covers, its statistics
 		// tags or the checks of its frames and colors left undone (see removeInterruptedOutput)
 		defer func() { removeInterruptedOutput(ctx, err, outputPath) }()
-		if err = liveRemuxSwapVideo(ctx, originalFile, encodedSegmentsMerged, outputPath, encodeToFlac, tags,
-			totalDuration, newVideoName, cmd.Bool(debugFlagName)); err != nil {
-			return fmt.Errorf("failed to remux encoded video with original file: %w", err)
+		// An output carrying dynamic metadata is remuxed beside the output path, under a name of its
+		// own (see createUncheckedOutput), and checked there, then renamed to it: the output path
+		// never holds a file whose check failed, whatever happens to the file a failed check leaves
+		// (a removal that fails, a run that stops), which is removed when the run ends otherwise.
+		//
+		// A step of that only an output carrying them takes never fails the run: the remux of the
+		// video carrying them, and the removal of what failed its check, drop them all, said, and
+		// the output is remuxed from the merged encodes, as a source without dynamic metadata is.
+		// What fails the run is what a remux without them hits too: the remux of the merged
+		// encodes, a temporary name that can not be created in the output's directory, where the
+		// output is written, and the rename of the checked output within that directory, which a
+		// plain remux would have written at its path.
+		var unchecked string
+		defer func() {
+			if unchecked != "" {
+				os.Remove(unchecked)
+			}
+		}()
+		for {
+			remuxPath := outputPath
+			if newVideo != encodedSegmentsMerged {
+				if unchecked, err = createUncheckedOutput(outputPath); err != nil {
+					return fmt.Errorf("failed to create the output's temporary name in its directory: %w", err)
+				}
+				remuxPath = unchecked
+			}
+			if err = liveRemuxSwapVideo(ctx, originalFile, newVideo, remuxPath, encodeToFlac, generateTags(),
+				totalDuration, newVideoName, cmd.Bool(debugFlagName)); err != nil {
+				if remuxPath == outputPath || countCancelled(ctx, err) {
+					return fmt.Errorf("failed to remux encoded video with original file: %w", err)
+				}
+				dropCarried(bypass, hdr.carriers(), "the remux of the video carrying it failed: "+firstLine(err))
+				os.Remove(unchecked) // the remux removes what its ffmpeg left, but the name created
+				unchecked, newVideo = "", encodedSegmentsMerged
+				continue
+			}
+			if remuxPath == outputPath {
+				break
+			}
+			// The output carries what was carried into its video, checked before anything else is
+			// added to it; a failure writes it again with the others, with the tags of what it then
+			// carries, from the merged encodes when none is left
+			var redo bool
+			if redo, err = checkCarriedOutput(ctx, bypass, remuxPath, hdr.carriers(), workingDir, cmd.Bool(debugFlagName)); err != nil {
+				return
+			}
+			if !redo {
+				if err = os.Rename(remuxPath, outputPath); err != nil {
+					return fmt.Errorf("failed to name the output once checked: %w", err)
+				}
+				unchecked = ""
+				break
+			}
+			if removeErr := os.Remove(remuxPath); removeErr != nil {
+				fmt.Fprintf(bypass, "WARNING: failed to remove %s, which failed its check: %s\n", shellescape.Quote(remuxPath), removeErr)
+				dropCarried(bypass, hdr.carriers(), "the output that failed its check could not be removed")
+				unchecked, newVideo = "", encodedSegmentsMerged
+				continue
+			}
+			unchecked = ""
+			if newVideo, err = carryDynamicMetadata(ctx, bypass, encodedSegmentsMerged, hdr.carriers(), workingDir, cmd.Bool(debugFlagName)); err != nil {
+				return
+			}
 		}
 		duration = time.Since(start)
 		fmt.Fprintf(bypass, "\tRemuxed to final file %s in %s\n", shellescape.Quote(outputPath), duration.Round(time.Second))

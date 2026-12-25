@@ -280,7 +280,7 @@ func TestGenerateTagsSDRGolden(t *testing.T) {
 // writes, the HDR model named in sptenc_vmaf_model, and on top of them, each at its place,
 // sptenc_cambi_eotf=pq among the CAMBI tags when the gate is on (none with it off, the banding not
 // measured) and sptenc_hdr_dynamic_metadata_dropped after the encoder when the source carried Dolby
-// Vision or HDR10+.
+// Vision or HDR10+, then sptenc_hdr_dolby_vision when the output keeps its Dolby Vision.
 func TestGenerateTagsHDR(t *testing.T) {
 	vmafChecker, err := core.NewVMAFChecker(core.VMAFOffValue, core.VMAFOffValue, core.VMAFOffValue, core.VMAFOffValue,
 		core.VMAFOffValue, core.VMAFOffValue, 93, core.VMAFOffValue)
@@ -301,6 +301,9 @@ func TestGenerateTagsHDR(t *testing.T) {
 	const (
 		eotf    = "sptenc_cambi_eotf=pq"
 		dropped = "sptenc_hdr_dynamic_metadata_dropped="
+		kept    = "sptenc_hdr_dolby_vision="
+		// a value of sptenc_hdr_dolby_vision as encode writes it
+		dolbyVision = "profile 8.1 from source profile 7 MEL, RPUs converted by mode 2, dovi_tool 2.3.5, mkvmerge v82.0"
 	)
 	for _, tc := range []struct {
 		name    string
@@ -308,17 +311,17 @@ func TestGenerateTagsHDR(t *testing.T) {
 		summary ffmpeg.VMAFSummary
 		model   ffmpeg.VMAFModel
 		hdr     *HDR
-		after   map[string]string // the tag written after the tag holding the key, for each key
+		after   map[string][]string // the tags written after the tag holding the key, for each key
 	}{
 		{
 			name: "PQ, the CAMBI gate on", cambi: meanGate, summary: withBanding, model: ffmpeg.VMAFModelHDRFHD,
 			hdr:   &HDR{BandingPQ: true},
-			after: map[string]string{"sptenc_cambi_conf_mean=": eotf},
+			after: map[string][]string{"sptenc_cambi_conf_mean=": {eotf}},
 		},
 		{
 			name: "PQ, both CAMBI thresholds", cambi: bothGates, summary: withBanding, model: ffmpeg.VMAFModelHDRUHD,
 			hdr:   &HDR{BandingPQ: true},
-			after: map[string]string{"sptenc_cambi_conf_max=": eotf},
+			after: map[string][]string{"sptenc_cambi_conf_max=": {eotf}},
 		},
 		{
 			// both CAMBI thresholds at -1: no banding measured, no CAMBI tag
@@ -327,20 +330,28 @@ func TestGenerateTagsHDR(t *testing.T) {
 		},
 		{
 			name: "PQ, Dolby Vision", cambi: meanGate, summary: withBanding, model: ffmpeg.VMAFModelHDRFHD,
-			hdr: &HDR{BandingPQ: true, DynamicMetadataDropped: []string{DynamicMetadataDolbyVision}},
-			after: map[string]string{"sptenc_encoder_preset=": dropped + "Dolby Vision",
-				"sptenc_cambi_conf_mean=": eotf},
+			hdr:   &HDR{BandingPQ: true, DynamicMetadataDropped: []string{DynamicMetadataDolbyVision}},
+			after: map[string][]string{"sptenc_encoder_preset=": {dropped + "Dolby Vision"}, "sptenc_cambi_conf_mean=": {eotf}},
 		},
 		{
 			name: "PQ, HDR10+, the CAMBI gate off", summary: withoutBanding, model: ffmpeg.VMAFModelHDRFHD,
 			hdr:   &HDR{BandingPQ: true, DynamicMetadataDropped: []string{DynamicMetadataHDR10Plus}},
-			after: map[string]string{"sptenc_encoder_preset=": dropped + "HDR10+"},
+			after: map[string][]string{"sptenc_encoder_preset=": {dropped + "HDR10+"}},
 		},
 		{
 			name: "PQ, Dolby Vision and HDR10+", cambi: meanGate, summary: withBanding, model: ffmpeg.VMAFModelHDRFHD,
-			hdr: &HDR{BandingPQ: true, DynamicMetadataDropped: []string{DynamicMetadataDolbyVision, DynamicMetadataHDR10Plus}},
-			after: map[string]string{"sptenc_encoder_preset=": dropped + "Dolby Vision, HDR10+",
-				"sptenc_cambi_conf_mean=": eotf},
+			hdr:   &HDR{BandingPQ: true, DynamicMetadataDropped: []string{DynamicMetadataDolbyVision, DynamicMetadataHDR10Plus}},
+			after: map[string][]string{"sptenc_encoder_preset=": {dropped + "Dolby Vision, HDR10+"}, "sptenc_cambi_conf_mean=": {eotf}},
+		},
+		{
+			name: "PQ, Dolby Vision kept", cambi: meanGate, summary: withBanding, model: ffmpeg.VMAFModelHDRFHD,
+			hdr:   &HDR{BandingPQ: true, DolbyVision: dolbyVision},
+			after: map[string][]string{"sptenc_encoder_preset=": {kept + dolbyVision}, "sptenc_cambi_conf_mean=": {eotf}},
+		},
+		{
+			name: "PQ, Dolby Vision kept and HDR10+ dropped", summary: withoutBanding, model: ffmpeg.VMAFModelHDRFHD,
+			hdr:   &HDR{BandingPQ: true, DynamicMetadataDropped: []string{DynamicMetadataHDR10Plus}, DolbyVision: dolbyVision},
+			after: map[string][]string{"sptenc_encoder_preset=": {dropped + "HDR10+", kept + dolbyVision}},
 		},
 	} {
 		// the tags of the same results without HDR, then the HDR tags inserted where they go
@@ -348,13 +359,19 @@ func TestGenerateTagsHDR(t *testing.T) {
 		var want ffmpeg.FFMEGTags
 		for i := 0; i+1 < len(sdr); i += 2 {
 			want = append(want, sdr[i], sdr[i+1])
-			for key, tag := range tc.after {
+			for key, tags := range tc.after {
 				if strings.HasPrefix(sdr[i+1], key) {
-					want = append(want, "-metadata:s:v:0", tag)
+					for _, tag := range tags {
+						want = append(want, "-metadata:s:v:0", tag)
+					}
 				}
 			}
 		}
-		if len(want) != len(sdr)+2*len(tc.after) {
+		added := 0
+		for _, tags := range tc.after {
+			added += len(tags)
+		}
+		if len(want) != len(sdr)+2*added {
 			t.Fatalf("%s: a tag the HDR tags follow is missing from %q", tc.name, sdr)
 		}
 		got := GenerateTags(vmafChecker, tc.cambi, ffmpeg.HEVCEncoderLibx265, results, tc.summary, tc.model, 2, cuts, tc.hdr)

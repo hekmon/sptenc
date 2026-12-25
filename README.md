@@ -32,7 +32,7 @@ Coming from Av1an or CRF with VMAF spot checks? See [how sptenc compares](MANUAL
 
 ## Key Features
 
-- 🎯 **VMAF-driven encoding** - The quality gate is a perceptual score measured on the output, not a CRF or bitrate you hope will be enough. Netflix's VMAF v1 models see banding and part of the color defects the previous generation was blind to; the 1080p or 4K one is selected from the height of the input (see [what VMAF sees](MANUAL.md#what-vmaf-sees-and-what-it-does-not)). An HDR10 source, coded with the PQ transfer, is scored with Netflix's HDR models; an HLG source is refused, and Dolby Vision and HDR10+ metadata are not carried, which the run says and the output's tags record (see [HDR sources](MANUAL.md#hdr-sources))
+- 🎯 **VMAF-driven encoding** - The quality gate is a perceptual score measured on the output, not a CRF or bitrate you hope will be enough. Netflix's VMAF v1 models see banding and part of the color defects the previous generation was blind to; the 1080p or 4K one is selected from the height of the input (see [what VMAF sees](MANUAL.md#what-vmaf-sees-and-what-it-does-not)). An HDR10 source, coded with the PQ transfer, is scored with Netflix's HDR models; an HLG source is refused. The Dolby Vision of a profile 8.1 or 7 source is kept as profile 8.1 in an HEVC output, given dovi_tool, and dropped otherwise; HDR10+ metadata are not carried; the run says what is kept and what is dropped, and the output's tags record it (see [HDR sources](MANUAL.md#hdr-sources))
 - 🎨 **Banding kept apart** - v1 counts the banding a source already has against its encode. sptenc gates on what the encoder lost, the fidelity score, and holds the banding the encoder added under a threshold of its own, measured by CAMBI (see [Fidelity and banding](MANUAL.md#fidelity-and-banding))
 - 🎬 **Scene-aware segmentation** - Segments are cut on scene changes and each one must pass the floor on its own: a bad scene can not hide in the average of the whole file. The whole-file VMAF computed at the end is recorded in the output, it is not the gate
 - 🎞️ **Shot boundaries found by a neural network** - TransNetV2, built into sptenc, finds the shot boundaries, and every one it finds is a segment boundary: no minimum segment length, no merge, so that a shot does not share its gate with its neighbours (see [Scene Detection](MANUAL.md#scene-detection))
@@ -59,7 +59,7 @@ sptenc is organized into subcommands. Run `sptenc <command> --help` for detailed
 | Command | Alias | Category | Purpose |
 |---|---|---|---|
 | `encode` | `e` | Main | Full pipeline: split (if needed), encode segments, validate VMAF, remux, and tag |
-| `check` | `k` | Main | Check that ffmpeg, ffprobe, and mkvpropedit are present and list available encoders |
+| `check` | `k` | Main | Check that ffmpeg, ffprobe, and mkvpropedit are present and list available encoders, and the optional programs keeping Dolby Vision (dovi_tool, mkvmerge, mkvextract) |
 | `master` | `m` | Tooling | Create a lossless FFV1 intermediate from a source file for frame-accurate splitting |
 | `split` | `s` | Tooling | Detect scene changes and split a video into separate segment files |
 | `concat` | `c` | Tooling | Concatenate the video of the files of a directory, which must all declare the same video, into a single file without re-encoding |
@@ -152,10 +152,11 @@ Standalone binaries for Windows (amd64, arm64), Linux (amd64, arm64) and macOS (
   - HDR10 (PQ) sources need more, which no release has yet: Netflix's HDR models are in libvmaf's master branch, and only ffmpeg's master branch hands libvmaf the colours of the frames they need. They run with an ffmpeg built from its master from commit 58584087 (2026-10-27) on, with a libvmaf carrying the HDR models, built with zimg; `sptenc check` says whether yours runs them. A source declaring a mastering display or a content light level is encoded with `libx265`, `hevc_nvenc` or `libsvtav1`, the encoders measured to keep them (see [HDR sources](MANUAL.md#hdr-sources)).
 - `ffprobe` - bundled with ffmpeg
 - `mkvpropedit` - from [MKVToolNix](https://mkvtoolnix.download/)
+- Optional, to keep the Dolby Vision of a source: [`dovi_tool`](https://github.com/quietvoid/dovi_tool) 2.3.5 or newer, and `mkvmerge` and `mkvextract`, from MKVToolNix too. Without them its Dolby Vision is dropped, as before, and the run says so (see [HDR sources](MANUAL.md#hdr-sources)).
 
 On Windows, `winget install Gyan.FFmpeg` installs gyan.dev's latest ffmpeg, 9.1 with libvmaf at the time of writing, and puts `ffmpeg` and `ffprobe` in the `PATH`; `winget install MoritzBunkus.MKVToolNix` installs MKVToolNix, whose installer puts `mkvpropedit` in `C:\Program Files\MKVToolNix` and not in the `PATH`: sptenc looks there when the `PATH` holds none.
 
-Run `sptenc check` to verify everything is found and usable: it loads both VMAF models for real and prints the version libvmaf reports, then lists the two HDR models. The binaries are looked for in the `PATH`, and nothing is run from the current directory: an `ffmpeg.exe` kept beside your files is given by its path, `--ffmpeg-path .\ffmpeg.exe` (see [where the binaries are looked for](MANUAL.md#installation-details)).
+Run `sptenc check` to verify everything is found and usable: it loads both VMAF models for real and prints the version libvmaf reports, then lists the two HDR models, and the optional programs that keep Dolby Vision. The binaries are looked for in the `PATH`, and nothing is run from the current directory: an `ffmpeg.exe` kept beside your files is given by its path, `--ffmpeg-path .\ffmpeg.exe` (see [where the binaries are looked for](MANUAL.md#installation-details)).
 
 ## Going further
 

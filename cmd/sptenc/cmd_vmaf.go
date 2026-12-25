@@ -409,7 +409,7 @@ func (probed *probedVMAFFile) count(ctx context.Context, out io.Writer, debug bo
 	if probed.err != nil {
 		return nil, 0, probed.err
 	}
-	return liveCountProbedVideo(ctx, probed.path, probed.stats, debug, dec)
+	return liveCountProbedVideo(ctx, probed.path, probed.stats, debug, dec, false)
 }
 
 // vmafReadsDistortedFirst tells whether the vmaf command reads what the distorted video declares

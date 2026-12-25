@@ -269,7 +269,7 @@ Later keyframes, `-rc-lookahead 32`: on the clip of 300 frames both keyframes (p
 
 The values are read late: a source of 10 frames declaring the values above followed by 60 frames declaring others (green 11111, a maximum luminance of 40000000 and a light level of 2000/300; two libx265 encodes joined by a stream copy), encoded with a single keyframe (`-g 1000`), had on that keyframe the first frame's values without a lookahead, and the later frames' with `-rc-lookahead 32`, whether its frames were uploaded or decoded by NVDEC.
 
-- **HDR10 Blu-ray remux:** 2 s (77 frames) cut from it by a stream copy, its bitstream carrying a mastering display SEI and a light level of 0/0, cut by ffmpeg's segment muxer into FFV1 segments of 12, 28 and 37 frames, each encoded alone:
+- **HDR10 Blu-ray remux:** 2 s (77 frames) cut from it by a stream copy, its bitstream carrying a mastering display SEI and a light level SEI, cut by ffmpeg's segment muxer into FFV1 segments of 12, 28 and 37 frames, each encoded alone:
 
 | Segment | `-rc-lookahead 32`, master build | `-rc-lookahead 32`, 9.0.2 | No lookahead | `-rc-lookahead 1`, `2`, `4` and `8` |
 |---|---|---|---|---|
@@ -277,7 +277,7 @@ The values are read late: a source of 10 frames declaring the values above follo
 | 28 frames | zeros | zeros | the source's | the source's |
 | 37 frames | the source's | the source's | the source's | the source's |
 
-No light level SEI was written in these encodes: the FFV1 segments declared none, the source's 0/0 not being carried into them.
+No light level SEI was written in these encodes: the FFV1 segments declared none, the source's light level not being carried into them.
 
 What a decoder gets: the Matroska container of the encode, of the merge of the three segments and of the remux with the source held the source's mastering display whatever the SEI held, and ffmpeg's decoder preferred the bitstream's (the first frame of a zeroed segment carrying a mastering display entry with no field, as ffprobe prints it, and on the 12-frame synthetic encode a light level of 0/0); given `-side_data_prefer_packet mastering_display_metadata`, it took the container's.
 
@@ -1678,7 +1678,7 @@ What the HDR models give on pictures coded with the PQ transfer, what sptenc's e
 
 - **Machine:** the first one of [Setup](#setup) (AMD Ryzen 9 9950X3D, NVIDIA RTX 5090 with driver 621.47, Linux under WSL2), on 2026-12-24, with ffmpeg's master build `N-130592-g2f9b44c128-20261223`, whose libvmaf filter hands the colours of the frames to a libvmaf carrying the HDR models, and, where a run says both builds, `n9.0.2-22-g46d8f462ee-20261001`, which runs no HDR model. Other encodes ran on the machine at the same time: the durations below are orders of magnitude, from the page cache, never compared between machines.
 - **Synthetic clips:** made by ffmpeg, `testsrc2` at 320x192, 10-bit, declaring BT.2020's primaries and non-constant luminance matrix, the limited range and the PQ transfer, and, where a row says so, a mastering display `R(0.68,0.32) G(0.265,0.69) B(0.15,0.06) WP(0.3127,0.329) L(1000,0.005)` and a content light level of 1000/400 (MaxCLL/MaxFALL, cd/m²).
-- **Real content:** the first packets of two UHD Blu-ray remuxes of live-action films, an HDR10 one (3840x2160 HEVC, a mastering display and a light level of 0/0 on its first frame) and a Dolby Vision one (profile 7, compatibility 6, an enhancement layer, RPUs on its frames), each cut by a stream copy of its video, from its start unless a run says otherwise, and deleted after the runs.
+- **Real content:** the first packets of two UHD Blu-ray remuxes of live-action films, an HDR10 one (3840x2160 HEVC, a mastering display and a light level on its first frame) and a Dolby Vision one (profile 7, compatibility 6, an enhancement layer, RPUs on its frames), each cut by a stream copy of its video, from its start unless a run says otherwise, and deleted after the runs.
 
 ### A source against itself
 
@@ -1761,7 +1761,7 @@ What reading the first keyframe of each segment of a directory costs (the comman
 ### Excerpts of real content
 
 Excerpts cut by a stream copy, 2160p, PQ, BT.2020's primaries and matrix, encoded with the default profile (fidelity harmonic mean 93, the CAMBI gate at a mean of 1), `-C 4` (the outputs do not depend on it: see [Concurrent segments with a CPU encoder](#concurrent-segments-with-a-cpu-encoder)), empty cache and temporary directories, sptenc at commit `92807e2` (its libvmaf reporting `159f2da`):
-- **The HDR10 remux:** 30 s from 30 min in, 749 frames of HEVC Main 10, its first frame declaring a mastering display and a light level of 0/0.
+- **The HDR10 remux:** 30 s from 30 min in, 749 frames of HEVC Main 10, its first frame declaring a mastering display and a light level.
 - **The Dolby Vision remux:** 736 frames from 30 min in, its stream's configuration record declaring profile 7, compatibility 6, an RPU, an enhancement layer and a base layer, the enhancement layer in the same HEVC stream (its NAL units of type 63, about 130 bytes a frame, beside the RPUs' of type 62), its first frame a mastering display and a light level.
 - **A ProRes studio master of a 4K native animated short:** 10 s, 240 frames of ProRes 4444 XQ, 12-bit 4:4:4, declaring no mastering display nor light level.
 
@@ -1775,7 +1775,7 @@ Excerpts cut by a stream copy, 2160p, PQ, BT.2020's primaries and matrix, encode
 The sizes are those of one 30 s excerpt of each remux against the excerpt's own video stream: `libx265` made the HDR10 one 5.3% larger and the Dolby Vision one 0.5% larger, `hevc_nvenc` the HDR10 one 15.0% larger. Two excerpts, one of each disc: no figure of what HDR content costs.
 
 Read apart from sptenc, with `ffprobe`, on the raw streams of the outputs:
-- **The HDR10 remux:** with `libx265`, the container held the source's mastering display and no light level (the source's 0/0 counting as none), and every one of the 10 keyframes the source's mastering display and a light level of 0/0 in its SEI, and the PQ transfer, BT.2020's primaries and matrix; with `hevc_nvenc` (no lookahead in any of its 35 encode commands), every one of its 9 keyframes the source's mastering display, and no light level SEI on any.
+- **The HDR10 remux:** with `libx265`, the container held the source's mastering display, and every one of the 10 keyframes the source's mastering display and light level in its SEI, and the PQ transfer, BT.2020's primaries and matrix; with `hevc_nvenc` (no lookahead in any of its 35 encode commands), every one of its 9 keyframes the source's mastering display, and no light level SEI on any.
 - **The Dolby Vision remux:** the warning printed once, before the detection (`… carries Dolby Vision (profile 7, compatibility 6) dynamic metadata, which sptenc does not carry: the output is HDR10, its base layer and static metadata`, a build that did not name the enhancement layer yet), the tag `sptenc_hdr_dynamic_metadata_dropped=Dolby Vision`. The output's stream held the mastering display and the light level and no configuration record; it held no NAL unit of type 62 or 63 (`filter_units=pass_types=62-63` kept 0 bytes, where it kept those of both types from the excerpt), no frame any Dolby Vision side data, and every one of its 7 keyframes the source's mastering display and light level. sptenc encoded the base layer, the frames ffmpeg's HEVC decoder outputs (736 counted, the excerpt's 736). That this enhancement layer carries no picture data is inferred from its size alone.
 - **The ProRes master:** the CAMBI gate walked a segment of 2 frames from QP 35 to 12 (the banding added 3.71 at QP 35 where the source rates 0, 0.58 at QP 12; fidelity 100 at every QP from 30 down) and one of 7 frames from 20 to 11. Its output declares the limited range, PQ, BT.2020's primaries and matrix, and no mastering display nor light level, in its container and on its 9 keyframes: nothing is invented. The excerpt was written without the timecode track of the master: with it, the remux failed after the search (`Only audio, video, and subtitles are supported for Matroska`, ffmpeg's exit status 234), a failure of every source holding such a data track then, not of HDR ones, which the remux has left out since (MANUAL.md, Output).
 - **`vmaf`** of the HDR10 remux's excerpt against the `libx265` output: `hdr_vmaf_v1.1.8_1d5h_2160`, the banding in a pass of its own read with PQ's transfer, no warning, and the figures of the encode's final VMAF to every printed digit.
@@ -1793,6 +1793,55 @@ With an HDR model the banding is measured in a pass of its own, where an SDR run
 | `vmaf` of the `libx265` output | | | 203 s (fidelity and the original score) / 51 s |
 
 In the `libx265` run, the banding passes, one per segment with no walk, added about 10% to the time the search spent in VMAF passes, and the second pass of the final VMAF about 21% to its first; the banding pass ran about 2.4 times as fast per frame as the pass of the model: indicative figures, from times measured under that load, which may change the two kinds of passes differently. The search lasted 18m45s with `libx265` and 8m11s with `hevc_nvenc`, by the timestamps of the logs, the runs overlapping under different loads: the two durations are not comparable.
+
+### Dolby Vision RPUs and the frames they belong to
+
+Which RPU belongs to which frame, on `libx265` streams of 320x192 written for the purpose (PQ, b-frames, open GOPs of 24 frames, x265's preset `fast` unless a row says `slow`), each frame given an RPU of its own by dovi_tool 2.3.5's `generate` (its L1 average differing from frame to frame), injected by `inject-rpu` and muxed by mkvmerge v82.0, ffmpeg's master build. The truth is each frame ffprobe decodes and the RPU of the packet holding its presentation timestamp; dovi_tool's order is that of `extract-rpu`, the last RPUs it gives against the frames in presentation order.
+
+| Stream | Packets / frames | dovi_tool `extract-rpu`: RPUs extracted, misplaced |
+|---|---|---|
+| 400 frames, picture order counts on 8 bits (`log2-max-poc-lsb=8`), cut by a stream copy at 7.01 s, on the CRA picture of frame 144 (its count 144) | 259 / 256 | 259, 24 of the last 256 on other frames |
+| The same, preset `slow` | 256 / 256 | 256, 23 |
+| 192 frames, counts on 6 bits (`log2-max-poc-lsb=5`, which x265 wrote as 6), cut at 1.01, 1.5, 2.01, 3.01, 4.01 and 5.01 s | 192 / 192 to 99 / 96 | none misplaced |
+
+dovi_tool sorts the RPUs by the picture order count it computes for each picture, in an unsigned 64-bit integer (hevc_parser 0.6.10, `src/hevc/slice.rs`, read, not run): a stream starting on a CRA picture whose count lies in the upper half of its range wraps there, and the pictures after the wrap sort before the others. Its `extract-rpu` has no option keeping the stream's order (`dovi_tool extract-rpu --help`, 2.3.5). sptenc reads the RPU of every packet itself (`ffmpeg.PacketRPUs`) and puts each on the frame of its packet's timestamp: on the first stream above, the 256 frames of `encode`'s output carry the RPUs of the uncut stream's last 256, each its own (`TestEncodeKeepsDolbyVisionHighPOCCut`).
+
+Pictures no frame is shown of, each told by the frames ffprobe decodes:
+- **A stream copy cut on a CRA picture (`-ss` 1.5 s, 96 frames):** 75 packets, 72 frames, the 3 leading pictures (RASL) without a presentation timestamp; with its FLAC audio, 2 of them without one and the third with one.
+- **ffmpeg's segment muxer** cutting the same stream with its audio at 1.5 s, timestamps reset: 51 packets, 48 frames, the 3 leading pictures each with a presentation timestamp lower than the CRA picture's.
+- **A BLA picture:** the second CRA picture of 96 frames rewritten as a BLA one (NAL unit type 16): 96 packets, all with a presentation timestamp, 93 frames, the decoder skipping the 3 leading pictures after it; sptenc's frame count then measured frames of 41 ms to 167 ms and `encode` refused the source as of a variable frame rate. The 400 frames above rewritten so at their third CRA picture: 400 packets, 397 frames.
+- **An MP4 edit list:** the 96 frames cut at 1.5 s written to MP4: 75 packets, 60 frames; the packets the edit list starts before have negative presentation timestamps and decode to no frame.
+
+The frames' own timestamps, as the decoder gives them, need `-copyts`: without it, an MPEG-TS file whose first video timestamp was 1.483333 s (its muxer's start) had its first frame counted at 0, and an MP4 file whose video an edit list moves 0.5 s later at 23.22 ms (`TestCountFramesTimestamps`; in another MPEG-TS file, a start time of 1.4 s and a first video timestamp of 1.589 s, the first frame at 0 too). With it, every frame came out at its packet's timestamp rescaled to microseconds: 143010 in 1/90000 at 1,589,000 µs, 18900 in 1/100000 (Matroska with audio) at 189,000 µs, 538 in 1/12800 (MP4) at 42,031 µs.
+
+mkvmerge writes the mastering display of a Matroska video track in 4-byte floats, where ffmpeg writes 8: a minimum luminance of 0.0001, the value the test clips declare, came back from the file mkvmerge wrote as 9.999999747378752e-05, float32(0.0001); the values in the HEVC stream's SEI are the source's bytes.
+
+### Dolby Vision kept on excerpts of real content
+
+`encode -e hevc_nvenc -C 6` at the default profile, sptenc built from the working tree of 2026-12-25 over `9ab8dc9`, dovi_tool 2.3.5 and MKVToolNix v82.0 in the `PATH`, ffmpeg's master build, the RTX 5090 of the first machine; other work ran on the machine at the same time. Two excerpts of UHD Blu-ray remuxes cut by mkvmerge, deleted after the runs:
+- **A profile 7 MEL remux:** 981 frames (40.9 s), its first packet an IDR picture.
+- **A profile 7 FEL remux carrying HDR10+:** 953 packets, 951 frames (39.8 s), its first packet a CRA picture followed by 2 leading pictures whose timestamps (0 and 42 ms) are below its own (83 ms).
+
+| Excerpt | Said before the search | Segments, QPs | Fidelity, harmonic mean / worst frame | Output | Video against the excerpt |
+|---|---|---|---|---|---|
+| MEL | `Keeping Dolby Vision as profile 8.1 (source profile 7 MEL), the RPUs of its 981 packets read` | 10, 13 to 16, none lowered by the CAMBI gate | 93.677807 / 88.330648 | `Dolby Vision kept: profile 8.1, 981 RPUs`, status 0 | 259.24 MiB to 323.51 MiB (the files, +24.8%) |
+| FEL with HDR10+ | the warning of HDR10+ dropped, the line keeping Dolby Vision from `source profile 7 FEL`, the warning of the full enhancement layer, `Left out the RPUs of 2 packets the decoder shows no frame of` | 14, 12 to 23, 4 lowered by the CAMBI gate and 1 a CAMBI best effort (the cache holding the first run) | 94.902988 / 81.456454 | `Dolby Vision kept: profile 8.1, 951 RPUs`, status 0 | 320.78 MiB to 101.22 MiB (the files) |
+| MEL, no dovi_tool in the `PATH` | the warning of the dynamic metadata and enhancement layer dropped, `Dolby Vision is not kept: dovi_tool is needed to keep it (…)` | the same as the first run | 93.677807 / 88.330648 | status 0, tagged `sptenc_hdr_dynamic_metadata_dropped=Dolby Vision`, no configuration record | 259.24 MiB to 323.34 MiB |
+
+Read apart from sptenc: the RPUs of the frames ffprobe decodes from each output, in presentation order, against those of each excerpt read the same way and converted by `dovi_tool editor` (mode 2): equal, 981 of 981 and 951 of 951. Both outputs declare profile 8, compatibility 1, no enhancement layer, hold no NAL unit of type 63, and are tagged `sptenc_hdr_dolby_vision` (`profile 8.1 from source profile 7 MEL, RPUs converted by mode 2, dovi_tool 2.3.5, mkvmerge v82.0`, `… 7 FEL …`), the second also `sptenc_hdr_dynamic_metadata_dropped=HDR10+`; the end check of static metadata printed nothing, and no `.unchecked.mkv` file was left beside them. The run without dovi_tool chose the same QPs and the same fidelity figures; its output is 170,601 bytes smaller than the one keeping Dolby Vision, whose 981 RPUs take 160,874 bytes with their start codes, and whose HEVC stream stripped of them is 4,885 bytes larger, the parameter sets mkvextract writes in-band before keyframes whose packets hold none (`hevc_nvenc`'s). That `hevc_nvenc` made the first excerpt larger than its source at the default gate is that excerpt's figure, not one of Dolby Vision sources.
+
+The line said before the search is quoted as that build printed it: it now counts the RPUs and the packets apart (`…, 981 RPUs read from its 981 packets, …`). That build checked the stream carrying the RPUs against the encodes packet by packet, NAL units of the types it adds and of the parameter sets and SEI messages taken out of both; the check unit by unit that replaced it was not run on these excerpts.
+
+The check unit by unit was run on 10 s excerpts of the same two remuxes, cut by mkvmerge from 40 min in, and of a third, an HDR10 UHD Blu-ray remux of a live-action film without Dolby Vision, with `hevc_nvenc -C 6` and with `libx265`, each run from an empty cache, ffmpeg's master build, dovi_tool 2.3.5, MKVToolNix v82.0, on 2026-12-25:
+
+| Excerpt | Encoder | Segments | Said | Frames whose RPU, read apart from sptenc, is the excerpt's converted by mode 2 |
+|---|---|---|---|---|
+| MEL, 240 packets, 240 frames | `hevc_nvenc` | 2 | `Dolby Vision kept: profile 8.1, 240 RPUs`, status 0 | 240 of 240 |
+| MEL | `libx265` | 2 | the same, status 0 | 240 of 240 |
+| FEL with HDR10+, 248 packets, 246 frames | `hevc_nvenc` | 5, one lowered by the CAMBI gate from QP 20 to 12 | `Left out the RPUs of 2 packets the decoder shows no frame of`, `Dolby Vision kept: profile 8.1, 246 RPUs`, status 0 | 246 of 246 |
+| FEL with HDR10+ | `libx265` | 5, one lowered from QP 21 to 20 | the same, status 0 | 246 of 246 |
+
+Read apart: ffmpeg copied the video of each file keeping its RPU NAL units alone (`filter_units=pass_types=62`), each packet took the presentation timestamp ffprobe lists for the file's own packet in the same place, and the RPUs of the timestamps of the frames ffprobe decodes, in their order, were compared byte for byte with the excerpt's, read the same way and converted by `dovi_tool editor` (mode 2). Every output declared profile 8, compatibility 1, no enhancement layer, and nothing was left beside it or in its temporary directory. The HDR10 excerpt, encoded the same way by sptenc built from the tree before Dolby Vision was kept (`9ab8dc9`), came out with the same packets, video and audio (`ffmpeg -map 0 -c copy -f framemd5`), with both encoders, its tags the same but for sptenc's version and the date of the statistics tags.
 
 ## An HDR source through the SDR models
 

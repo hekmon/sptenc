@@ -66,8 +66,10 @@ const (
 	sptencCAMBIBestEffortTagKey       = "sptenc_cambi_best_effort_segments"
 	// the transfer the banding was read with, for an HDR source (see HDR.BandingPQ)
 	sptencCAMBIEOTFTagKey = "sptenc_cambi_eotf"
-	// HDR: the dynamic metadata of the source the output does not carry (see HDR)
+	// HDR: the dynamic metadata of the source the output does not carry, and the Dolby Vision it
+	// carries (see HDR)
 	sptencHDRDynamicMetadataDroppedTagKey = "sptenc_hdr_dynamic_metadata_dropped"
+	sptencHDRDolbyVisionTagKey            = "sptenc_hdr_dolby_vision"
 )
 
 // The dynamic metadata an HDR source can carry and an output of sptenc does not, as
@@ -93,10 +95,16 @@ const (
 // (DynamicMetadataDolbyVision, DynamicMetadataHDR10Plus, in that order), the ones encode warned
 // about: written as sptenc_hdr_dynamic_metadata_dropped, joined by ", ", nothing when it is empty.
 // The output is HDR10, the base layer of the source and its static metadata, and a file holding it
-// does not say it lost them otherwise.
+// does not say it lost them otherwise. Dolby Vision is not named there when the output carries it.
+//
+// DolbyVision describes the Dolby Vision the output carries, written as sptenc_hdr_dolby_vision,
+// nothing when it is empty: the profile written (8.1), the source's, how its RPUs were converted and
+// the versions of dovi_tool and mkvmerge, which the RPUs' bytes and the configuration record depend
+// on.
 type HDR struct {
 	BandingPQ              bool
 	DynamicMetadataDropped []string
+	DolbyVision            string
 }
 
 // SceneCuts tells how the segments of an encode were cut, when sptenc detected its scenes (encode
@@ -166,6 +174,9 @@ func GenerateTags(vc core.VMAFChecker, cambi core.CAMBIChecker, encoder ffmpeg.E
 	if hdr != nil && len(hdr.DynamicMetadataDropped) > 0 {
 		flags = append(flags, "-metadata:s:v:0", fmt.Sprintf("%s=%s", sptencHDRDynamicMetadataDroppedTagKey,
 			strings.Join(hdr.DynamicMetadataDropped, ", ")))
+	}
+	if hdr != nil && hdr.DolbyVision != "" {
+		flags = append(flags, "-metadata:s:v:0", fmt.Sprintf("%s=%s", sptencHDRDolbyVisionTagKey, hdr.DolbyVision))
 	}
 	// QP Stats
 	minQP, maxQP := statsQP.GetMinMaxQPs()

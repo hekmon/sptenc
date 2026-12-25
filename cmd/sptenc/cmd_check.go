@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 
+	"github.com/hekmon/sptenc/dovitool"
 	"github.com/hekmon/sptenc/ffmpeg"
 	"github.com/hekmon/sptenc/mkvtoolnix"
 
@@ -25,7 +27,9 @@ var checkCommand = &cli.Command{
 		"    are loaded for real, on two frames ffmpeg generates by itself; the HDR models, which\n" +
 		"    PQ sources need, are listed after them and leave the status to the others)\n" +
 		"  * ffprobe\n" +
-		"  * mkvpropedit",
+		"  * mkvpropedit\n" +
+		"  * optional, for keeping the Dolby Vision of a source: dovi_tool, mkvmerge and mkvextract\n" +
+		"    (listed after the others, they leave the status to them)",
 	Action: func(ctx context.Context, cmd *cli.Command) (err error) {
 		fmt.Println()
 		fmt.Println("Third-Party Tools Check")
@@ -132,6 +136,7 @@ var checkCommand = &cli.Command{
 			fmt.Println()
 		}
 		renderCheckTable("📦  mkvpropedit", mkvpropeditRows, maxLabelWidth)
+		renderCheckTable("🌈  Dolby Vision (optional)", checkDolbyVisionTools(ctx), maxLabelWidth)
 		// Print encoder availability tables
 		if ffmpegOK {
 			fmt.Println()
@@ -197,6 +202,40 @@ func checkHDRModels(ctx context.Context) (rows [][2]string, reasons []string) {
 	for _, reason := range order {
 		reasons = append(reasons, fmt.Sprintf("  %s not available: %s", strings.Join(models[reason], " and "), reason))
 	}
+	return
+}
+
+// checkDolbyVisionTools returns the rows of check for the programs encode runs to keep the Dolby
+// Vision of a source (see planDolbyVision): dovi_tool, at least dovitool.MinimumVersion, and the
+// mkvmerge and mkvextract of MKVToolNix, looked for beside mkvpropedit (see mkvtoolnix.MKVMerge).
+//
+// # WHY THEY DO NOT DECIDE THE STATUS
+//
+// Without them encode drops the Dolby Vision of a source, as it always did, with a warning naming
+// what is missing and the tag sptenc_hdr_dynamic_metadata_dropped, and encodes the rest: nothing
+// else needs them.
+func checkDolbyVisionTools(ctx context.Context) (rows [][2]string) {
+	// an error's first line alone, the command line and the program's output after it left out of a
+	// table, but for the hint of an executable found in the current directory, its last line
+	row := func(name, version string, err error) [2]string {
+		if err != nil {
+			said := firstLine(err)
+			if errors.Is(err, exec.ErrDot) {
+				lines := strings.Split(strings.TrimRight(err.Error(), "\n"), "\n")
+				if last := lines[len(lines)-1]; last != said {
+					said += " " + last
+				}
+			}
+			return [2]string{name, boolToEmoji(false) + " " + said}
+		}
+		return [2]string{name, boolToEmoji(true) + " " + version}
+	}
+	doviVersion, doviErr := dovitool.Version(ctx)
+	rows = append(rows, row("dovi_tool", doviVersion, withCurrentDirectoryHint(doviErr, "dovi_tool", doviToolPathFlagName)))
+	mergeVersion, mergeErr := mkvtoolnix.GetMKVMergeVersion(ctx)
+	rows = append(rows, row("mkvmerge", mergeVersion, mergeErr))
+	extractVersion, extractErr := mkvtoolnix.GetMKVExtractVersion(ctx)
+	rows = append(rows, row("mkvextract", extractVersion, extractErr))
 	return
 }
 

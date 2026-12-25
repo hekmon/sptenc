@@ -85,19 +85,27 @@ func liveProbeVideoCF(ctx context.Context, inputFilePath string, debug bool, dec
 	if err != nil {
 		return
 	}
-	return liveCountProbedVideo(ctx, inputFilePath, mediaInfos, debug, dec)
+	return liveCountProbedVideo(ctx, inputFilePath, mediaInfos, debug, dec, false)
 }
 
 // liveCountProbedVideo is liveProbeVideoCF given the probe of the file (see getStreamsInfos),
-// which it does not run again.
-func liveCountProbedVideo(ctx context.Context, inputFilePath string, mediaInfos ffmpeg.FFProbeStats, debug bool, dec ffmpeg.HWDecoderConfig) (
+// which it does not run again. With timestamps, the presentation timestamp of every frame decoded
+// is kept too (see ffmpeg.CountFramesConfig.Timestamps).
+func liveCountProbedVideo(ctx context.Context, inputFilePath string, mediaInfos ffmpeg.FFProbeStats, debug bool, dec ffmpeg.HWDecoderConfig,
+	timestamps bool) (
 	videoInfos *ffmpeg.FFProbeBinaryStream, duration time.Duration, err error) {
 	duration = mediaInfos.Format.Duration
 	if videoInfos = mediaInfos.VideoTrackSkippingCovers(); videoInfos == nil {
 		err = errors.New("input file has no video stream" + onlyCovers(mediaInfos))
 		return
 	}
-	frames, err := liveCountFrames(ctx, inputFilePath, videoInfos.CodecName, duration, debug, dec)
+	var start time.Duration // the progress of a count keeping the file's timestamps starts there
+	if timestamps {
+		if seconds, parseErr := strconv.ParseFloat(mediaInfos.Format.StartTime, 64); parseErr == nil {
+			start = time.Duration(seconds * float64(time.Second))
+		}
+	}
+	frames, err := liveCountFrames(ctx, inputFilePath, videoInfos.CodecName, duration, debug, dec, timestamps, start)
 	if err != nil {
 		return
 	}
@@ -105,7 +113,8 @@ func liveCountProbedVideo(ctx context.Context, inputFilePath string, mediaInfos 
 	return
 }
 
-func liveCountFrames(ctx context.Context, path string, codec ffmpeg.CodecName, duration time.Duration, debug bool, dec ffmpeg.HWDecoderConfig) (
+func liveCountFrames(ctx context.Context, path string, codec ffmpeg.CodecName, duration time.Duration, debug bool, dec ffmpeg.HWDecoderConfig,
+	timestamps bool, start time.Duration) (
 	frames ffmpeg.ReadFrames, err error) {
 	// prepare live progress
 	var currentStats ffmpeg.ProgressStats
@@ -131,7 +140,7 @@ func liveCountFrames(ctx context.Context, path string, codec ffmpeg.CodecName, d
 	defer liveprogress.RemoveBar(bar)
 	progress := func(stats ffmpeg.ProgressStats) {
 		currentStats = stats
-		bar.CurrentSet(uint64(stats.Time))
+		bar.CurrentSet(uint64(max(stats.Time-start, 0)))
 	}
 	// exec ffmpeg
 	return ffmpeg.CountFrames(ctx, ffmpeg.CountFramesConfig{
@@ -139,6 +148,7 @@ func liveCountFrames(ctx context.Context, path string, codec ffmpeg.CodecName, d
 		Path:            path,
 		Codec:           codec,
 		HWDecoderConfig: dec,
+		Timestamps:      timestamps,
 		// Reporting
 		Debug: func(s string) {
 			if debug {

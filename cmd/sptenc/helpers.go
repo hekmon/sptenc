@@ -139,6 +139,9 @@ type hdrSource struct {
 	// read for its dynamic metadata alone (see readOriginalDynamicMetadata); nothing for a file, and
 	// for a directory of SDR segments.
 	original ffmpeg.HDRSideData
+	// dolbyVision is what encode does with the Dolby Vision of a file (see planDolbyVision), nil
+	// when the file carries none and for a pre-split directory, whose Dolby Vision is dropped.
+	dolbyVision *dolbyVision
 }
 
 // checkHDRSource decides what encode does with the video stream it is about to work on, named what
@@ -353,17 +356,24 @@ func hdrStaticMetadataRefusal(what string, encoder ffmpeg.Encoder, data ffmpeg.H
 		what, strings.Join(declared, " and "), does, ffmpeg.HEVCEncoderLibx265, ffmpeg.HEVCEncoderNVEnc, ffmpeg.AV1EncoderSVTAV1)
 }
 
-// dynamicMetadataWarning returns the warning of a PQ source carrying dynamic metadata sptenc does
-// not carry, Dolby Vision or HDR10+, empty for one carrying neither (and for an SDR source, whose
-// side data are not read). Dolby Vision is told by the configuration record of the stream, else by
+// dynamicMetadataWarning returns the warning of a PQ source carrying dynamic metadata its output
+// does not carry, Dolby Vision (unless it is kept, see planDolbyVision) or HDR10+, empty for one
+// carrying neither (and for an SDR source, whose side data are not read). Dolby Vision is told by the configuration record of the stream, else by
 // the RPU of the first frame; HDR10+ by its side data on either.
 func (source hdrSource) dynamicMetadataWarning(what string) string {
-	dropped := dynamicMetadataDropped(source.sideData)
+	data := source.sideData
+	if source.dolbyVisionKept() {
+		data.DolbyVision, data.DolbyVisionRPU = nil, false
+	}
+	dropped := dynamicMetadataDropped(data)
 	if dropped == "" {
 		return ""
 	}
-	return fmt.Sprintf("WARNING: %s carries %s, which sptenc does not carry: the output is HDR10, its base layer and static metadata",
-		what, dropped)
+	output := "the output is HDR10, its base layer and static metadata"
+	if source.dolbyVisionKept() {
+		output = "the output is HDR10 and Dolby Vision profile 8.1"
+	}
+	return fmt.Sprintf("WARNING: %s carries %s, which the output does not carry: %s", what, dropped, output)
 }
 
 // dynamicMetadataDropped says what a warning of HDR side data (data) names dropped: the dynamic

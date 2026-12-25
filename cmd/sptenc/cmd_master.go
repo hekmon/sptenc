@@ -154,7 +154,7 @@ var masterCommand = &cli.Command{
 // the source any more, a variable frame rate being refused by the count.
 func createMaster(ctx context.Context, inputFilePath, outputFile string, debug bool, decoderCfg ffmpeg.HWDecoderConfig,
 	rgbToYUV ffmpeg.YUVMatrix, dropped string) (outputFileResult string, totalFrames int, duration time.Duration, err error) {
-	if totalFrames, duration, err = countMasterFrames(ctx, inputFilePath, debug, decoderCfg); err != nil {
+	if totalFrames, duration, _, err = countMasterFrames(ctx, inputFilePath, debug, decoderCfg, false); err != nil {
 		return
 	}
 	if dropped != "" {
@@ -196,7 +196,8 @@ func createMaster(ctx context.Context, inputFilePath, outputFile string, debug b
 // Segment give, same packets and same timestamps (see ffmpeg.TestFFV1VideoMasterSegments),
 // without the master ever being on disk whole. Both with the hardware decoder of decoderCfg, and
 // an RGB source converted to YUV with the matrix rgbToYUV (see sourceYUVMatrix). dropped is printed
-// once the frames are counted, as createMaster prints it.
+// once the frames are counted, as createMaster prints it. counted is the source's video as
+// counted, the timestamps of its frames kept when asked (timestamps, see countMasterFrames).
 //
 // # WHY THIS EXISTS
 //
@@ -227,8 +228,9 @@ func createMaster(ctx context.Context, inputFilePath, outputFile string, debug b
 //     writes (seen at 24000/1001 and 60000/1001 fps): the frames and their timestamps are the
 //     same, and nothing but the progress bars reads that duration.
 func createMasterSegments(ctx context.Context, inputFilePath, outputDir string, scenes []ffmpeg.Scene, debug bool,
-	decoderCfg ffmpeg.HWDecoderConfig, rgbToYUV ffmpeg.YUVMatrix, dropped string) (totalFrames int, err error) {
-	if totalFrames, _, err = countMasterFrames(ctx, inputFilePath, debug, decoderCfg); err != nil {
+	decoderCfg ffmpeg.HWDecoderConfig, rgbToYUV ffmpeg.YUVMatrix, dropped string, timestamps bool) (
+	totalFrames int, counted *ffmpeg.FFProbeBinaryStream, err error) {
+	if totalFrames, _, counted, err = countMasterFrames(ctx, inputFilePath, debug, decoderCfg, timestamps); err != nil {
 		return
 	}
 	if dropped != "" {
@@ -321,13 +323,18 @@ func writeSegmentsMasters(ctx context.Context, segmentsPaths []string, durations
 }
 
 // countMasterFrames counts the frames of the source a master is made from, and rejects it when
-// they do not last the same time, with the hardware decoder of decoderCfg.
-func countMasterFrames(ctx context.Context, inputFilePath string, debug bool, decoderCfg ffmpeg.HWDecoderConfig) (
-	totalFrames int, duration time.Duration, err error) {
+// they do not last the same time, with the hardware decoder of decoderCfg. With timestamps the
+// presentation timestamp of every frame is kept on videoInfos (see
+// ffmpeg.CountFramesConfig.Timestamps), for the Dolby Vision kept (see mapDolbyVisionFrames).
+func countMasterFrames(ctx context.Context, inputFilePath string, debug bool, decoderCfg ffmpeg.HWDecoderConfig, timestamps bool) (
+	totalFrames int, duration time.Duration, videoInfos *ffmpeg.FFProbeBinaryStream, err error) {
 	// count frames
 	fmt.Fprintln(liveprogress.Bypass(), "Counting the exact number of frames...")
 	start := time.Now()
-	videoInfos, duration, err := liveProbeVideoCF(ctx, inputFilePath, debug, decoderCfg)
+	mediaInfos, err := getStreamsInfos(ctx, inputFilePath, debug)
+	if err == nil {
+		videoInfos, duration, err = liveCountProbedVideo(ctx, inputFilePath, mediaInfos, debug, decoderCfg, timestamps)
+	}
 	if err != nil {
 		err = fmt.Errorf("failed to count number of frames: %w", err)
 		return
