@@ -423,6 +423,12 @@ The check runs twice: `checkSourceVideo` at startup compares the frame rates the
 
 **Implication:** Adding VFR support means carrying every frame's own timestamp through the encodes and the concat, both of which rebuild a constant grid today. This is a design change, not a configuration flag.
 
+### Every encode numbers its frames by their index
+
+The master and every encoder function put `ffmpeg.frameIndexTimestamps` (`setpts`) first in their filter chain: frame N gets the time of the tick the first frame rounds to plus N frames. Left to the encoder's time base (1/frame rate under `-fps_mode passthrough`), each timestamp was rounded on its own, and a constant frame rate stream whose frames sit half a frame off the grid, rounded to the millisecond by Matroska, had a third of its frames share a tick with a neighbour: 16 of 48 in the master, 32 of 96 in the output of `encode`, status 0 and no warning, with ffmpeg 9.0.2 and its master build alike, and libx265, libsvtav1, hevc_nvenc and av1_nvenc did the same on the segments of a pre-split directory of that kind, which reach them without a master. ffmpeg's segment muxer makes such files (`-reset_timestamps 1` on a Matroska file holding HEVC and FLAC audio at 44.1 kHz, the master build: video 146 ms after the audio, 3.504 frames). A stream on the grid gets the timestamps it got before: the master packet for packet, and `encode` the same output on the sources of the sections above. The measurements are in the comment of `frameIndexTimestamps`, `ffmpeg.TestFrameIndexTimestamps` and `TestEncodeOffGridSource` (`cmd/sptenc`) replay them. The frame counter and the feed of the detection still number the frames by their timestamps, and on such a source print a line per shared tick (`non monotonically increasing dts`), their counts and frames right.
+
+**Implication:** a new encode of decoded frames puts `frameIndexTimestamps` first in its filter chain. Rejected: `-enc_time_base demux` (the input's timestamps, off the grid, kept in the master and the encodes, and every encoder's time base changed for every source), `-r` as an input option (frames numbered from 0, the rate in every command).
+
 ### libaom-av1 is excluded
 
 `libaom-av1` is too slow for iterative per-segment QP search, where each segment may be encoded multiple times. SVT-AV1 is the CPU AV1 encoder the CLI offers.

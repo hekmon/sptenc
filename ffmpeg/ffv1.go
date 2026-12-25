@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hekmon/sptenc/childprocess"
@@ -15,6 +16,51 @@ import (
 
 // masterPixelFormat is the pixel format of the master, and of every encode: 10-bit 4:2:0.
 const masterPixelFormat = "yuv420p10le"
+
+// frameIndexTimestamps is the first filter of every encode of decoded frames, the master's and
+// each encoder function's: it gives frame N the time of the frame the first one rounds to plus N
+// frames at FRAME_RATE (the rate of the frames in the filter graph, which the encoder's time base
+// is made of), in the time base of the filter (TB), rounded to its tick. The encoder then rescales
+// each timestamp to its own time base, one tick per frame, and gets the index of the frame back.
+// The pictures are left as they are. Where the frame rate or the first timestamp is not a number,
+// the timestamps are left as they are too (a guard: no input made for this reached it).
+//
+// # WHY THE INDEX OF THE FRAME, NOT ITS TIMESTAMP
+//
+// An encode run with -fps_mode passthrough and no -enc_time_base gives its encoder the time base
+// 1/frame rate (fftools' default for video) and rescales the timestamp of each frame into it on its
+// own, to the nearest tick. Where the frames lie on the frame grid, that is their index. Where they
+// lie half a frame off it, their container having rounded them to the millisecond, some round down
+// and some up: two frames on one tick and none on the next. Measured with ffmpeg 9.0.2 and its
+// master build of 2026-12 (N-130592) alike, on 48 frames of testsrc2 at 24 fps in FFV1 joined in
+// Matroska to a FLAC audio, the video 20.83 ms after it (-itsoffset 0.0208333: frames at 21, 63, 104,
+// 146 ms...): the master held 16 timestamps shared by two frames (42, 83, 83, 167, 208, 208...); the
+// segment muxer wrote the second of each pair 1 ms later (83, 84), and the encodes of those segments,
+// rounding them again, put them back on one tick. encode of a 96-frame source of that kind, cut in
+// three, completed with status 0 and an output holding 32 timestamps shared by two frames, frames of
+// 0, 42 and 83 ms, the frame counts all right. libx265, libsvtav1, hevc_nvenc and av1_nvenc did the
+// same given such an input directly (31 of 47 frames not a frame after the previous one, NVDEC
+// decoding an HEVC one), which is what the segments of a pre-split directory are when they hold no
+// master. Such a stream has a constant frame rate, its frames lasting 41 and 42 ms as those of a
+// stream on the grid do, and ffmpeg's segment muxer makes one: -reset_timestamps 1 on a Matroska file
+// holding HEVC and FLAC audio at 44.1 kHz put the video 146 ms after the audio with the master build
+// (3.504 frames, 48 shared timestamps of 144 in its master), 147 ms with 9.0.2 (none).
+//
+// The index is what the rest of the pipeline counts in: the master is cut by frame counts, the
+// concat states each segment's duration from its frame count and snaps to the frame grid, VMAF
+// pairs the frames by their order, and the remux puts the video where the original's starts against
+// its audio (see RemuxVideoOffset). The first frame keeps the tick it rounded to, so a stream on the
+// grid gets the timestamps it got before: the master the same packets on Matroska, MPEG-TS and MP4
+// sources (TestFrameIndexTimestamps), and encode the same output, packet for packet, on sources
+// starting with their audio and 123 ms after it, with AAC audio, at 24000/1001 and 60000/1001, RGB
+// and 4:4:4, and on a pre-split directory cut by the segment muxer with AAC audio, with both builds.
+// A variable frame rate is refused before the master (see FFProbeBinaryStream.IsConstantFrameRate).
+//
+// Rejected: -enc_time_base demux, which keeps the timestamps of the input, off the grid, in the
+// master and the encodes, and changes the time base of every encoder for every source; -r as an
+// input option, which numbers the frames from 0 and needs the rate in every command.
+const frameIndexTimestamps = "setpts='if(isnan(FRAME_RATE*STARTPTS),PTS," +
+	"round((round(STARTPTS*TB*FRAME_RATE)+N)/(FRAME_RATE*TB)))'"
 
 // FFV1VideoMasterConfig holds the configuration for FFV1VideoMaster().
 type FFV1VideoMasterConfig struct {
@@ -140,17 +186,19 @@ func FFV1VideoMaster(ctx context.Context, config FFV1VideoMasterConfig) (err err
 		"-i", config.InputFilePath,
 		"-map", "0:V:0", // we only want the video stream
 	)
+	filters := []string{frameIndexTimestamps} // every frame once on the frame grid: see frameIndexTimestamps
 	if config.RGBToYUV != "" {
-		args = append(args, "-vf", RGBToYUVFilter(config.RGBToYUV))
+		filters = append(filters, RGBToYUVFilter(config.RGBToYUV))
 	} else if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.InputFilePath}); err == nil &&
 		stats.VideoTrackSkippingCovers() != nil && IsFullChromaYUV(stats.VideoTrackSkippingCovers().PixFmt) {
-		args = append(args, "-vf", FullChromaToMasterFilter)
+		filters = append(filters, FullChromaToMasterFilter)
 	}
+	args = append(args, "-vf", strings.Join(filters, ","))
 	args = append(args,
 		"-c:v", "ffv1", // encoded as ffv1
 		"-g", "1", // with every frame self contained
 		"-pix_fmt", masterPixelFormat, // in 10bits output
-		"-fps_mode", "passthrough", // preserve original timestamps
+		"-fps_mode", "passthrough", // every frame written once, at the timestamp frameIndexTimestamps gave it
 	)
 	if config.SegmentsDir != "" {
 		args = append(args, segmentsOutputArgs(config.ScenesFrames, config.SegmentsDir)...)

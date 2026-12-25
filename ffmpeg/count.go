@@ -130,10 +130,12 @@ func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFram
 		"-fps_mode", "passthrough", // no frame duplicated or dropped: every decoded frame is counted
 		// The null muxer still receives every frame, with its timestamp rescaled to one tick
 		// per frame (1/frame rate). If it floods stderr with "non monotonically increasing
-		// dts X >= X", the file's timestamps have drifted from the frame grid by half a
-		// frame: two consecutive frames round to the same tick. The count itself is right
-		// (nothing is dropped), the file is not: this is how the concat drift was found, see
-		// GenerateConcatList in concat.go.
+		// dts X >= X", the file's timestamps lie half a frame off the frame grid: two
+		// consecutive frames round to the same tick. The count itself is right (nothing is
+		// dropped). A file that drifted there is not: this is how the concat drift was found,
+		// see GenerateConcatList in concat.go. A file whose frames sit half a frame off the
+		// grid from its start, at a constant rate, is sound and floods it all the same: the
+		// encodes number such frames by their index (see frameIndexTimestamps).
 		"-f", "null", "-",
 	)
 	// Prepare command

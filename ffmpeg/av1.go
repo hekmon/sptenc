@@ -106,6 +106,7 @@ func AV1LibaomEncodeQP(ctx context.Context, config AV1LibaomEncodeQPConfig) (err
 		strconv.FormatFloat(float64(StatsPeriod)/float64(time.Second), 'f', -1, 64),
 		"-i", config.Input,
 		"-map", "0:V:0", // the video alone: see HEVCLibx265EncodeQP
+		"-vf", frameIndexTimestamps, // every frame once on the frame grid: see frameIndexTimestamps
 		"-c:v", "libaom-av1",
 		"-pix_fmt", "yuv420p10le", // force 10-bit output (AV1 main profile covers 8/10bit, unlike HEVC main10)
 		"-cpu-used", strconv.Itoa(config.CPUUsed),
@@ -137,7 +138,7 @@ func AV1LibaomEncodeQP(ctx context.Context, config AV1LibaomEncodeQPConfig) (err
 	)
 	// // end with output
 	args = append(args,
-		"-fps_mode", "passthrough", // preserve original timestamps, prevent frame drop/duplicate
+		"-fps_mode", "passthrough", // every frame written once, at the timestamp frameIndexTimestamps gave it
 		"-max_interleave_delta", "0",
 		config.Output,
 	)
@@ -269,6 +270,7 @@ func AV1SVTAV1EncodeQP(ctx context.Context, config AV1SVTAV1EncodeQPConfig) (err
 	args = append(args,
 		"-i", config.Input,
 		"-map", "0:V:0", // the video alone: see HEVCLibx265EncodeQP
+		"-vf", frameIndexTimestamps, // every frame once on the frame grid: see frameIndexTimestamps
 		"-c:v", "libsvtav1",
 		"-pix_fmt", "yuv420p10le", // force 10-bit output (wrapper only supports yuv420p/yuv420p10le anyway)
 		"-preset", strconv.Itoa(config.Preset),
@@ -283,7 +285,7 @@ func AV1SVTAV1EncodeQP(ctx context.Context, config AV1SVTAV1EncodeQPConfig) (err
 	)
 	// // end with output
 	args = append(args,
-		"-fps_mode", "passthrough", // preserve original timestamps, prevent frame drop/duplicate
+		"-fps_mode", "passthrough", // every frame written once, at the timestamp frameIndexTimestamps gave it
 		"-max_interleave_delta", "0",
 		config.Output,
 	)
@@ -438,9 +440,9 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 	}
 	args = append(args, "-i", config.Input)
 	if nvdec {
-		args = append(args, "-vf", "scale_cuda=format=p010le") // convert to 10bits if necessary while staying on CUDA device between nvdec and nvenc
+		args = append(args, "-vf", frameIndexTimestamps+",scale_cuda=format=p010le") // convert to 10bits if necessary while staying on CUDA device between nvdec and nvenc
 	} else {
-		args = append(args, "-vf", "hwupload,scale_cuda=format=p010le") // perform the 10bits conversion in CUDA for performance (as we are going to use nvenc)
+		args = append(args, "-vf", frameIndexTimestamps+",hwupload,scale_cuda=format=p010le") // perform the 10bits conversion in CUDA for performance (as we are going to use nvenc)
 	}
 	//// flux selection
 	args = append(args,
@@ -474,7 +476,7 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 	}
 	// // end with output
 	args = append(args,
-		"-fps_mode", "passthrough", // preserve original timestamps, prevent frame drop/duplicate
+		"-fps_mode", "passthrough", // every frame written once, at the timestamp frameIndexTimestamps gave it
 		"-max_interleave_delta", "0",
 		config.Output,
 	)
@@ -612,9 +614,9 @@ func AV1VAAPIEncodeQP(ctx context.Context, config AV1VAAPIEncodeQPConfig) (err e
 	}
 	args = append(args, "-i", config.Input)
 	if vaapidec {
-		args = append(args, "-vf", "scale_vaapi=format=p010le") // convert to 10bits if necessary while staying on the GPU between decode and encode
+		args = append(args, "-vf", frameIndexTimestamps+",scale_vaapi=format=p010le") // convert to 10bits if necessary while staying on the GPU between decode and encode
 	} else {
-		args = append(args, "-vf", "hwupload,scale_vaapi=format=p010le") // perform the 10bits conversion on GPU for performance (as we are going to use vaapi encode)
+		args = append(args, "-vf", frameIndexTimestamps+",hwupload,scale_vaapi=format=p010le") // perform the 10bits conversion on GPU for performance (as we are going to use vaapi encode)
 	}
 	// // flux selection
 	args = append(args,
@@ -635,7 +637,7 @@ func AV1VAAPIEncodeQP(ctx context.Context, config AV1VAAPIEncodeQPConfig) (err e
 	)
 	// // end with output
 	args = append(args,
-		"-fps_mode", "passthrough", // preserve original timestamps, prevent frame drop/duplicate
+		"-fps_mode", "passthrough", // every frame written once, at the timestamp frameIndexTimestamps gave it
 		"-max_interleave_delta", "0",
 		config.Output,
 	)

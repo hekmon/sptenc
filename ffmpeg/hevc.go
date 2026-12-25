@@ -144,6 +144,7 @@ func HEVCLibx265EncodeQP(ctx context.Context, config HEVCLibx265EncodeQPConfig) 
 	args = append(args,
 		"-i", config.Input,
 		"-map", "0:V:0", // the video alone, DO NOT map the other streams back: see WHY THE VIDEO ALONE above
+		"-vf", frameIndexTimestamps, // every frame once on the frame grid: see frameIndexTimestamps
 		"-c:v", "libx265",
 		"-profile:v", "main10",
 		"-pix_fmt", "yuv420p10le",
@@ -169,7 +170,7 @@ func HEVCLibx265EncodeQP(ctx context.Context, config HEVCLibx265EncodeQPConfig) 
 	}
 	//// end with output
 	args = append(args,
-		"-fps_mode", "passthrough", // preserve original timestamps, prevent frame drop/duplicate
+		"-fps_mode", "passthrough", // every frame written once, at the timestamp frameIndexTimestamps gave it
 		"-max_interleave_delta", "0", // disable interleave buffering limit to avoid issues with large lossless packets
 		config.Output,
 	)
@@ -321,9 +322,9 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	}
 	args = append(args, "-i", config.Input)
 	if nvdec {
-		args = append(args, "-vf", "scale_cuda=format=p010le") // convert to 10bits if necessary while staying on CUDA device between nvdec and nvenc
+		args = append(args, "-vf", frameIndexTimestamps+",scale_cuda=format=p010le") // convert to 10bits if necessary while staying on CUDA device between nvdec and nvenc
 	} else {
-		args = append(args, "-vf", "hwupload,scale_cuda=format=p010le") // perform the 10bits conversion in CUDA for performance (as we are going to use nvenc)
+		args = append(args, "-vf", frameIndexTimestamps+",hwupload,scale_cuda=format=p010le") // perform the 10bits conversion in CUDA for performance (as we are going to use nvenc)
 	}
 	//// flux selection
 	args = append(args,
@@ -432,7 +433,7 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	}
 	//// end with output
 	args = append(args,
-		"-fps_mode", "passthrough", // preserve original timestamps, prevent frame drop/duplicate
+		"-fps_mode", "passthrough", // every frame written once, at the timestamp frameIndexTimestamps gave it
 		"-max_interleave_delta", "0",
 		config.Output,
 	)
@@ -564,9 +565,9 @@ func HEVCVAAPIEncodeQP(ctx context.Context, config HEVCVAAPIEncodeQPConfig) (err
 	}
 	args = append(args, "-i", config.Input)
 	if vaapidec {
-		args = append(args, "-vf", "scale_vaapi=format=p010le") // convert to 10bits if necessary while staying on the GPU between decode and encode
+		args = append(args, "-vf", frameIndexTimestamps+",scale_vaapi=format=p010le") // convert to 10bits if necessary while staying on the GPU between decode and encode
 	} else {
-		args = append(args, "-vf", "hwupload,scale_vaapi=format=p010le") // perform the 10bits conversion on GPU for performance (as we are going to use vaapi encode)
+		args = append(args, "-vf", frameIndexTimestamps+",hwupload,scale_vaapi=format=p010le") // perform the 10bits conversion on GPU for performance (as we are going to use vaapi encode)
 	}
 	//// flux selection
 	args = append(args,
@@ -584,7 +585,7 @@ func HEVCVAAPIEncodeQP(ctx context.Context, config HEVCVAAPIEncodeQPConfig) (err
 	)
 	//// end with output
 	args = append(args,
-		"-fps_mode", "passthrough", // preserve original timestamps, prevent frame drop/duplicate
+		"-fps_mode", "passthrough", // every frame written once, at the timestamp frameIndexTimestamps gave it
 		"-max_interleave_delta", "0",
 		config.Output,
 	)
@@ -726,14 +727,16 @@ func HEVCD3D12VAEncodeQP(ctx context.Context, config HEVCD3D12VAEncodeQPConfig) 
 	if d3d12dec {
 		if !is10Bit {
 			// 8-bit source: round-trip through CPU for 10-bit conversion (no scale_d3d12 filter exists)
-			args = append(args, "-vf", "hwdownload,format=p010le,hwupload")
+			args = append(args, "-vf", frameIndexTimestamps+",hwdownload,format=p010le,hwupload")
+		} else {
+			// 10-bit source: d3d12 frames pass straight through, given their timestamps alone
+			args = append(args, "-vf", frameIndexTimestamps)
 		}
-		// 10-bit source: d3d12 frames pass straight through, no filter needed
 	} else {
 		if is10Bit {
-			args = append(args, "-vf", "hwupload") // 10-bit software frames → d3d12
+			args = append(args, "-vf", frameIndexTimestamps+",hwupload") // 10-bit software frames → d3d12
 		} else {
-			args = append(args, "-vf", "format=p010le,hwupload") // 8-bit → 10-bit conversion, then upload
+			args = append(args, "-vf", frameIndexTimestamps+",format=p010le,hwupload") // 8-bit → 10-bit conversion, then upload
 		}
 	}
 	//// flux selection
@@ -752,7 +755,7 @@ func HEVCD3D12VAEncodeQP(ctx context.Context, config HEVCD3D12VAEncodeQPConfig) 
 	)
 	//// end with output
 	args = append(args,
-		"-fps_mode", "passthrough", // preserve original timestamps, prevent frame drop/duplicate
+		"-fps_mode", "passthrough", // every frame written once, at the timestamp frameIndexTimestamps gave it
 		"-max_interleave_delta", "0",
 		config.Output,
 	)
@@ -882,11 +885,14 @@ func HEVCVideoToolboxEncodeQP(ctx context.Context, config HEVCVideoToolboxEncode
 	if !is10Bit {
 		if vtdec {
 			// 8-bit hw decode: round-trip through CPU for 10-bit conversion
-			args = append(args, "-vf", "hwdownload,format=p010le,hwupload")
+			args = append(args, "-vf", frameIndexTimestamps+",hwdownload,format=p010le,hwupload")
 		} else {
 			// 8-bit software decode: convert to 10-bit software frames
-			args = append(args, "-vf", "format=p010le")
+			args = append(args, "-vf", frameIndexTimestamps+",format=p010le")
 		}
+	} else {
+		// 10-bit source: the frames pass straight through, given their timestamps alone
+		args = append(args, "-vf", frameIndexTimestamps)
 	}
 	//// flux selection
 	args = append(args,
@@ -950,7 +956,7 @@ func HEVCVideoToolboxEncodeQP(ctx context.Context, config HEVCVideoToolboxEncode
 	)
 	//// end with output
 	args = append(args,
-		"-fps_mode", "passthrough", // preserve original timestamps, prevent frame drop/duplicate
+		"-fps_mode", "passthrough", // every frame written once, at the timestamp frameIndexTimestamps gave it
 		"-max_interleave_delta", "0",
 		config.Output,
 	)
