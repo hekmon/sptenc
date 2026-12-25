@@ -65,6 +65,14 @@ type RemuxSwapVideoConfig struct {
 	// are then all copied.
 	SubtitlesToSubRip func(streams []*FFProbeBinaryStream)
 	SubtitlesLeftOut  func(streams []*FFProbeBinaryStream)
+	// NewVideoDurationsFromRate gives every packet of the new video the duration of a frame at its
+	// frame rate on the output's own clock, in place of the duration it was read with (see
+	// remuxVideoDelayArgs, WHY THE DURATIONS ARE CLEARED). For a new video of a constant frame rate
+	// written to Matroska without block durations, as the merged encodes of encode are: its packets
+	// are read with its default duration on its own clock, the millisecond, which an output on a
+	// finer clock wrote on every frame as a block duration that is neither the frame's nor the gap
+	// to the next.
+	NewVideoDurationsFromRate bool
 }
 
 // RemuxSwapVideo replaces the video stream of OriginalFile with the video from
@@ -222,7 +230,7 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	args = append(args, subtitleCodecs...) // copied, but those converted to SubRip (see RemuxSubtitle)
 	args = append(args, "-c:t", "copy")
 	// the video of the output alone, the new video's: the other streams are not moved
-	args = append(args, remuxVideoDelayArgs(videoOffset)...)
+	args = append(args, remuxVideoDelayArgs(videoOffset, config.NewVideoDurationsFromRate)...)
 	if config.EncodeToFLAC {
 		args = append(args, "-c:a", "flac", "-compression_level", strconv.Itoa(FLACCompressionMax), "-exact_rice_parameters", strconv.Itoa(FLACExactRiceParams))
 	} else {
@@ -493,23 +501,52 @@ func RemuxVideoOffset(original, newVideo FFProbeStats) time.Duration {
 }
 
 // remuxVideoDelayArgs returns the output options RemuxSwapVideo gives the video of the output to
-// delay it by offset (see RemuxVideoOffset, WHY THE DELAY IS ADDED IN MICROSECONDS), none for a
-// delay of 0, which leaves the command as it was before the delay existed: the stream copy hands
-// the setts bitstream filter the timestamps in microseconds (-time_base), the precision of the
-// delay (FFProbeStats.VideoStartInFile), setts adds the delay there, and the muxer rounds the sum
-// once to its own clock. A missing timestamp (NOPTS) is kept missing: ffmpeg's rescaling of a
-// packet keeps it (av_packet_rescale_ts), and the expression does not compute with it. The
-// expressions are quoted, their commas separating the filters of a bitstream filter list
-// otherwise.
-func remuxVideoDelayArgs(offset time.Duration) []string {
+// delay it by offset (see RemuxVideoOffset, WHY THE DELAY IS ADDED IN MICROSECONDS), and to clear
+// the durations of its packets when clearDurations is set (see WHY THE DURATIONS ARE CLEARED).
+// None for a delay of 0 and durations kept, which leaves the command as it was before the delay
+// existed: the stream copy hands the setts bitstream filter the timestamps in microseconds
+// (-time_base), the precision of the delay (FFProbeStats.VideoStartInFile), setts adds the delay
+// there, and the muxer rounds the sum once to its own clock. Without a delay the timestamps are
+// handed through as they are, setts given the identity, its pts and dts both written: a setts
+// given neither sets both to its ts expression, the dts, which moved the presentation timestamps
+// of the merged encodes onto their decode timestamps and the audio 83 ms against them (ffmpeg's
+// master build of 2026-12, N-130592, with duration=0 alone). A missing timestamp (NOPTS) is kept
+// missing: ffmpeg's rescaling of a packet keeps it (av_packet_rescale_ts), and the expression does
+// not compute with it. The expressions are quoted, their commas separating the filters of a
+// bitstream filter list otherwise.
+//
+// # WHY THE DURATIONS ARE CLEARED
+//
+// ffmpeg's Matroska demuxer gives a packet without a block duration the track's default duration
+// on the clock of the file (matroskadec.c): 41.708333 ms at 23.976 fps for the merged encodes,
+// video alone at 1/1000, read as 41 ms by ffmpeg 9.0.2, which divides, and as 42 ms by its master
+// build of 2026-12 (N-130592), which rounds to the nearest. The muxer writes a block duration where
+// the duration of a packet is neither the floor nor the ceiling of the default duration on its own
+// clock (matroskaenc.c, mkv_write_block). On the millisecond (9.0.2, or the master build with an
+// original holding no audio) 41 and 42 are those and nothing is written; on the 10 µs of the master
+// build writing an original's audio beside it, 4200 is neither 4170 nor 4171, and every frame of
+// the output carried a block duration of 42 ms, 0.29 ms longer than the default duration the same
+// track declares, and 1 ms longer than the gap to the next frame on 21 of 71 frames of a 3 s clip.
+// A duration of 0 is filled by libavformat with one frame at the stream's average frame rate on
+// the output's clock (mux.c, guess_pkt_duration), the rate the muxer writes the default duration
+// from: 4171, no block duration written, the track's default duration standing for every frame,
+// as on the millisecond.
+func remuxVideoDelayArgs(offset time.Duration, clearDurations bool) []string {
 	microseconds := offset.Round(time.Microsecond).Microseconds()
+	var duration string
+	if clearDurations {
+		duration = ":duration=0"
+	}
 	if microseconds == 0 {
-		return nil
+		if !clearDurations {
+			return nil
+		}
+		return []string{"-bsf:v", "setts=pts='if(eq(PTS,NOPTS),NOPTS,PTS)':dts='if(eq(DTS,NOPTS),NOPTS,DTS)'" + duration}
 	}
 	delayed := func(timestamp string) string {
 		return fmt.Sprintf("'if(eq(%[1]s,NOPTS),NOPTS,%[1]s%+[2]d)'", timestamp, microseconds)
 	}
-	return []string{"-time_base:v", "1/1000000", "-bsf:v", "setts=pts=" + delayed("PTS") + ":dts=" + delayed("DTS")}
+	return []string{"-time_base:v", "1/1000000", "-bsf:v", "setts=pts=" + delayed("PTS") + ":dts=" + delayed("DTS") + duration}
 }
 
 // RemuxColorRange returns the color range RemuxSwapVideo declares for the video it takes from the

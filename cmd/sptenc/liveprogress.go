@@ -1193,9 +1193,11 @@ func liveFinalVMAF(ctx context.Context, source, distorted string, videoStream *f
 // primaries the output takes from the original file because the new video declares none ("the
 // encoded video" for a pre-split directory, "the new video" for the remux command); empty, nothing
 // is printed, which is the case of an encode of a file, whose encodes are made of the original
-// file itself.
+// file itself. durationsFromRate gives the new video's packets the duration of a frame at its rate
+// on the output's clock, for the merged encodes of encode alone (see
+// ffmpeg.RemuxSwapVideoConfig.NewVideoDurationsFromRate).
 func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputFile string, encodeToFLAC bool, tags ffmpeg.FFMEGTags,
-	expectedDuration time.Duration, newVideoName string, debug bool) (err error) {
+	expectedDuration time.Duration, newVideoName string, durationsFromRate, debug bool) (err error) {
 	var currentStats ffmpeg.ProgressStats
 	remuxBar := liveprogress.AddBar(
 		liveprogress.WithTotal(uint64(expectedDuration)),
@@ -1248,6 +1250,7 @@ func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputF
 		SubtitlesLeftOut: func(streams []*ffmpeg.FFProbeBinaryStream) {
 			fmt.Fprintln(liveprogress.Bypass(), subtitlesLeftOutLine(streams))
 		},
+		NewVideoDurationsFromRate: durationsFromRate,
 	})
 }
 

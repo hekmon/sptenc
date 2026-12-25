@@ -220,7 +220,9 @@ var remuxCommand = &cli.Command{
 		defer func() { removeInterruptedOutput(ctx, err, outputPath) }()
 		start := time.Now()
 		if err = liveRemuxSwapVideo(ctx, originalPath, newVideoPath, outputPath,
-			encodeToFlac, nil, origStats.Format.Duration, "the new video", cmd.Bool(debugFlagName)); err != nil {
+			encodeToFlac, nil, origStats.Format.Duration, "the new video",
+			false, // any file: a declared rate does not prove a Matroska video constant, and clearing the durations could replace real ones
+			cmd.Bool(debugFlagName)); err != nil {
 			return fmt.Errorf("failed to remux: %w", err)
 		}
 		// the covers of the original, which the remux leaves out (see addOriginalCovers), before the

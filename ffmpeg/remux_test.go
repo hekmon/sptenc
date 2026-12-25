@@ -2,7 +2,9 @@ package ffmpeg
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"math/big"
 	"os"
@@ -341,23 +343,32 @@ func TestRemuxVideoOffset(t *testing.T) {
 	}
 }
 
-// TestRemuxVideoDelayArgs holds the options delaying the video of a remux: none for no delay, and
-// otherwise the timestamps handed to setts in microseconds, the delay added there in microseconds,
-// either way, a missing timestamp kept missing.
+// TestRemuxVideoDelayArgs holds the options delaying the video of a remux and clearing the
+// durations of its packets: none for no delay with the durations kept, and otherwise the
+// timestamps handed to setts in microseconds, the delay added there in microseconds, either way, a
+// missing timestamp kept missing; without a delay the timestamps handed through as they are, pts
+// and dts both written (setts sets both to its ts expression, the dts, otherwise).
 func TestRemuxVideoDelayArgs(t *testing.T) {
 	for _, tt := range []struct {
-		offset time.Duration
-		want   []string
+		offset         time.Duration
+		clearDurations bool
+		want           []string
 	}{
-		{0, nil},
-		{400 * time.Nanosecond, nil}, // under the microsecond VideoStartInFile reads
-		{12350 * time.Microsecond, []string{"-time_base:v", "1/1000000", "-bsf:v",
+		{0, false, nil},
+		{400 * time.Nanosecond, false, nil}, // under the microsecond VideoStartInFile reads
+		{12350 * time.Microsecond, false, []string{"-time_base:v", "1/1000000", "-bsf:v",
 			"setts=pts='if(eq(PTS,NOPTS),NOPTS,PTS+12350)':dts='if(eq(DTS,NOPTS),NOPTS,DTS+12350)'"}},
-		{-123 * time.Millisecond, []string{"-time_base:v", "1/1000000", "-bsf:v",
+		{-123 * time.Millisecond, false, []string{"-time_base:v", "1/1000000", "-bsf:v",
 			"setts=pts='if(eq(PTS,NOPTS),NOPTS,PTS-123000)':dts='if(eq(DTS,NOPTS),NOPTS,DTS-123000)'"}},
+		{0, true, []string{"-bsf:v",
+			"setts=pts='if(eq(PTS,NOPTS),NOPTS,PTS)':dts='if(eq(DTS,NOPTS),NOPTS,DTS)':duration=0"}},
+		{400 * time.Nanosecond, true, []string{"-bsf:v",
+			"setts=pts='if(eq(PTS,NOPTS),NOPTS,PTS)':dts='if(eq(DTS,NOPTS),NOPTS,DTS)':duration=0"}},
+		{12350 * time.Microsecond, true, []string{"-time_base:v", "1/1000000", "-bsf:v",
+			"setts=pts='if(eq(PTS,NOPTS),NOPTS,PTS+12350)':dts='if(eq(DTS,NOPTS),NOPTS,DTS+12350)':duration=0"}},
 	} {
-		if got := remuxVideoDelayArgs(tt.offset); !slices.Equal(got, tt.want) {
-			t.Errorf("remuxVideoDelayArgs(%s) = %q, want %q", tt.offset, got, tt.want)
+		if got := remuxVideoDelayArgs(tt.offset, tt.clearDurations); !slices.Equal(got, tt.want) {
+			t.Errorf("remuxVideoDelayArgs(%s, %t) = %q, want %q", tt.offset, tt.clearDurations, got, tt.want)
 		}
 	}
 }
@@ -376,20 +387,136 @@ func TestRemuxVideoDelayKeepsMissingTimestamps(t *testing.T) {
 		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24000/1001", "-t", "1", "-c:v", "mpeg4", "-bf", "2", "-q:v", "5", newVideo).CombinedOutput(); err != nil {
 		t.Fatalf("new video: %s\n%s", err, output)
 	}
-	for _, missing := range []bool{false, true} {
-		delay := remuxVideoDelayArgs(12350 * time.Microsecond)
-		if missing {
-			delay[3] = "setts=pts=NOPTS," + delay[3]
+	for _, offset := range []time.Duration{12350 * time.Microsecond, 0} {
+		for _, missing := range []bool{false, true} {
+			delay := remuxVideoDelayArgs(offset, offset == 0) // without a delay, the durations cleared
+			if missing {
+				delay[len(delay)-1] = "setts=pts=NOPTS," + delay[len(delay)-1]
+			}
+			args := append([]string{"-loglevel", "error", "-nostdin", "-y", "-i", newVideo, "-map", "0:v", "-c", "copy"}, delay...)
+			output, err := exec.CommandContext(ctx, FFMPEGBinary, append(args, filepath.Join(t.TempDir(), "output.mkv"))...).CombinedOutput()
+			switch {
+			case !missing && err != nil:
+				t.Fatalf("%q failed: %s\n%s", delay, err, output)
+			case missing && err == nil:
+				t.Errorf("%q: packets without a presentation timestamp written", delay)
+			case missing && !strings.Contains(string(output), "unknown timestamp"):
+				t.Errorf("%q: packets without a presentation timestamp refused with: %s\n%s", delay, err, output)
+			}
 		}
-		args := append([]string{"-loglevel", "error", "-nostdin", "-y", "-i", newVideo, "-map", "0:v", "-c", "copy"}, delay...)
-		output, err := exec.CommandContext(ctx, FFMPEGBinary, append(args, filepath.Join(t.TempDir(), "output.mkv"))...).CombinedOutput()
-		switch {
-		case !missing && err != nil:
-			t.Fatalf("the delay failed: %s\n%s", err, output)
-		case missing && err == nil:
-			t.Errorf("packets without a presentation timestamp written")
-		case missing && !strings.Contains(string(output), "unknown timestamp"):
-			t.Errorf("packets without a presentation timestamp refused with: %s\n%s", err, output)
+	}
+}
+
+// TestRemuxSwapVideoDurationsFromRate remuxes a new video of 24000/1001 fps written alone to
+// Matroska, as the merged encodes are, onto an original holding FLAC audio, the durations of its
+// packets cleared (NewVideoDurationsFromRate): every frame of the output must last its default
+// duration, 1001/24000 s, within one tick of the output's clock, and every packet, video and
+// audio, must have the presentation timestamp (in seconds), the size and the flags of the remux
+// keeping the durations, in packet order. Read in ticks of the output: ffmpeg's master build of
+// 2026-12 (N-130592) writes this output at 1/100000 and read the new video's packets with 42 ms,
+// its default duration rounded to its millisecond, written on every frame as a block duration of
+// 4200 where a frame lasts 4170.83 ticks; on the millisecond (ffmpeg 9.0.2) both remuxes give a
+// duration within a tick. The new video holds B-frames (-bf 2), so that a setts given the
+// duration without its pts and dts expressions, which sets both to the dts, moves its
+// presentation timestamps and fails the comparison. The decode timestamps are not compared:
+// Matroska stores none, and ffprobe infers the first ones from the durations, the first packet's
+// at -41.71 ms with the durations cleared and -42 ms with the block durations of 42 ms.
+func TestRemuxSwapVideoDurationsFromRate(t *testing.T) {
+	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	ctx := context.Background()
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		if output, err := exec.CommandContext(ctx, FFMPEGBinary, append([]string{"-loglevel", "error", "-nostdin", "-y"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg %v: %s\n%s", args, err, output)
+		}
+	}
+	original := filepath.Join(dir, "original.mkv")
+	run("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24000/1001", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+		"-t", "3", "-map", "0:v", "-map", "1:a", "-c:v", "ffv1", "-c:a", "flac", original)
+	newVideo := filepath.Join(dir, "newvideo.mkv")
+	run("-i", original, "-map", "0:v", "-c:v", "mpeg4", "-bf", "2", "-q:v", "5", newVideo)
+	type packet struct {
+		pts         *big.Rat
+		size, flags string
+	}
+	read := func(file, streams string) (packets []packet, durations []*big.Rat, tick *big.Rat) {
+		t.Helper()
+		output, err := exec.CommandContext(ctx, FFProbeBinary, "-v", "error", "-select_streams", streams,
+			"-show_entries", "stream=time_base:packet=pts,duration,size,flags", "-of", "json", file).Output()
+		if err != nil {
+			t.Fatalf("ffprobe %s: %s", file, err)
+		}
+		var report struct {
+			Streams []struct {
+				TimeBase string `json:"time_base"`
+			} `json:"streams"`
+			Packets []struct {
+				PTS, Duration json.RawMessage // numbers, absent where there is none
+				Size, Flags   string
+			} `json:"packets"`
+		}
+		if err = json.Unmarshal(output, &report); err != nil || len(report.Streams) != 1 {
+			t.Fatalf("ffprobe %s: %v %s", file, err, output)
+		}
+		tick, ok := new(big.Rat).SetString(report.Streams[0].TimeBase)
+		if !ok {
+			t.Fatalf("time base %q", report.Streams[0].TimeBase)
+		}
+		seconds := func(raw json.RawMessage) *big.Rat {
+			value := strings.Trim(string(raw), `"`)
+			if value == "" || value == "N/A" {
+				return nil
+			}
+			r, ok := new(big.Rat).SetString(value)
+			if !ok {
+				t.Fatalf("value %q", value)
+			}
+			return r.Mul(r, tick)
+		}
+		for _, p := range report.Packets {
+			packets = append(packets, packet{seconds(p.PTS), p.Size, p.Flags})
+			durations = append(durations, seconds(p.Duration))
+		}
+		return packets, durations, tick
+	}
+	remux := func(fromRate bool) string {
+		t.Helper()
+		output := filepath.Join(dir, fmt.Sprintf("output_%t.mkv", fromRate))
+		if err := RemuxSwapVideo(ctx, RemuxSwapVideoConfig{OriginalFile: original, NewVideoFile: newVideo,
+			OutputFilePath: output, NewVideoDurationsFromRate: fromRate}); err != nil {
+			t.Fatalf("RemuxSwapVideo(NewVideoDurationsFromRate: %t): %s", fromRate, err)
+		}
+		return output
+	}
+	cleared, kept := remux(true), remux(false)
+	_, durations, tick := read(cleared, "v:0")
+	frame := big.NewRat(1001, 24000)
+	for i, duration := range durations {
+		if duration == nil {
+			t.Fatalf("frame %d has no duration", i)
+		}
+		if off := new(big.Rat).Sub(duration, frame); new(big.Rat).Abs(off).Cmp(tick) >= 0 {
+			t.Errorf("frame %d lasts %s s, more than a tick of %s s from %s s", i,
+				duration.FloatString(6), tick.RatString(), frame.FloatString(6))
+		}
+	}
+	same := func(a, b *big.Rat) bool { return (a == nil && b == nil) || (a != nil && b != nil && a.Cmp(b) == 0) }
+	for _, streams := range []string{"v:0", "a:0"} {
+		got, _, _ := read(cleared, streams)
+		want, _, _ := read(kept, streams)
+		if len(got) != len(want) {
+			t.Fatalf("%s: %d packets, %d with the durations kept", streams, len(got), len(want))
+		}
+		for i := range got {
+			if !same(got[i].pts, want[i].pts) || got[i].size != want[i].size || got[i].flags != want[i].flags {
+				t.Errorf("%s packet %d: pts %v size %s flags %s, with the durations kept %v %s %s", streams, i,
+					got[i].pts, got[i].size, got[i].flags, want[i].pts, want[i].size, want[i].flags)
+			}
 		}
 	}
 }
