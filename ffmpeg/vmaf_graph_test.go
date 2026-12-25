@@ -20,27 +20,27 @@ var vmafComputeGraphCases = []struct {
 	{
 		name:  "score",
 		pass:  vmafPass{model: VMAFModelFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}},
-		graph: `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+		graph: `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
 		name:  "original, model without CAMBI",
 		pass:  vmafPass{model: VMAFModelV0FHD, measures: VMAFMeasures{Original: true}},
-		graph: `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown[reference];[distorted][reference]libvmaf=model=version=vmaf_v0.6.1:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+		graph: `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=version=vmaf_v0.6.1:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
 		name:  "banding",
 		pass:  vmafPass{model: VMAFModelFHD, modelCAMBI: true, measures: VMAFMeasures{Banding: true}},
-		graph: `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown[reference];[distorted][reference]libvmaf=model=:feature=name=cambi\\:full_ref=true\\:cambi_high_res_speedup=1080\\:cambi_vis_lum_threshold=0.06:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+		graph: `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=:feature=name=cambi\\:full_ref=true\\:cambi_high_res_speedup=1080\\:cambi_vis_lum_threshold=0.06:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
 		name:  "both",
 		pass:  vmafPass{model: VMAFModelFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true, Banding: true}},
-		graph: `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:feature=name=cambi\\:full_ref=true\\:cambi_high_res_speedup=1080\\:cambi_vis_lum_threshold=0.06:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+		graph: `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:feature=name=cambi\\:full_ref=true\\:cambi_high_res_speedup=1080\\:cambi_vis_lum_threshold=0.06:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
 		name:  "both scores and banding",
 		pass:  vmafPass{model: VMAFModelUHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true, Original: true, Banding: true}},
-		graph: `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_1d5h_2160\\:cambi.cambi_max_val=0\\:name=fidelity|version=vmaf_v1.0.16_1d5h_2160\\:name=original:feature=name=cambi\\:full_ref=true\\:cambi_high_res_speedup=1080\\:cambi_vis_lum_threshold=0.06:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+		graph: `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_1d5h_2160\\:cambi.cambi_max_val=0\\:name=fidelity|version=vmaf_v1.0.16_1d5h_2160\\:name=original:feature=name=cambi\\:full_ref=true\\:cambi_high_res_speedup=1080\\:cambi_vis_lum_threshold=0.06:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
 		// both inputs decoded by hardware, repacked into the format of a software decode
@@ -48,25 +48,25 @@ var vmafComputeGraphCases = []struct {
 		distorted: vmafInput{repack: "format=pix_fmts=yuv420p:color_ranges=tv"},
 		reference: vmafInput{repack: "format=pix_fmts=yuv420p:color_ranges=tv"},
 		pass:      vmafPass{model: VMAFModelFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}},
-		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,format=pix_fmts=yuv420p:color_ranges=tv,setparams=colorspace=unknown[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,format=pix_fmts=yuv420p:color_ranges=tv,setparams=colorspace=unknown[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,format=pix_fmts=yuv420p:color_ranges=tv,setparams=colorspace=unknown:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,format=pix_fmts=yuv420p:color_ranges=tv,setparams=colorspace=unknown:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
 		name:      "RGB reference",
 		reference: vmafInput{rgbToYUV: YUVMatrixBT709},
 		pass:      vmafPass{model: VMAFModelFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}},
-		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,scale=out_color_matrix=bt709:out_range=tv:out_chroma_loc=left,format=yuv420p10le,setparams=colorspace=unknown[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,scale=out_color_matrix=bt709:out_range=tv:out_chroma_loc=left,format=yuv420p10le,setparams=colorspace=unknown:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
 		name:      "RGB distorted",
 		distorted: vmafInput{rgbToYUV: YUVMatrixBT2020NC},
 		pass:      vmafPass{model: VMAFModelFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}},
-		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,scale=out_color_matrix=bt2020nc:out_range=tv:out_chroma_loc=left,format=yuv420p10le,setparams=colorspace=unknown[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,scale=out_color_matrix=bt2020nc:out_range=tv:out_chroma_loc=left,format=yuv420p10le,setparams=colorspace=unknown:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
 		name:      "colour filter",
 		reference: vmafInput{color: "colorspace=ispace=bt709:irange=tv:iprimaries=bt709:itrc=bt709:space=smpte170m:range=tv:primaries=smpte170m:trc=smpte170m"},
 		pass:      vmafPass{model: VMAFModelFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}},
-		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,colorspace=ispace=bt709:irange=tv:iprimaries=bt709:itrc=bt709:space=smpte170m:range=tv:primaries=smpte170m:trc=smpte170m,setparams=colorspace=unknown[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,colorspace=ispace=bt709:irange=tv:iprimaries=bt709:itrc=bt709:space=smpte170m:range=tv:primaries=smpte170m:trc=smpte170m,setparams=colorspace=unknown:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
 		// the RGB reference converted to YUV before its colors are
@@ -74,14 +74,22 @@ var vmafComputeGraphCases = []struct {
 		reference: vmafInput{rgbToYUV: YUVMatrixBT709,
 			color: "colorspace=ispace=bt709:irange=tv:iprimaries=bt709:itrc=bt709:space=smpte170m:range=tv:primaries=smpte170m:trc=smpte170m"},
 		pass:  vmafPass{model: VMAFModelFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}},
-		graph: `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,scale=out_color_matrix=bt709:out_range=tv:out_chroma_loc=left,format=yuv420p10le,colorspace=ispace=bt709:irange=tv:iprimaries=bt709:itrc=bt709:space=smpte170m:range=tv:primaries=smpte170m:trc=smpte170m,setparams=colorspace=unknown[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+		graph: `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,scale=out_color_matrix=bt709:out_range=tv:out_chroma_loc=left,format=yuv420p10le,colorspace=ispace=bt709:irange=tv:iprimaries=bt709:itrc=bt709:space=smpte170m:range=tv:primaries=smpte170m:trc=smpte170m,setparams=colorspace=unknown:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
 		// a full chroma reference against a 4:2:0 distorted video of 10 bits
 		name:      "chroma filter",
 		reference: vmafInput{chroma: "scale=out_chroma_loc=left:out_range=tv,format=yuv420p10le"},
 		pass:      vmafPass{model: VMAFModelFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}},
-		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,scale=out_chroma_loc=left:out_range=tv,format=yuv420p10le,setparams=colorspace=unknown[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,scale=out_chroma_loc=left:out_range=tv,format=yuv420p10le,setparams=colorspace=unknown:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+	},
+	{
+		// a 4:2:2 reference against a 4:2:0 distorted video: brought to its format from the chroma
+		// location it declares, then relabelled (see vmafSameChromaLocation)
+		name:      "4:2:2 reference",
+		reference: vmafInput{chroma: "format=yuv420p10le"},
+		pass:      vmafPass{model: VMAFModelFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}},
+		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,format=yuv420p10le,setparams=colorspace=unknown:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
 		// a full range 4:4:4 reference decoded by hardware, brought to the colors of an 8-bit 4:2:0
@@ -92,7 +100,7 @@ var vmafComputeGraphCases = []struct {
 			color:  "colorspace=ispace=bt709:irange=tv:iprimaries=bt709:itrc=bt709:space=smpte170m:range=tv:primaries=smpte170m:trc=smpte170m",
 			chroma: "scale=out_chroma_loc=left:out_range=tv,format=yuv420p"},
 		pass:  vmafPass{model: VMAFModelFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true, Banding: true}},
-		graph: `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,format=pix_fmts=yuv420p:color_ranges=tv,setparams=colorspace=unknown[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,format=pix_fmts=yuvj444p:color_ranges=pc,colorspace=ispace=bt709:irange=tv:iprimaries=bt709:itrc=bt709:space=smpte170m:range=tv:primaries=smpte170m:trc=smpte170m,scale=out_chroma_loc=left:out_range=tv,format=yuv420p,setparams=colorspace=unknown[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:feature=name=cambi\\:full_ref=true\\:cambi_high_res_speedup=1080\\:cambi_vis_lum_threshold=0.06:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+		graph: `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,format=pix_fmts=yuv420p:color_ranges=tv,setparams=colorspace=unknown:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,format=pix_fmts=yuvj444p:color_ranges=pc,colorspace=ispace=bt709:irange=tv:iprimaries=bt709:itrc=bt709:space=smpte170m:range=tv:primaries=smpte170m:trc=smpte170m,scale=out_chroma_loc=left:out_range=tv,format=yuv420p,setparams=colorspace=unknown:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:feature=name=cambi\\:full_ref=true\\:cambi_high_res_speedup=1080\\:cambi_vis_lum_threshold=0.06:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 }
 
@@ -209,14 +217,14 @@ var vmafComputeGraphPQCases = []struct {
 		distorted: vmafInput{relabel: VMAFHDRProbeColors},
 		reference: vmafInput{relabel: VMAFHDRProbeColors},
 		pass:      vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}, hdrModel: true, bandingPQ: true},
-		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc[reference];[distorted][reference]libvmaf=model=version=hdr_vmaf_v1.1.8_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=version=hdr_vmaf_v1.1.8_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
 		name:      "banding",
 		distorted: vmafInput{relabel: VMAFHDRProbeColors},
 		reference: vmafInput{relabel: VMAFHDRProbeColors},
 		pass:      vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Banding: true}, hdrModel: true, bandingPQ: true},
-		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc[reference];[distorted][reference]libvmaf=model=:feature=name=cambi\\:full_ref=true\\:cambi_high_res_speedup=1080\\:cambi_vis_lum_threshold=0.06\\:cambi_eotf=pq:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=:feature=name=cambi\\:full_ref=true\\:cambi_high_res_speedup=1080\\:cambi_vis_lum_threshold=0.06\\:cambi_eotf=pq:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
 		// the distorted video declares its range, the reference none: the triple alone on the first
@@ -224,7 +232,7 @@ var vmafComputeGraphPQCases = []struct {
 		distorted: vmafInput{relabel: VMAFColors{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}},
 		reference: vmafInput{relabel: VMAFHDRProbeColors},
 		pass:      vmafPass{model: VMAFModelHDRUHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true, Original: true}, hdrModel: true, bandingPQ: true},
-		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc[reference];[distorted][reference]libvmaf=model=version=hdr_vmaf_v1.1.8_1d5h_2160\\:cambi.cambi_max_val=0\\:name=fidelity|version=hdr_vmaf_v1.1.8_1d5h_2160\\:name=original:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=version=hdr_vmaf_v1.1.8_1d5h_2160\\:cambi.cambi_max_val=0\\:name=fidelity|version=hdr_vmaf_v1.1.8_1d5h_2160\\:name=original:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
 		// an RGB reference: converted with the matrix it is told, past the unspecified one, then
@@ -233,7 +241,7 @@ var vmafComputeGraphPQCases = []struct {
 		distorted: vmafInput{relabel: VMAFColors{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}},
 		reference: vmafInput{rgbToYUV: YUVMatrixBT2020NC, relabel: VMAFColors{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}},
 		pass:      vmafPass{model: VMAFModelHDRFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}, hdrModel: true, bandingPQ: true},
-		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,scale=out_color_matrix=bt2020nc:out_range=tv:out_chroma_loc=left,format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc[reference];[distorted][reference]libvmaf=model=version=hdr_vmaf_v1.1.8_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+		graph:     `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,scale=out_color_matrix=bt2020nc:out_range=tv:out_chroma_loc=left,format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=version=hdr_vmaf_v1.1.8_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 }
 

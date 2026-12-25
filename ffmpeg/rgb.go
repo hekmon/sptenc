@@ -119,7 +119,17 @@ func IsRGBPixelFormat(pixFmt string) bool {
 // limited range, 4:2:0 with left chroma siting, 10 bits (see YUVMatrix). Every step reading an RGB
 // source as YUV applies them, so that each gets the very pictures of the master.
 func RGBToYUVFilter(matrix YUVMatrix) string {
-	return "scale=out_color_matrix=" + matrix.scaleName() + ":out_range=tv:out_chroma_loc=left,format=" + masterPixelFormat
+	return rgbToYUVFilterAt(matrix, "")
+}
+
+// rgbToYUVFilterAt is RGBToYUVFilter with the chroma sited at the location given instead of the
+// left, the left when empty: the vmaf command subsamples an RGB file at the location of the other
+// one (see VMAFComputeConfig.SubsampleChromaLocation).
+func rgbToYUVFilterAt(matrix YUVMatrix, location string) string {
+	if location == "" {
+		location = "left"
+	}
+	return "scale=out_color_matrix=" + matrix.scaleName() + ":out_range=tv:out_chroma_loc=" + location + ",format=" + masterPixelFormat
 }
 
 // IsFullChromaYUV reports whether ffprobe's pixel format (pix_fmt) holds YUV pictures whose chroma has
@@ -147,8 +157,9 @@ func IsFullChromaYUV(pixFmt string) bool {
 // away. Measured on a 1280x720 4:4:4 clip, its chroma upsampled back on the left as those decoders
 // do: 34.4 and 31.2 dB of PSNR against the source on Cb and Cr from a master sited in the center,
 // 35.4 and 32.1 dB from one sited on the left. Sited in the center and declared so, it would come
-// back better still (36.5 and 33.1 dB), but NVENC writes no siting in its stream and AV1 can not
-// declare the center: the left is what HEVC decoders assume and what AV1 can declare.
+// back better still (36.5 and 33.1 dB), but AV1 can not declare the center, and NVENC wrote no
+// siting in its stream before its bitstream filter (see EncodeChromaLocation): the left is what
+// HEVC decoders assume and what AV1 can declare.
 //
 // # EDGE CASES
 //
@@ -157,8 +168,18 @@ func IsFullChromaYUV(pixFmt string) bool {
 //   - 4:1:1 sources are left to swscale, which sites them in the center as well: not handled.
 const FullChromaToMasterFilter = "scale=out_chroma_loc=left"
 
-// isYUV420 reports whether ffprobe's pixel format (pix_fmt) is a planar YUV 4:2:0 one, the format of
+// fullChromaSubsampleFilter is FullChromaToMasterFilter with the chroma sited at the location
+// given instead of the left, the left when empty: the vmaf command subsamples a full chroma
+// reference at the location of the distorted video (see VMAFComputeConfig.SubsampleChromaLocation).
+func fullChromaSubsampleFilter(location string) string {
+	if location == "" {
+		return FullChromaToMasterFilter
+	}
+	return "scale=out_chroma_loc=" + location
+}
+
+// IsYUV420 reports whether ffprobe's pixel format (pix_fmt) is a planar YUV 4:2:0 one, the format of
 // the master and of every encode.
-func isYUV420(pixFmt string) bool {
+func IsYUV420(pixFmt string) bool {
 	return strings.HasPrefix(pixFmt, "yuv420") || strings.HasPrefix(pixFmt, "yuvj420") || strings.HasPrefix(pixFmt, "yuva420")
 }

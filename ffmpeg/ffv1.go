@@ -242,17 +242,26 @@ func FFV1VideoMaster(ctx context.Context, config FFV1VideoMasterConfig) (err err
 		"-map", "0:V:0", // we only want the video stream
 	)
 	filters := []string{frameIndexTimestamps} // every frame once on the frame grid: see frameIndexTimestamps
+	var chromaLocation string                 // see masterChromaLocation
 	if config.RGBToYUV != "" {
 		filters = append(filters, RGBToYUVFilter(config.RGBToYUV))
-	} else if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.InputFilePath}); err == nil &&
-		stats.VideoTrackSkippingCovers() != nil && IsFullChromaYUV(stats.VideoTrackSkippingCovers().PixFmt) {
-		filters = append(filters, FullChromaToMasterFilter)
+	} else if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.InputFilePath}); err == nil && stats.VideoTrackSkippingCovers() != nil {
+		if video := stats.VideoTrackSkippingCovers(); IsFullChromaYUV(video.PixFmt) {
+			filters = append(filters, FullChromaToMasterFilter)
+		} else {
+			chromaLocation = EncodeChromaLocation(video)
+		}
 	}
 	args = append(args, "-vf", strings.Join(filters, ","))
 	args = append(args,
 		"-c:v", "ffv1", // encoded as ffv1
 		"-g", "1", // with every frame self contained
 		"-pix_fmt", masterPixelFormat, // in 10bits output
+	)
+	if chromaLocation != "" {
+		args = append(args, masterChromaLocation, chromaLocation)
+	}
+	args = append(args,
 		"-fps_mode", "passthrough", // every frame written once, at the timestamp frameIndexTimestamps gave it
 	)
 	if config.SegmentsDir != "" {
@@ -372,3 +381,29 @@ func ffv1VideoMasterRaw(ctx context.Context, config FFV1VideoMasterConfig, args 
 	}
 	return
 }
+
+// masterChromaLocation is the output option the master of a 4:2:0 YUV source declares its chroma
+// location with: the source's (see EncodeChromaLocation, which gives it; nothing is declared for a
+// source declaring none). An RGB or full chroma source is subsampled on the
+// left by its filter, which declares it (see RGBToYUVFilter and FullChromaToMasterFilter); any other
+// source is converted to 4:2:0 by -pix_fmt as before, which sites and declares its chroma as the
+// build does (see WHY 4:2:0 INPUTS ALONE in EncodeChromaLocation).
+//
+// # WHY
+//
+// ffmpeg 9.0.2's conversion of an 8-bit 4:2:0 source to the 10 bits of the master drops its
+// location: the master of an 8-bit H.264 clip declaring topleft declared none, its pictures the same,
+// and so did the master of a clip declaring left; its encodes then decoded as left, HEVC's default,
+// pictures sited topleft read half a chroma sample off. ffmpeg's master build of 2026-12 (N-130592)
+// keeps it, and so did 9.0.2 on a 10-bit source, which it does not convert. With the option, the
+// masters of the three clips declared their source's location with both builds, their pictures the
+// same MD5 as without it, the same with both builds (640x360 testsrc2 subsampled at each location).
+// A filter would do too (scale=out_chroma_loc= before format=, or setparams=chroma_location= after
+// it, both run: the same pictures and declarations), the option needs no filter graph of its own.
+//
+// # EDGE CASES
+//
+//   - A 4:2:2 source is left out on purpose: given -chroma_sample_location, ffmpeg 9.0.2 declared the
+//     source's topleft on pictures it had sited as it sites a 4:2:2 source declaring left (the same
+//     MD5), where the master build sited them topleft.
+const masterChromaLocation = "-chroma_sample_location"

@@ -390,7 +390,7 @@ func TestVerifyColorMetadata(t *testing.T) {
 		var out bytes.Buffer
 		previous := liveterm.Output
 		liveterm.Output = &out
-		err := verifyColorMetadata(ctx, tc.output, source, tc.encoded, tc.singleFile, false)
+		err := verifyColorMetadata(ctx, tc.output, source, tc.encoded, tc.singleFile, chromaExpectation{}, "", false)
 		liveterm.Output = previous
 		if err != nil {
 			t.Errorf("%s: want no error, the output being written, got %s", tc.name, err)
@@ -2082,6 +2082,11 @@ func TestPlanVMAFColors(t *testing.T) {
 			ColorPrimaries: primaries, ColorTransfer: transfer}
 	}
 	yuv709 := stream("yuv420p10le", "bt709", "tv", "bt709", "bt709")
+	located := func(video *ffmpeg.FFProbeBinaryStream, location string) *ffmpeg.FFProbeBinaryStream {
+		copied := *video
+		copied.ChromaLocation = location
+		return &copied
+	}
 	rgb709 := stream("gbrp16le", "gbr", "pc", "bt709", "bt709")
 	pq := stream("yuv420p10le", "bt2020nc", "tv", "bt2020", "smpte2084")
 	pqRelabel := ffmpeg.VMAFRelabel{Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}
@@ -2221,6 +2226,16 @@ func TestPlanVMAFColors(t *testing.T) {
 		{name: "ranges and matrices", reference: stream("yuv444p10le", "bt709", "pc", "bt709", "bt709"), distorted: stream("yuv420p10le", "smpte170m", "", "bt709", "bt709"),
 			filter: "colorspace=ispace=bt709:irange=pc:iprimaries=bt709:itrc=bt709:space=smpte170m:range=tv:primaries=bt709:trc=bt709",
 			says:   []string{"the distorted video declares no range, which ffmpeg reads as limited"}},
+		{name: "chroma locations", reference: located(yuv709, "topleft"), distorted: located(yuv709, "left"),
+			says: []string{"the reference declares the topleft chroma location, the distorted video the left one: VMAF compares their chroma samples as they are decoded, where a player shows each file's chroma from the location it declares"}},
+		{name: "same chroma location", reference: located(yuv709, "topleft"), distorted: located(yuv709, "topleft")},
+		// nothing to compare: no location declared, or full chroma pictures, whose location means nothing
+		{name: "a chroma location declared by one file", reference: located(yuv709, "topleft"), distorted: located(yuv709, "unspecified")},
+		{name: "a chroma location of full chroma pictures", reference: located(stream("yuv444p10le", "bt709", "tv", "bt709", "bt709"), "left"), distorted: located(yuv709, "topleft"),
+			never: []string{"chroma location"}},
+		{name: "chroma locations with an HDR model", reference: located(pq, "topleft"), distorted: located(pq, "left"), model: ffmpeg.VMAFModelHDRFHD, hdrModel: true,
+			referenceRelabel: pqRelabel, distortedRelabel: pqRelabel, referenceTags: pqTags, distortedTags: pqTags,
+			says: []string{"the reference declares the topleft chroma location, the distorted video the left one"}},
 		{name: "distorted video declaring nothing", reference: yuv709, distorted: stream("yuv420p10le", "", "", "", ""),
 			says: []string{"the distorted video declares no matrix, primaries or transfer, where the reference declares bt709, bt709 and bt709: VMAF compares the pictures as they are, as if it declared the same"}},
 	} {
@@ -3583,7 +3598,7 @@ func TestVerifyColorMetadataCancel(t *testing.T) {
 	liveterm.Output = &out
 	defer func() { liveterm.Output = previous }()
 	cancelWhileHeld(t, &ffmpeg.FFProbeBinary, func(ctx context.Context) {
-		checkErr = verifyColorMetadata(ctx, filepath.Join(dir, "output.mkv"), source, filepath.Join(dir, "encoded.mkv"), true, false)
+		checkErr = verifyColorMetadata(ctx, filepath.Join(dir, "output.mkv"), source, filepath.Join(dir, "encoded.mkv"), true, chromaExpectation{}, "", false)
 	})
 	if checkErr == nil {
 		t.Error("want the cancellation, got no error")

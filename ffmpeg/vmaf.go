@@ -1414,6 +1414,16 @@ type VMAFComputeConfig struct {
 	// BT.601's.
 	ReferenceRGBToYUV YUVMatrix
 	DistortedRGBToYUV YUVMatrix
+	// SubsampleChromaLocation is the chroma location an input sptenc subsamples itself is sited at:
+	// an RGB input converted to YUV (ReferenceRGBToYUV, DistortedRGBToYUV) and a full chroma
+	// reference brought to a 4:2:0 distorted video, the left when empty, where the master of such a
+	// source sites it (see FullChromaToMasterFilter), so that encode leaves it empty. The vmaf command
+	// gives the location the other file declares (see its planVMAFColors): both inputs are relabelled
+	// with the same location before libvmaf (see vmafSameChromaLocation), and an RGB reference
+	// subsampled on the left against a file sited in the center scored a minimum of 99.620606 against
+	// its own conversion, 100 subsampled in the center, with ffmpeg 9.0.2 and its master build of
+	// 2026-12 alike. One of chromaLocations.
+	SubsampleChromaLocation string
 	// ReferenceColorFilter brings the reference to the colors the distorted video declares (see
 	// ColorConversionFilter), applied once it is YUV: empty for none, as the encodes of sptenc
 	// declare the colors of their master.
@@ -1603,6 +1613,10 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 		err = fmt.Errorf("invalid matrix %q to convert the RGB distorted video to YUV with", config.DistortedRGBToYUV)
 		return
 	}
+	if config.SubsampleChromaLocation != "" && declaredChromaLocation(config.SubsampleChromaLocation) == "" {
+		err = fmt.Errorf("invalid chroma location %q to subsample at", config.SubsampleChromaLocation)
+		return
+	}
 	// Apply defaults
 	if config.NVDevice == 0 {
 		config.NVDevice = CUDADefaultDevice
@@ -1652,14 +1666,22 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 	}
 	// A full chroma YUV reference against a 4:2:0 distorted video, a source against its encodes: its
 	// chroma is subsampled as its master's is (see FullChromaToMasterFilter), into the format and the
-	// range of the distorted video
+	// range of the distorted video. A YUV reference subsampled otherwise (4:2:2) is brought to the
+	// format of the distorted video before the chroma location is relabelled, as its encodes were
+	// (see vmafSameChromaLocation)
 	var referenceChroma string
-	if config.ReferenceRGBToYUV == "" && referenceVideo != nil && distortedVideo != nil &&
-		IsFullChromaYUV(referenceVideo.PixFmt) && isYUV420(distortedVideo.PixFmt) {
-		referenceChroma = fmt.Sprintf("%s:out_range=%s,format=%s", FullChromaToMasterFilter, declaredRange(distortedVideo), distortedVideo.PixFmt)
+	if config.ReferenceRGBToYUV == "" && referenceVideo != nil && distortedVideo != nil && IsYUV420(distortedVideo.PixFmt) {
+		switch {
+		case IsFullChromaYUV(referenceVideo.PixFmt):
+			referenceChroma = fmt.Sprintf("%s:out_range=%s,format=%s", fullChromaSubsampleFilter(config.SubsampleChromaLocation),
+				declaredRange(distortedVideo), distortedVideo.PixFmt)
+		case referenceVideo.PixFmt != "" && !IsYUV420(referenceVideo.PixFmt) && !IsRGBPixelFormat(referenceVideo.PixFmt):
+			referenceChroma = "format=" + distortedVideo.PixFmt
+		}
 	}
-	distorted := vmafInput{repack: distortedFormat, rgbToYUV: config.DistortedRGBToYUV}
-	reference := vmafInput{repack: referenceFormat, rgbToYUV: config.ReferenceRGBToYUV, color: config.ReferenceColorFilter, chroma: referenceChroma}
+	distorted := vmafInput{repack: distortedFormat, rgbToYUV: config.DistortedRGBToYUV, rgbChromaLocation: config.SubsampleChromaLocation}
+	reference := vmafInput{repack: referenceFormat, rgbToYUV: config.ReferenceRGBToYUV, rgbChromaLocation: config.SubsampleChromaLocation,
+		color: config.ReferenceColorFilter, chroma: referenceChroma}
 	if distortedRelabel != (VMAFRelabel{}) {
 		distorted.relabel = vmafRelabel(distortedRelabel, distortedVideo, distorted)
 	}
@@ -1854,8 +1876,11 @@ func runVMAFCompute(ctx context.Context, config VMAFComputeConfig, distortedHW, 
 type vmafInput struct {
 	repack   string    // the repack of a hardware decoded input (see softwarePixelFormat)
 	rgbToYUV YUVMatrix // the matrix an RGB input is converted with (see VMAFComputeConfig.ReferenceRGBToYUV)
-	color    string    // the conversion into the colors of the other input (see VMAFComputeConfig.ReferenceColorFilter)
-	chroma   string    // the subsampling of a full chroma reference (see FullChromaToMasterFilter)
+	// rgbChromaLocation is where that conversion sites the chroma, the left when empty (see
+	// VMAFComputeConfig.SubsampleChromaLocation)
+	rgbChromaLocation string
+	color             string // the conversion into the colors of the other input (see VMAFComputeConfig.ReferenceColorFilter)
+	chroma            string // the subsampling of a full chroma reference (see FullChromaToMasterFilter)
 	// relabel is what the input declares last, before libvmaf, when the computation is given a
 	// relabel (see vmafRelabel): empty, its matrix is relabelled unspecified (see vmafSameMatrix).
 	relabel VMAFColors
@@ -1875,7 +1900,7 @@ func vmafInputFilters(input vmafInput) string {
 		filters += "," + input.repack
 	}
 	if input.rgbToYUV != "" {
-		filters += "," + RGBToYUVFilter(input.rgbToYUV)
+		filters += "," + rgbToYUVFilterAt(input.rgbToYUV, input.rgbChromaLocation)
 	}
 	if input.color != "" {
 		filters += "," + input.color
@@ -1884,9 +1909,9 @@ func vmafInputFilters(input vmafInput) string {
 		filters += "," + input.chroma
 	}
 	if relabel := input.relabel.setparams(); relabel != "" {
-		return filters + "," + relabel
+		return filters + "," + relabel + ":" + vmafSameChromaLocation
 	}
-	return filters + "," + vmafSameMatrix
+	return filters + "," + vmafSameMatrix + ":" + vmafSameChromaLocation
 }
 
 // vmafComputeGraph returns the filter graph of a VMAFCompute pass: the distorted video (the first
@@ -1928,6 +1953,54 @@ func vmafComputeGraph(distorted, reference vmafInput, pass vmafPass, reportPath 
 //     picture needs a matrix to become YUV, and relabelled, the matrix ffmpeg would pick is the
 //     unspecified one, BT.601's coefficients.
 const vmafSameMatrix = "setparams=colorspace=unknown"
+
+// vmafSameChromaLocation is the option of the setparams filter that gives both inputs of libvmaf
+// the same chroma location, an unspecified one, right before libvmaf, with their matrix (see
+// vmafSameMatrix) or the colours of their relabel (see vmafRelabel): VMAF compares the pictures as
+// they are decoded, not the places their chroma is declared at.
+//
+// # WHY
+//
+// ffmpeg's master build of 2026-12 (N-130592) negotiates the chroma location between the filters
+// of a graph, as it negotiates the matrix: an input of libvmaf declaring another location than the
+// other's has a scale filter inserted before libvmaf ("auto-inserting filter 'auto_scale_0'" at
+// -loglevel verbose), which resamples its chroma into the other's location. hevc_nvenc wrote no
+// location into its encodes until its bitstream filter (see HEVCNVEncEncodeQP), so they decoded as
+// left against a master declaring topleft: on 48 frames of 640x360 testsrc2 subsampled at topleft,
+// an encode at QP 30 scored a harmonic mean of fidelity of 94.32 against its master, 95.38 with
+// both inputs relabelled, which ffmpeg 9.0.2, which does not negotiate the location, scored as they
+// were; the libx265 encode of the same master, declaring topleft, scored 97.86 either way. On 24
+// frames of a 1080p clip sited topleft, encode with hevc_nvenc kept QP 32 where it keeps QP 33
+// with the relabel (the output 18.5% larger), and on a PQ one ended as best effort at QP 0, a
+// harmonic mean of 72.10, where it passes at QP 16 with the relabel. libvmaf itself reads no
+// location: what is converted is a conversion sptenc never made, as for the matrix.
+//
+// # WHY AT THE END ALONE
+//
+// The matrix is relabelled first too (see WHY ONE FILTER GRAPH FOR EVERY FRAME), the location is
+// not: a 4:2:2 reference against a 4:2:0 encode is converted to 4:2:0 in the graph, and that
+// conversion must site the chroma where the encode's conversion did, from the place the reference
+// declares (see VMAFCompute). Measured with the master build on a 4:2:2 clip declaring topleft and
+// its libx265 encode: relabelled before the conversion, the reference scored a harmonic mean of
+// 96.56 against the encode, where the reference converted as the encode was (ffmpeg's -pix_fmt
+// conversion of the clip to yuv420p10le) scores 97.73; converted before the relabel, 97.73. A
+// 4:2:0 input is not resampled by the graph, a full chroma or RGB one is subsampled by sptenc's own
+// filters, which declare their location (see FullChromaToMasterFilter and RGBToYUVFilter), at the
+// location the other input declares in the vmaf command (see
+// VMAFComputeConfig.SubsampleChromaLocation). TestVMAFCompute422ReferenceSitedAsItsEncode holds the
+// order: moved to the start, the relabel lowered the harmonic mean of a 4:2:2 clip against its
+// libx265 encode from 97.015266 to 96.054881 with the master build.
+//
+// # EDGE CASES
+//
+//   - A chroma location appearing or changing mid-stream is not relabelled before the conversions
+//     of the graph (the repack of a hardware decode, the conversion of a 4:2:2 reference): with one
+//     graph for every frame (see WHY ONE FILTER GRAPH FOR EVERY FRAME), the master build might
+//     resample the frames after the change into the location of the first ones (not run).
+//   - A distorted video subsampled otherwise than 4:2:0 against a 4:2:0 reference (the vmaf
+//     command alone) is converted by ffmpeg after the relabel, from and into the unspecified
+//     location (not run).
+const vmafSameChromaLocation = "chroma_location=unspecified"
 
 const (
 	// what ffmpeg logs when a frame does not have the properties the graph was built with

@@ -668,7 +668,7 @@ func sourceYUVMatrix(cmd *cli.Command, out io.Writer, stream *ffmpeg.FFProbeBina
 		}
 		return
 	}
-	return rgbInputMatrix(cmd, out, stream, "source")
+	return rgbInputMatrix(cmd, out, stream, "source", "")
 }
 
 // rgbInputMatrix returns the matrix an RGB input, named what in the messages, is converted to YUV
@@ -676,7 +676,10 @@ func sourceYUVMatrix(cmd *cli.Command, out io.Writer, stream *ffmpeg.FFProbeBina
 // otherwise (see ffmpeg.YUVMatrix). An input declaring other primaries, or none, is refused unless
 // the flag is set: a guessed matrix would be declared as a fact by the master and every encode of
 // it.
-func rgbInputMatrix(cmd *cli.Command, out io.Writer, stream *ffmpeg.FFProbeBinaryStream, what string) (matrix ffmpeg.YUVMatrix, err error) {
+//
+// siting is how the conversion sites the chroma, as the announcement says it: empty for the left,
+// encode's (see ffmpeg.RGBToYUVFilter).
+func rgbInputMatrix(cmd *cli.Command, out io.Writer, stream *ffmpeg.FFProbeBinaryStream, what, siting string) (matrix ffmpeg.YUVMatrix, err error) {
 	var origin string
 	if forced := ffmpeg.YUVMatrix(cmd.String(rgbMatrixFlagName)); forced != "" {
 		matrix, origin = forced, "forced by --"+rgbMatrixFlagName
@@ -693,15 +696,18 @@ func rgbInputMatrix(cmd *cli.Command, out io.Writer, stream *ffmpeg.FFProbeBinar
 		}
 		origin = "of its " + primaries + " primaries"
 	}
-	announceRGBConversion(out, what, stream.PixFmt, matrix, origin)
+	announceRGBConversion(out, what, stream.PixFmt, matrix, origin, siting)
 	return
 }
 
 // announceRGBConversion says how an RGB input, named what, is converted to YUV: with which matrix,
-// and where the matrix comes from (origin).
-func announceRGBConversion(out io.Writer, what, pixFmt string, matrix ffmpeg.YUVMatrix, origin string) {
-	fmt.Fprintf(out, "RGB %s (%s): converted to YUV with the %s matrix %s, in limited range with left chroma siting (see MANUAL.md, RGB sources)\n",
-		what, pixFmt, matrix, origin)
+// where the matrix comes from (origin), and where the chroma is sited (siting, the left when empty).
+func announceRGBConversion(out io.Writer, what, pixFmt string, matrix ffmpeg.YUVMatrix, origin, siting string) {
+	if siting == "" {
+		siting = "left chroma siting"
+	}
+	fmt.Fprintf(out, "RGB %s (%s): converted to YUV with the %s matrix %s, in limited range with %s (see MANUAL.md, RGB sources)\n",
+		what, pixFmt, matrix, origin, siting)
 }
 
 // resolveVMAFModel returns the VMAF model of a run and tells the user which one and why: the
@@ -1768,13 +1774,23 @@ func formatPercent(v float64) string {
 // The segments of a pre-split directory are compared with what the remux was meant to declare
 // alone: an upscaler may have converted them, and the first segment's values are theirs.
 //
+// The chroma location is compared too, with the location of the pictures the output holds (chroma,
+// see outputChromaLocation; where it is unknown, the two places below with each other, see
+// verifyChromaLocation): the one its container declares, and the one the bitstream of its first
+// keyframe declares (see ffmpeg.BitstreamSideData, its packet copied
+// into tempDir), which a decoder reads where the two disagree. An AV1 bitstream is expected to
+// declare what AV1 can (see ffmpeg.AV1ChromaLocation): unknown for a location other than left and
+// topleft. hevc_nvenc wrote no location into its encodes until its bitstream filter (see
+// ffmpeg.HEVCNVEncEncodeQP): their Matroska track declared the source's topleft and their bitstream
+// none, which decoders read as left, a container alone would not have shown it.
+//
 // It returns an error only when ctx is cancelled during a probe, printing nothing then: the probe
 // killed by the cancellation is no failure of the output to report, and encode returns the
 // cancellation, which main reports as an interruption with status 1. A Ctrl+C sent while the output
 // was probed ended encode with status 0, a warning that the probe was killed and the line saying
 // the encode was complete. Any other failure is a warning, the output being written.
 func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *ffmpeg.FFProbeBinaryStream, encodedPath string,
-	singleFile, debug bool) error {
+	singleFile bool, chroma chromaExpectation, tempDir string, debug bool) error {
 	bypass := liveprogress.Bypass()
 	outputStats, err := getStreamsInfos(ctx, outputPath, debug)
 	if err != nil {
@@ -1826,6 +1842,9 @@ func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *f
 		}
 		fmt.Fprintf(bypass, "WARNING: output color_primaries (%s) does not match the %s (%s)\n", outStream.ColorPrimaries, origin, expectedPrimaries)
 	}
+	if err := verifyChromaLocation(ctx, bypass, outputPath, outStream, chroma, tempDir, debug); err != nil {
+		return err
+	}
 	if !singleFile {
 		return nil
 	}
@@ -1838,6 +1857,109 @@ func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *f
 	if source.Primaries != "" && outStream.ColorPrimaries != source.Primaries &&
 		ffmpeg.RemuxColorPrimaries(sourceStream, encodedStream) != source.Primaries {
 		fmt.Fprintf(bypass, "WARNING: output color_primaries (%s) does not match the source (%s)\n", outStream.ColorPrimaries, source.Primaries)
+	}
+	return nil
+}
+
+// chromaExpectation is the chroma location the output of encode is expected to declare (see
+// outputChromaLocation), and what it is (origin, in the warnings): empty when it is not known.
+type chromaExpectation struct {
+	location, origin string
+}
+
+// outputChromaLocation returns the chroma location the pictures of the output of encode are sited
+// at, which it must declare, and where it comes from: the left for pictures sptenc subsampled
+// itself (converted: an RGB or full chroma source, or the masters of the segments of a directory
+// holding such pictures, see ffmpeg.FullChromaToMasterFilter); the location a 4:2:0 YUV source (the
+// file, or the first segment of a directory) declares, its chroma not resampled on its way (see
+// ffmpeg.EncodeChromaLocation); otherwise the location the first input of the encodes declares
+// (firstInput, probed: the master of a 4:2:2 file, converted to 4:2:0 by ffmpeg, which sites its
+// chroma as the build does), nothing for an input that is not 4:2:0 (a directory of 4:2:2 segments,
+// converted by each encode). Nothing either for a source declaring none: nothing tells where its
+// chroma sits.
+func outputChromaLocation(ctx context.Context, source *ffmpeg.FFProbeBinaryStream, converted bool, firstInput string, debug bool) chromaExpectation {
+	switch {
+	case converted:
+		return chromaExpectation{"left", "master"}
+	case source == nil:
+		return chromaExpectation{}
+	case ffmpeg.IsYUV420(source.PixFmt):
+		return chromaExpectation{ffmpeg.EncodeChromaLocation(source), "source"}
+	}
+	stats, err := getStreamsInfos(ctx, firstInput, debug)
+	if err != nil {
+		return chromaExpectation{}
+	}
+	return chromaExpectation{ffmpeg.EncodeChromaLocation(stats.VideoTrackSkippingCovers()), "master"}
+}
+
+// verifyChromaLocation is verifyColorMetadata's comparison of the chroma location of the output
+// (outStream, its probe) with the one its pictures are sited at (chroma), warning on bypass of each
+// place declaring another: its container, and the bitstream of its first keyframe. Where that
+// location is not known, the container and the bitstream are compared with each other, each
+// declaring one, and their disagreement is warned about. It returns an error only when ctx is
+// cancelled during the read of the bitstream.
+//
+// # WHY THE CONTAINER AGAINST THE BITSTREAM
+//
+// Where sptenc does not know the location of the pictures, it can still see an output that says
+// two things: the encodes of a pre-split directory of 4:2:2 segments declaring topleft, converted
+// to 4:2:0 by hevc_nvenc's own encode (no bitstream filter, the input not being 4:2:0: see
+// ffmpeg.EncodeChromaLocation), came out with a Matroska track declaring topleft and a bitstream
+// declaring nothing, which ffmpeg's decoder reads as left, and the end check said nothing. Which of
+// the two the pictures follow depends on how the build converted them, so neither is named right.
+//
+// # EDGE CASES
+//
+//   - A place declaring no location, or an unspecified one (an AV1 sequence header writing unknown
+//     included), contradicts nothing and is not compared: an HEVC bitstream declaring none reads
+//     as left, so an HEVC output always has a location to compare.
+//   - The container of an AV1 output is read as AV1 can declare it (see ffmpeg.AV1ChromaLocation):
+//     a track declaring center over a sequence header declaring unknown is no disagreement.
+//   - Only HEVC and AV1 outputs are read, the codecs of sptenc's encoders (see
+//     ffmpeg.BitstreamSideData).
+func verifyChromaLocation(ctx context.Context, bypass io.Writer, outputPath string, outStream *ffmpeg.FFProbeBinaryStream,
+	chroma chromaExpectation, tempDir string, debug bool) error {
+	if chroma.location == "" && outStream.CodecName != ffmpeg.CodecVideoHEVC && outStream.CodecName != ffmpeg.CodecVideoAV1 {
+		return nil
+	}
+	declared := func(location string) string {
+		if location == "" {
+			return ffmpeg.ChromaLocationUnspecified
+		}
+		return location
+	}
+	if chroma.location != "" && outStream.ChromaLocation != chroma.location {
+		fmt.Fprintf(bypass, "WARNING: output chroma_location (%s) does not match the %s (%s)\n",
+			declared(outStream.ChromaLocation), chroma.origin, chroma.location)
+	}
+	expected := chroma.location
+	container := outStream.ChromaLocation
+	if outStream.CodecName == ffmpeg.CodecVideoAV1 {
+		expected = ffmpeg.AV1ChromaLocation(expected)
+		container = ffmpeg.AV1ChromaLocation(container)
+	}
+	printDebug := func(s string) {
+		if debug {
+			fmt.Fprintf(bypass, "DEBUG: %s\n", s)
+		}
+	}
+	frame, err := ffmpeg.BitstreamSideData(ctx, ffmpeg.BitstreamSideDataConfig{Path: outputPath, Codec: outStream.CodecName,
+		TempDir: tempDir, Debug: printDebug, Reading: "chroma location"})
+	switch {
+	case countCancelled(ctx, err):
+		return err
+	case err != nil:
+		fmt.Fprintf(bypass, "WARNING: could not read the chroma location the output's bitstream declares: %s\n", err)
+	case chroma.location != "":
+		if declared(frame.ChromaLocation) != expected {
+			fmt.Fprintf(bypass, "WARNING: the output's bitstream declares the %s chroma location, where its pictures are sited at the %s's (%s)\n",
+				declared(frame.ChromaLocation), chroma.origin, chroma.location)
+		}
+	case declared(frame.ChromaLocation) != ffmpeg.ChromaLocationUnspecified && declared(container) != ffmpeg.ChromaLocationUnspecified &&
+		frame.ChromaLocation != container:
+		fmt.Fprintf(bypass, "WARNING: the output's bitstream declares the %s chroma location, its container the %s one: ffmpeg's decoder reads the bitstream's\n",
+			frame.ChromaLocation, outStream.ChromaLocation)
 	}
 	return nil
 }

@@ -140,6 +140,11 @@ func AV1LibaomEncodeQP(ctx context.Context, config AV1LibaomEncodeQPConfig) (err
 		"-crf", strconv.Itoa(config.Quantization),
 		"-b:v", "0",
 	)
+	// // the chroma location of the pictures, in the bitstream, whatever the encoder writes (see
+	// EncodeChromaLocation): what libaom-av1 writes was not read
+	if bsf := av1ChromaLocationBSF(EncodeChromaLocation(videoStream)); bsf != "" {
+		args = append(args, "-bsf:v", bsf)
+	}
 	// // end with output
 	args = append(args,
 		"-fps_mode", "passthrough", // every frame written once, at the timestamp encodeTimestamps gave it
@@ -291,6 +296,13 @@ func AV1SVTAV1EncodeQP(ctx context.Context, config AV1SVTAV1EncodeQPConfig) (err
 	args = append(args,
 		"-qp", strconv.Itoa(config.Quantization),
 	)
+	// // the chroma location of the pictures, in the bitstream
+	// libsvtav1 writes the one of its frames (unknown for those AV1 can not declare), which the
+	// filter writes again: the same packets (see EncodeChromaLocation). Frames that lost it on their
+	// way to the encoder are declared there all the same.
+	if bsf := av1ChromaLocationBSF(probeChromaLocation(ctx, config.Input, config.RuntimeError)); bsf != "" {
+		args = append(args, "-bsf:v", bsf)
+	}
 	// // end with output
 	args = append(args,
 		"-fps_mode", "passthrough", // every frame written once, at the timestamp encodeTimestamps gave it
@@ -422,14 +434,17 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 	}
 	// Auto-detect NVDEC compatibility from input codec, and whether the input is PQ, which config.PQ
 	// may say already: either one is enough to go without a lookahead (see the lookahead below)
+	// The same probe gives the chroma location of the input (see the bitstream filter below)
 	nvdec := false
 	pq := config.PQ
+	chromaLocation := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
 			nvdec = IsNVDecCompatible(video.CodecName)
 			if video.ColorTransfer == nvEncPQTransfer {
 				pq = true
 			}
+			chromaLocation = EncodeChromaLocation(video)
 		}
 	} else if config.RuntimeError != nil {
 		config.RuntimeError(fmt.Errorf("failed to probe input for NVDEC auto-detection: %w, falling back to software decode", err))
@@ -485,6 +500,14 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 	// or a light level, the defect's subject (it writes neither into its stream).
 	if !pq {
 		args = append(args, "-rc-lookahead", strconv.Itoa(nvEncLookahead))
+	}
+	// // the chroma location of the pictures, in the bitstream: DO NOT REMOVE
+	// av1_nvenc writes chroma_sample_position 0, unknown, whatever its frames declare and with
+	// -chroma_sample_location too; its Matroska track declares the frames' location. The filter
+	// writes the location of the input into the sequence header, the pictures the same (see
+	// EncodeChromaLocation and HEVCNVEncEncodeQP).
+	if bsf := av1ChromaLocationBSF(chromaLocation); bsf != "" {
+		args = append(args, "-bsf:v", bsf)
 	}
 	// // end with output
 	args = append(args,
@@ -601,10 +624,13 @@ func AV1VAAPIEncodeQP(ctx context.Context, config AV1VAAPIEncodeQPConfig) (err e
 		config.Device = VAAPIDefaultDevice
 	}
 	// Auto-detect VA-API decode compatibility from input codec
+	// The same probe gives the chroma location of the input (see the bitstream filter below)
 	vaapidec := false
+	chromaLocation := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
 			vaapidec = IsVAAPIDecCompatible(video.CodecName)
+			chromaLocation = EncodeChromaLocation(video)
 		}
 	} else if config.RuntimeError != nil {
 		config.RuntimeError(fmt.Errorf("failed to probe input for VA-API decode auto-detection: %w, falling back to software decode", err))
@@ -651,6 +677,11 @@ func AV1VAAPIEncodeQP(ctx context.Context, config AV1VAAPIEncodeQPConfig) (err e
 		// vaapi_encode_av1_configure. Same "QP asked is QP applied" determinism, different knob.
 		"-global_quality", strconv.Itoa(config.Quantization),
 	)
+	// // the chroma location of the pictures, in the bitstream, whatever the encoder writes (see
+	// EncodeChromaLocation): what av1_vaapi writes was not read
+	if bsf := av1ChromaLocationBSF(chromaLocation); bsf != "" {
+		args = append(args, "-bsf:v", bsf)
+	}
 	// // end with output
 	args = append(args,
 		"-fps_mode", "passthrough", // every frame written once, at the timestamp encodeTimestamps gave it

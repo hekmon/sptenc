@@ -448,6 +448,7 @@ type FFProbeFrame struct {
 	ColorSpace     string                  `json:"color_space,omitempty"`
 	ColorPrimaries string                  `json:"color_primaries,omitempty"`
 	ColorTransfer  string                  `json:"color_transfer,omitempty"`
+	ChromaLocation string                  `json:"chroma_location,omitempty"`
 	SideDataList   []FFProbeBinaryDataType `json:"side_data_list,omitempty"`
 }
 
@@ -457,6 +458,10 @@ type FirstFrameSideDataConfig struct {
 	Path string
 	// Reporting
 	Debug func(msg string)
+	// Reading names what the frame is read for in the lines given to Debug, its side data when
+	// empty: a run reading the first keyframe of an SDR output for its chroma location alone says
+	// so, and reads none of its HDR side data.
+	Reading string
 }
 
 // FirstFrameSideData decodes the first keyframe of the video of a file, its first video stream
@@ -529,11 +534,15 @@ func firstKeyframes(ctx context.Context, config FirstFrameSideDataConfig, packet
 		"-select_streams", "V:0", // the video every command reads: the first video stream that is not a cover
 		"-skip_frame", "nokey", // keyframes alone: see WHY A KEYFRAME
 		"-read_intervals", "%+#" + strconv.Itoa(packets), // its first packets, flushed out of the decoder
-		"-show_entries", "frame=stream_index,key_frame,color_range,color_space,color_primaries,color_transfer:frame_side_data",
+		"-show_entries", "frame=stream_index,key_frame,color_range,color_space,color_primaries,color_transfer,chroma_location:frame_side_data",
 		config.Path,
 	}
 	if config.Debug != nil {
-		config.Debug(fmt.Sprintf("Read the first keyframe's side data: %s", getPrintableCMDLine(FFProbeBinary, args)))
+		reading := config.Reading
+		if reading == "" {
+			reading = "side data"
+		}
+		config.Debug(fmt.Sprintf("Read the first keyframe's %s: %s", reading, getPrintableCMDLine(FFProbeBinary, args)))
 	}
 	cmd := childprocess.CommandContext(ctx, FFProbeBinary, args...)
 	var stdout, stderr bytes.Buffer
@@ -568,6 +577,9 @@ type BitstreamSideDataConfig struct {
 	TempDir string
 	// Reporting
 	Debug func(msg string)
+	// Reading names what the frame is read for in the lines given to Debug (see
+	// FirstFrameSideDataConfig.Reading), its side data when empty.
+	Reading string
 }
 
 // BitstreamSideData copies the first keyframe of the video of a file (V:0, as FirstFrameSideData)
@@ -620,7 +632,11 @@ func BitstreamSideData(ctx context.Context, config BitstreamSideDataConfig) (fra
 		"-f", format, packet,
 	}
 	if config.Debug != nil {
-		config.Debug(fmt.Sprintf("Copy the first packet to a raw stream: %s", getPrintableCMDLine(FFMPEGBinary, args)))
+		if config.Reading == "" {
+			config.Debug(fmt.Sprintf("Copy the first packet to a raw stream: %s", getPrintableCMDLine(FFMPEGBinary, args)))
+		} else {
+			config.Debug(fmt.Sprintf("Copy the first packet, for its %s, to a raw stream: %s", config.Reading, getPrintableCMDLine(FFMPEGBinary, args)))
+		}
 	}
 	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
 	var stderr bytes.Buffer
@@ -633,7 +649,7 @@ func BitstreamSideData(ctx context.Context, config BitstreamSideDataConfig) (fra
 		err = fmt.Errorf("error during %s execution: %w\n%s\n%s", FFMPEGBinary, err, stderr.String(), getPrintableCMDLine(FFMPEGBinary, args))
 		return
 	}
-	return FirstFrameSideData(ctx, FirstFrameSideDataConfig{Path: packet, Debug: config.Debug})
+	return FirstFrameSideData(ctx, FirstFrameSideDataConfig{Path: packet, Debug: config.Debug, Reading: config.Reading})
 }
 
 // KeyframeHDR is what the bitstream of one keyframe of a file declares of its static HDR metadata:

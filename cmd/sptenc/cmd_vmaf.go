@@ -48,6 +48,8 @@ var vmafCommand = &cli.Command{
 		"What VMAF sees, and what it does not). With an HDR model the colorspace filter is not used:\n" +
 		"libvmaf converts each file from the range, primaries, transfer and matrix it declares, what\n" +
 		"differs being warned about.\n" +
+		"The chroma locations are not converted: both files are compared as they are decoded, a warning\n" +
+		"saying when they declare different ones.\n" +
 		"Files declaring an HDR transfer (PQ or HLG) scored with an SDR model, as a PQ file against an\n" +
 		"SDR one and HLG files are, are scored all the same, with a warning: an SDR model's scores on HDR\n" +
 		"pictures are not meaningful (see MANUAL.md, HDR sources).\n\n" +
@@ -319,22 +321,23 @@ var vmafCommand = &cli.Command{
 		fmt.Fprintln(bypass, "Computing VMAF...")
 		start = time.Now()
 		report, err := liveVMAF(ctx, ffmpeg.VMAFComputeConfig{
-			ReferencePath:        referencePath,
-			ReferenceRGBToYUV:    colors.referenceRGBToYUV,
-			ReferenceColorFilter: colors.referenceColorFilter,
-			DistortedPath:        distortedPath,
-			DistortedRGBToYUV:    colors.distortedRGBToYUV,
-			InputFrameRate:       videoStream.RFrameRate,
-			NbFrames:             totalFrames,
-			ReportPath:           filepath.Join(workingDir, "vmaf.json"),
-			Model:                setup.model,
-			ModelCAMBI:           setup.modelCAMBI,
-			Measures:             setup.finalMeasures(),
-			HDRModel:             setup.hdr,
-			BandingPQ:            setup.bandingPQ,
-			Relabel:              colors.referenceRelabel,
-			DistortedRelabel:     colors.distortedRelabel,
-			HWDecoderConfig:      decoderCfg,
+			ReferencePath:           referencePath,
+			ReferenceRGBToYUV:       colors.referenceRGBToYUV,
+			ReferenceColorFilter:    colors.referenceColorFilter,
+			DistortedPath:           distortedPath,
+			DistortedRGBToYUV:       colors.distortedRGBToYUV,
+			SubsampleChromaLocation: colors.subsampleChromaLocation,
+			InputFrameRate:          videoStream.RFrameRate,
+			NbFrames:                totalFrames,
+			ReportPath:              filepath.Join(workingDir, "vmaf.json"),
+			Model:                   setup.model,
+			ModelCAMBI:              setup.modelCAMBI,
+			Measures:                setup.finalMeasures(),
+			HDRModel:                setup.hdr,
+			BandingPQ:               setup.bandingPQ,
+			Relabel:                 colors.referenceRelabel,
+			DistortedRelabel:        colors.distortedRelabel,
+			HWDecoderConfig:         decoderCfg,
 		}, totalFrames, cmd.Bool(debugFlagName))
 		if err != nil {
 			return fmt.Errorf("failed to compute VMAF: %w", err)

@@ -15,6 +15,7 @@ import (
 type vmafColors struct {
 	referenceRGBToYUV, distortedRGBToYUV ffmpeg.YUVMatrix
 	referenceColorFilter                 string   // see ffmpeg.VMAFComputeConfig.ReferenceColorFilter
+	subsampleChromaLocation              string   // see ffmpeg.VMAFComputeConfig.SubsampleChromaLocation, and subsampleChromaLocation
 	lines                                []string // what is said of the colors, before the warnings
 	warnings                             []string // what the user must know about the score
 	// With an HDR model, what each input declares last before libvmaf (see
@@ -135,21 +136,29 @@ func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpe
 		plan.warnings = append(plan.warnings, fmt.Sprintf("--%s has no effect: neither the reference (%s) nor the distorted video (%s) is RGB",
 			rgbMatrixFlagName, reference.PixFmt, distorted.PixFmt))
 	}
+	// The chroma of an input sptenc subsamples is sited where the other file declares its own
+	var siting string
+	plan.subsampleChromaLocation, siting = subsampleChromaLocation(reference, distorted)
+	if siting != "" && ffmpeg.IsFullChromaYUV(reference.PixFmt) {
+		fmt.Fprintf(out, "Full chroma reference (%s): subsampled to 4:2:0 with %s\n", reference.PixFmt, siting)
+	}
 	// RGB inputs: the distorted video first, the reference then takes its matrix
 	if distortedRGB {
-		if plan.distortedRGBToYUV, err = rgbMatrixOf(cmd, out, distorted, "distorted video", ref.Matrix, !referenceRGB, "the reference"); err != nil {
+		if plan.distortedRGBToYUV, err = rgbMatrixOf(cmd, out, distorted, "distorted video", ref.Matrix, !referenceRGB, "the reference", siting); err != nil {
 			return
 		}
 		dist.Matrix, dist.Range = string(plan.distortedRGBToYUV), "tv"
 	}
 	if referenceRGB {
-		if plan.referenceRGBToYUV, err = rgbMatrixOf(cmd, out, reference, "reference", dist.Matrix, true, "the distorted video"); err != nil {
+		if plan.referenceRGBToYUV, err = rgbMatrixOf(cmd, out, reference, "reference", dist.Matrix, true, "the distorted video", siting); err != nil {
 			return
 		}
 		ref.Matrix, ref.Range = string(plan.referenceRGBToYUV), "tv"
 	}
 	if hdrModel {
-		err = plan.forHDRModel(model, ref, dist)
+		if err = plan.forHDRModel(model, ref, dist); err == nil {
+			plan.chromaLocations(reference, distorted)
+		}
 		return
 	}
 	// What differs, and what the colorspace filter can convert: a transfer or primaries need the
@@ -285,7 +294,49 @@ func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpe
 				lacking.name, joinWords(names, "or"), other.name, joinWords(values, "and")))
 		}
 	}
+	plan.chromaLocations(reference, distorted)
 	return
+}
+
+// chromaLocations warns when the reference and the distorted video declare different chroma
+// locations, both of subsampled pictures: VMAF compares the pictures as they are decoded, both
+// relabelled with the same location (see ffmpeg.vmafSameChromaLocation), not as players show them.
+//
+// # WHY THE CHROMA LOCATIONS ARE NOT CONVERTED
+//
+// The vmaf command brings the reference to the matrix the distorted video declares, which a player
+// shows its pictures in (see WHY THE COLORS THE FILES DECLARE in planVMAFColors), with ffmpeg's
+// colorspace filter, which converts on every build. A chroma location has no such filter: ffmpeg's
+// scale filter given in and out locations resampled the chroma of a 640x360 clip subsampled at
+// topleft into left with ffmpeg's master build of 2026-12 (N-130592), and with ffmpeg 9.0.2 handed
+// the very pictures over (the same MD5) declaring left. A conversion would score the same pair
+// differently from one build to the other, and say it converted where it did not; zscale, which
+// converts a location, is not in every build (see RGBToYUVFilter). So the pictures are compared as
+// they are decoded, on every build, and the warning says what a player would show.
+//
+// # EDGE CASES
+//
+//   - A location is read from the probe of each file: an hevc_nvenc encode written before its
+//     bitstream filter (see ffmpeg.HEVCNVEncEncodeQP) declares its frames' location in its
+//     Matroska track and none in its bitstream, and ffprobe gave the track's (not resolved).
+//   - A file declaring none is compared as it is, without a warning: H.264 and HEVC decoders read
+//     a stream declaring none as left (ffprobe gives left), and a file of another codec gives none.
+//   - An RGB or full chroma file has no location of its own: sptenc subsamples it, where the other
+//     file declares its chroma (see subsampleChromaLocation), which converts no location.
+func (plan *vmafColors) chromaLocations(reference, distorted *ffmpeg.FFProbeBinaryStream) {
+	location := func(video *ffmpeg.FFProbeBinaryStream) string {
+		if video.PixFmt == "" || ffmpeg.IsRGBPixelFormat(video.PixFmt) || ffmpeg.IsFullChromaYUV(video.PixFmt) ||
+			strings.HasPrefix(video.PixFmt, "gray") || video.ChromaLocation == ffmpeg.ChromaLocationUnspecified {
+			return ""
+		}
+		return video.ChromaLocation
+	}
+	ref, dist := location(reference), location(distorted)
+	if ref == "" || dist == "" || ref == dist {
+		return
+	}
+	plan.warnings = append(plan.warnings, fmt.Sprintf("the reference declares the %s chroma location, the distorted video the %s one: VMAF compares their chroma samples as they are decoded, where a player shows each file's chroma from the location it declares",
+		ref, dist))
 }
 
 // forHDRModel plans the colors of a run scoring with an HDR model (see WITH AN HDR MODEL in
@@ -461,14 +512,53 @@ const hdrBandingNotMeaningful = ", and the banding CAMBI measures is not meaning
 // one forced with the RGB matrix flag, the one the other input declares (otherMatrix, when useOther),
 // the one its primaries call for otherwise (see rgbInputMatrix).
 func rgbMatrixOf(cmd *cli.Command, out io.Writer, stream *ffmpeg.FFProbeBinaryStream, what, otherMatrix string, useOther bool,
-	otherName string) (matrix ffmpeg.YUVMatrix, err error) {
+	otherName, siting string) (matrix ffmpeg.YUVMatrix, err error) {
 	if cmd.String(rgbMatrixFlagName) == "" && useOther {
 		if matrix = yuvMatrixOf(otherMatrix); matrix != "" {
-			announceRGBConversion(out, what, stream.PixFmt, matrix, "declared by "+otherName)
+			announceRGBConversion(out, what, stream.PixFmt, matrix, "declared by "+otherName, siting)
 			return
 		}
 	}
-	return rgbInputMatrix(cmd, out, stream, what)
+	return rgbInputMatrix(cmd, out, stream, what, siting)
+}
+
+// subsampleChromaLocation returns where the vmaf command sites the chroma of the input it subsamples
+// itself, an RGB one converted to YUV or a full chroma reference brought to a 4:2:0 distorted video:
+// the location the other file declares when it is 4:2:0 and declares one (see
+// ffmpeg.EncodeChromaLocation), with the words saying so; nothing otherwise, the left, where encode's
+// master sites such pictures (see ffmpeg.VMAFComputeConfig.SubsampleChromaLocation).
+//
+// # WHY THE OTHER FILE'S LOCATION
+//
+// Both inputs are relabelled with the same location before libvmaf (see chromaLocations), so the
+// samples compared must be sited alike: an RGB reference subsampled on the left against its own
+// conversion sited in the center and declaring it scored a minimum of 99.620606 (640x360 testsrc2,
+// 12 frames, vmaf_v1.0.16_3d0h fidelity, ffmpeg 9.0.2 and its master build of 2026-12 alike), 100
+// subsampled in the center. Before the relabel ffmpeg's master build resampled the left-sited
+// reference into the other file's location itself, 9.0.2 never did. The matrix of such a conversion
+// is the other file's already (see rgbMatrixOf): the location follows the same rule.
+//
+// # EDGE CASES
+//
+//   - Two RGB files, or an RGB file against a full chroma one, have no location to follow: both
+//     subsampled on the left.
+//   - A full chroma distorted video is not subsampled by sptenc (ffmpeg converts it after the
+//     relabel, see ffmpeg.vmafSameChromaLocation): nothing to site.
+func subsampleChromaLocation(reference, distorted *ffmpeg.FFProbeBinaryStream) (location, siting string) {
+	var other *ffmpeg.FFProbeBinaryStream
+	var otherName string
+	switch {
+	case ffmpeg.IsRGBPixelFormat(reference.PixFmt) || ffmpeg.IsFullChromaYUV(reference.PixFmt):
+		other, otherName = distorted, "the distorted video"
+	case ffmpeg.IsRGBPixelFormat(distorted.PixFmt):
+		other, otherName = reference, "the reference"
+	default:
+		return
+	}
+	if location = ffmpeg.EncodeChromaLocation(other); location != "" {
+		siting = "the " + location + " chroma siting " + otherName + " declares"
+	}
+	return
 }
 
 // yuvMatrixOf returns the matrix an RGB input can be converted with for a matrix as ffprobe names it,

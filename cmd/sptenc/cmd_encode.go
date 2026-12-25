@@ -882,8 +882,15 @@ var encodeCommand = &cli.Command{
 		// declares (see verifyColorMetadata), and nothing else. If this fails
 		// (e.g. due to an ffmpeg muxer regression), a future fallback could
 		// use mkvpropedit to fix the container tags.
+		// and the chroma location of its pictures (see outputChromaLocation): the left for the
+		// pictures sptenc subsampled itself, the source's for a 4:2:0 one, the master's otherwise
+		converted := sourceRGBToYUV != "" || ffmpeg.IsFullChromaYUV(videoStream.PixFmt)
+		if inputInfos.IsDir() {
+			converted = segmentsMasters
+		}
+		chroma := outputChromaLocation(ctx, videoStream, converted, segmentsPaths[0], cmd.Bool(debugFlagName))
 		if err = verifyColorMetadata(ctx, outputPath, videoStream, encodedSegmentsMerged, !inputInfos.IsDir(),
-			cmd.Bool(debugFlagName)); err != nil {
+			chroma, workingDir, cmd.Bool(debugFlagName)); err != nil {
 			return
 		}
 		// The mastering display, the light level and the colours of the output of a PQ source, in

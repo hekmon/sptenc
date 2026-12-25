@@ -33,6 +33,7 @@ The measurements behind the quality, banding, search time, file size and disk sp
 29. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
 30. [PQ sources and the HDR models](#pq-sources-and-the-hdr-models)
 31. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
+32. [Chroma locations](#chroma-locations)
 
 ## Setup
 
@@ -2032,3 +2033,102 @@ These passes give, to the last digit of the reports, the fidelity harmonic mean 
 | 17 | 885,574 | 92.700 | 2.5789 | 1.6996 | 3.7679 | 3.5805 |
 
 CAMBI rated the master itself 2.1919 with the default transfer and 0.0682 with PQ's, in every pass. Read with PQ's transfer, the banding added falls under the default mean gate of 1 at QP 8 (0.9197) and stays under it below; the walk, which keeps the first QP passing from the top, would have stopped there, on an encode of 7,314,198 bytes against the 34,269,910 of QP 1 (read from the table, not run as a gate). The fidelity column is an SDR model scoring PQ pictures, a score Netflix calls not meaningful ([VMAF v1 models](https://github.com/Netflix/vmaf/blob/master/resource/doc/models_v1.md)). One excerpt, one encoder.
+
+## Chroma locations
+
+On 2026-12-25, on the first machine (its RTX 5090), with ffmpeg 9.0.2 (`n9.0.2-22-g46d8f462ee-20261001`) and ffmpeg's master build of 2026-12 (`N-130592-g2f9b44c128-20261223`), both on every run below unless one is named. A chroma location says where the chroma samples of a 4:2:0 picture sit against its luma ones (`left`, `topleft`, `center` and three others, ffprobe's names). Each file's was read three ways: what the bitstream of its first keyframe declares (the `trace_headers` bitstream filter: HEVC's `chroma_loc_info_present_flag` and `chroma_sample_loc_type`, AV1's `chroma_sample_position`, 1 for `left`, 2 for `topleft`, 0 for unknown), what ffprobe gives for its stream (the Matroska track), and for its first decoded frame.
+
+### What the encoders write
+
+FFV1 masters of 48 frames of `testsrc2`, 640x360, 24000/1001 fps, 10-bit 4:2:0, written by `FFV1VideoMaster` from clips declaring `topleft`, `left` and `center`, and the master 9.0.2 writes of an 8-bit `topleft` clip, which declares none (see the next section). Each encoded with sptenc's arguments at a QP of 30 (`libsvtav1` at preset 8 instead of 3), as they were, with the encoders' `-chroma_sample_location` output option set to the master's location, and with the bitstream filter of the codec (`hevc_metadata=chroma_sample_loc_type=N`, `av1_metadata=chroma_sample_position=…`). The same on both builds:
+
+| Encoder | Master declaring `topleft`: bitstream / stream / frame | With `-chroma_sample_location` | With the bitstream filter |
+|---|---|---|---|
+| `libx265` | type 2 / `topleft` / `topleft` | the same | the same, the same packets |
+| `libsvtav1` | position 2 / `topleft` / `topleft` | the same | the same, the same packets |
+| `hevc_nvenc` | flag 0 / `topleft` / `left` | the same, the same packets | type 2 / `topleft` / `topleft`, the same packets, the SPS of the track's `hvcC` changed |
+| `av1_nvenc` | position 0 / `topleft` / `topleft` | the same, the same packets | position 2 / `topleft` / `topleft`, other packets (the sequence header, in-band), the same pictures |
+
+- **A master declaring `left`:** `libx265` type 0 and `libsvtav1` position 1, the bitstream filter changing no packet; `hevc_nvenc` flag 0 and `av1_nvenc` position 0, type 0 and position 1 with the filter.
+- **A master declaring `center`:** `libx265` type 1, the same packets with the filter; `libsvtav1` and `av1_nvenc` position 0, unknown, their stream `center`, the same packets with the filter set to unknown; `hevc_nvenc` flag 0, type 1 with the filter.
+- **A master declaring none:** `libx265` flag 0 and `libsvtav1` position 0, their stream and frame read as `left` and unspecified; given `-chroma_sample_location topleft`, type 2 and position 2. The NVENC encoders as from a master declaring `topleft`.
+- `hevc_nvenc` writes its parameter sets into the `hvcC` of the Matroska track alone: an encode of 120 frames with 3 keyframes held one SPS, the extradata's, the same extradata at QP 20 and QP 40 (`init_qp_minus26` 0); written as a raw HEVC stream, it repeats them before every keyframe. So its bitstream filter changes the track's `hvcC` and not the packets (`-c copy -f framemd5` the same).
+- `hevc_nvenc`'s stream declared `topleft` where its bitstream declared nothing: its Matroska track takes the location of the frames, its bitstream none, and a decoder reads the bitstream (the frame `left`).
+- **VideoToolbox's chain** (not run here, no Apple machine): a `libx265` encode with its parameter sets out of band (`+global_header`, as VideoToolbox writes them) through `hevc_metadata=chroma_sample_loc_type=2,dump_extra`: every in-band SPS declared type 2, on both builds. VA-API and D3D12VA were not run.
+
+### What the master declares
+
+The master of a 4:2:0 source is its pictures converted to `yuv420p10le` (`-pix_fmt`). On clips of 48 frames of 640x360:
+
+| Source | 9.0.2's master | The master build's master |
+|---|---|---|
+| 8-bit, `topleft` | none | `topleft` |
+| 8-bit, `left` | none | `left` |
+| 10-bit, `topleft` | `topleft` | `topleft` |
+
+Three ways of having 9.0.2's master declare the location were run on the three: `scale=out_chroma_loc=<location>,format=yuv420p10le`, `format=yuv420p10le,setparams=chroma_location=<location>`, and the output option `-chroma_sample_location <location>`. Each declared it with the pictures of the master without it, on both builds (the same MD5 of the decoded frames). On 4:2:2 sources none is right on both builds. Two 4:2:2 clips of the same pictures, one declaring `topleft` and the other `left`: the master build converted each from its own location, into different pictures declaring it; 9.0.2 converted both into the pictures the master build gives the `left` one, declaring none. With `-chroma_sample_location topleft`, 9.0.2 declared `topleft` over those `left` pictures; with `scale=out_chroma_loc=topleft` it wrote pictures of neither build's conversion.
+
+### VMAF across two locations
+
+ffmpeg's master build negotiates the chroma location between the filters of a graph: two inputs of libvmaf declaring different locations get a scale filter inserted before libvmaf (`auto-inserting filter 'auto_scale_0'` at `-loglevel verbose`), which resamples one input's chroma into the other's location. 9.0.2 inserts none. Fidelity of `vmaf_v1.0.16_3d0h` at 640x360:
+
+| Pair | Read as | Master build | 9.0.2 |
+|---|---|---|---|
+| The `hevc_nvenc` encode at QP 30 of the `topleft` master (48 frames), against it | as declared | 94.321519 | 95.377532 |
+| The same | both relabelled `unspecified` | 95.377532 | 95.377532 |
+| The `libx265` encode of the same master | either way | 97.863896 | 97.863896 |
+| The same pictures declaring `left`, against them declaring `topleft` (12 frames) | as declared | min 99.48732, harmonic mean 99.957077 | 100 |
+| The same | both relabelled `unspecified` | 100 | 100 |
+
+A relabel must come after the conversions of the graph that read the location. A 4:2:2 clip declaring `topleft` against its `libx265` encode, the encode made by ffmpeg's own conversion of the clip to `yuv420p10le` (harmonic mean, master build):
+
+| Reference | Harmonic mean |
+|---|---|
+| The clip converted beforehand as the encode was (`-pix_fmt yuv420p10le`) | 97.733164 |
+| The clip, as declared | 97.733164 |
+| The clip, relabelled `unspecified` before ffmpeg converts it to 4:2:0 | 96.561671 |
+| The clip, converted to `yuv420p10le` in the graph, then relabelled | 97.733164 |
+
+The same clips declaring `left` or none scored 98.112945 every way on both builds, and so did the `topleft` one with 9.0.2.
+
+The same order on another clip, 12 frames of 640x360 `testsrc2` in 4:2:2 declaring `topleft`, against its encode by sptenc's `libx265` function at QP 30 (preset medium; `TestVMAFCompute422ReferenceSitedAsItsEncode`): with the master build, a harmonic mean of 97.015266 against the clip converted in the graph and against the clip converted beforehand, 96.054881 against the clip with the relabel moved to the start of each input's chain; with 9.0.2, 96.967926 against both, either way.
+
+An input sptenc subsamples itself, an RGB one or a full chroma reference against a 4:2:0 file, is sited where its filter says, the left by default. 12 frames of 640x360 `testsrc2` in RGB (`gbrp10le`, BT.709) as the reference, against the same pictures converted to 4:2:0 with the chroma sited in the center and declaring it, both inputs relabelled (`TestVMAFComputeSubsampleChromaLocation`), with the master build (with 9.0.2 the RGB reference subsampled on the left scored the same minimum, 99.620606, and the test passes):
+
+| Reference | Subsampled on the left | Subsampled in the center |
+|---|---|---|
+| RGB | minimum 99.620606, harmonic mean 99.968275 | 100 on every frame |
+| Its 4:4:4 conversion | minimum 99.620666, harmonic mean 99.96828 | 100 on every frame |
+
+Against the conversion sited `topleft` that RGB clip scored 100 either way, and so did a conversion sited `left`. Before the relabel, the master build resampled the left-sited reference into the other file's location itself. `vmaf` subsamples such a file where the other file declares its chroma: run as a command on 12 frames of the same pictures written by `testsrc2` at 0.5 s, the RGB reference and its 4:4:4 conversion scored 100 on every frame against the conversion sited in the center, and a minimum of 99.60289 and 99.598703 when subsampled on the left (master build; `TestVMAFSubsamplesAtTheOtherFilesLocation`).
+
+`vmaf` can not convert a location the way it converts a matrix: given an input and an output location, ffmpeg's scale filter resampled the chroma of a 640x360 clip from `topleft` to `left` with the master build, and with 9.0.2 handed back the very pictures (the same MD5) declaring `left`.
+
+Decoded by NVDEC and in software, the outputs of three runs of the next section (the `topleft` 8-bit 640x360 one, the 1080p one and the HDR10 remux's excerpt, all `hevc_nvenc` with the change) gave the same fidelity statistics in `vmaf` (minimum, percentiles, means, maximum), those of the encode's own final VMAF.
+
+### The search before and after
+
+sptenc at commit `9ab8dc9` against the change (every encode declaring the location of its input in its bitstream, both inputs of libvmaf relabelled, the master declaring the source's location), the default profile, empty cache and temporary directories, `-C 1`.
+
+Synthetic sources of 108 frames, three scenes of 36 frames each (`testsrc2`, `mandelbrot`, `smptehdbars` with noise), 640x360, 24000/1001 fps: H.264 8-bit declaring no location (decoded as `left`), H.264 8-bit declaring `topleft`, HEVC 10-bit `topleft`, H.264 8-bit `center`. Four encoders, two builds, 64 runs, every one ending with status 0, no warning of a chroma location:
+- **The source declaring no location:** the same QPs, final VMAF and decoded pictures (the MD5 of every frame) on all 8 pairs. The same packets (`-c copy -f framemd5`) on every HEVC pair: with `hevc_nvenc` on both builds and `libx265` with 9.0.2, whose master declared none, the location now declared, `left` (type 0), is in the SPS of the track's `hvcC` alone. Other packets with `av1_nvenc` on both builds and `libsvtav1` with 9.0.2, the location, `left` (position 1), being in the sequence header, which is in-band; the same packets with `libsvtav1` on the master build.
+- **`hevc_nvenc` with the master build, on the three other sources:** the QP of the first scene rose from 32 to 33 on each, and of the third from 21 to 22 on the `center` source.
+
+| Source | QPs, before → after | Fidelity harmonic mean | Output |
+|---|---|---|---|
+| 8-bit `topleft` | 32, 25, 21 → 33, 25, 21 | 93.495101 → 93.739874 | −0.35% |
+| 10-bit `topleft` | 32, 25, 22 → 33, 25, 22 | 93.254457 → 93.366601 | −0.38% |
+| 8-bit `center` | 32, 25, 21 → 33, 25, 22 | 93.427137 → 93.366773 | −12.8% |
+
+- **Every other pair:** the same QPs, final VMAF and decoded pictures; where the location is now written, the same packets and another `hvcC` for HEVC (`hevc_nvenc` with 9.0.2, `libx265` with 9.0.2 on the 8-bit sources), other packets for AV1 (`av1_nvenc` on the `topleft` sources, `libsvtav1` with 9.0.2 on the 8-bit `topleft` one).
+- **Every output after the change** declared its source's location in its bitstream, its stream and its first frame, but the AV1 ones of the `center` source: unknown in their bitstream, `center` in their stream.
+
+Two clips of 24 frames of 1080p `testsrc2`, written by `libx265` at QP 10 from pictures subsampled at `topleft`, one SDR declaring `topleft` and the same pictures declaring `center`, and a PQ one (BT.2020, `topleft`), with `hevc_nvenc` on the master build, one segment each:
+
+| Source | Before | After |
+|---|---|---|
+| SDR, `topleft` | QP 32, 93.46531, 404,348 bytes | QP 33, 93.063593, 341,250 bytes |
+| SDR, `center` | QP 32, 92.972637, 404,344 bytes | QP 33, 93.063593, 341,250 bytes |
+| PQ, `topleft` (`hdr_vmaf_v1.1.8_3d0h`) | QP 0, best effort, 72.09833, 3,228,959 bytes | QP 16, 94.035627, 1,417,811 bytes |
+
+Two excerpts of real content, 96 frames from 30 min in of the HDR10 remux and of the Dolby Vision remux of [Excerpts of real content](#excerpts-of-real-content), 2160p, PQ, declaring `topleft` as the discs do, re-encoded losslessly by `hevc_nvenc` with their timestamps numbered again (an excerpt cut by a stream copy held frames of up to 166 ms, refused as of a variable frame rate). `hevc_nvenc` on the master build, `hdr_vmaf_v1.1.8_1d5h_2160`: the same QPs (13 and 15 for the HDR10 one, 15 for the Dolby Vision one), harmonic means of fidelity of 93.397115 → 93.461755 and 93.603143 → 93.646529, the outputs 17 bytes larger, the location written into the bitstream.

@@ -682,7 +682,7 @@ func TestVMAFComputePQPasses(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("want two filter graphs, got:\n%s", graphs)
 	}
-	relabel := "setparams=colorspace=unknown,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc[distorted]"
+	relabel := "setparams=colorspace=unknown,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:chroma_location=unspecified[distorted]"
 	for i, want := range []string{
 		`libvmaf=model=version=hdr_vmaf_v1.1.8_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=` + adaptVMAFPath(reportPath) + ":",
 		`libvmaf=model=:feature=name=cambi\\:full_ref=true\\:cambi_high_res_speedup=1080\\:cambi_vis_lum_threshold=0.06\\:cambi_eotf=pq:log_fmt=json:log_path=` +

@@ -174,6 +174,15 @@ func HEVCLibx265EncodeQP(ctx context.Context, config HEVCLibx265EncodeQPConfig) 
 			"-x265-params", "log-level=error",
 		)
 	}
+	//// the chroma location of the pictures, in the bitstream
+	// libx265 writes the one of its frames, which the filter writes again: the same packets (see
+	// EncodeChromaLocation). Frames that lost it on their way to the encoder are declared there all
+	// the same: ffmpeg 9.0.2's conversion of an 8-bit input to 10 bits drops it (an 8-bit H.264 clip
+	// declaring topleft, encoded with these arguments, chroma_loc_info_present_flag 0, where the
+	// master build of 2026-12 wrote topleft).
+	if bsf := hevcChromaLocationBSF(probeChromaLocation(ctx, config.Input, config.RuntimeError)); bsf != "" {
+		args = append(args, "-bsf:v", bsf)
+	}
 	//// end with output
 	args = append(args,
 		"-fps_mode", "passthrough", // every frame written once, at the timestamp encodeTimestamps gave it
@@ -300,14 +309,17 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	}
 	// Auto-detect NVDEC compatibility from input codec, and whether the input is PQ, which config.PQ
 	// may say already: either one is enough to go without a lookahead (see the lookahead below)
+	// The same probe gives the chroma location of the input (see the bitstream filter below)
 	nvdec := false
 	pq := config.PQ
+	chromaLocation := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
 			nvdec = IsNVDecCompatible(video.CodecName)
 			if video.ColorTransfer == nvEncPQTransfer {
 				pq = true
 			}
+			chromaLocation = EncodeChromaLocation(video)
 		}
 	} else if config.RuntimeError != nil {
 		config.RuntimeError(fmt.Errorf("failed to probe input for NVDEC auto-detection: %w, falling back to software decode", err))
@@ -441,6 +453,19 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	if !pq {
 		args = append(args, "-rc-lookahead", strconv.Itoa(nvEncLookahead))
 	}
+	//// the chroma location of the pictures, in the bitstream: DO NOT REMOVE
+	// hevc_nvenc writes none (chroma_loc_info_present_flag 0), whatever its frames declare and with
+	// -chroma_sample_location too: its encodes decode as left, HEVC's default, and their Matroska
+	// track declares the frames' location. On a source sited topleft, the VMAF passes of ffmpeg's
+	// master build then converted the chroma of one input before libvmaf (see
+	// vmafSameChromaLocation) and a player shows the output half a chroma sample off. The filter
+	// writes the location of the input into the parameter sets, the pictures the same (see
+	// EncodeChromaLocation): in Matroska the SPS of the track's hvcC alone, hevc_nvenc writing no
+	// parameter set in-band there (see the parameter sets of HEVCVideoToolboxEncodeQP), so the
+	// packets are the same too.
+	if bsf := hevcChromaLocationBSF(chromaLocation); bsf != "" {
+		args = append(args, "-bsf:v", bsf)
+	}
 	//// end with output
 	args = append(args,
 		"-fps_mode", "passthrough", // every frame written once, at the timestamp encodeTimestamps gave it
@@ -551,10 +576,13 @@ func HEVCVAAPIEncodeQP(ctx context.Context, config HEVCVAAPIEncodeQPConfig) (err
 		config.Device = VAAPIDefaultDevice
 	}
 	// Auto-detect VA-API decode compatibility from input codec
+	// The same probe gives the chroma location of the input (see the bitstream filter below)
 	vaapidec := false
+	chromaLocation := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
 			vaapidec = IsVAAPIDecCompatible(video.CodecName)
+			chromaLocation = EncodeChromaLocation(video)
 		}
 	} else if config.RuntimeError != nil {
 		config.RuntimeError(fmt.Errorf("failed to probe input for VA-API decode auto-detection: %w, falling back to software decode", err))
@@ -597,6 +625,11 @@ func HEVCVAAPIEncodeQP(ctx context.Context, config HEVCVAAPIEncodeQPConfig) (err
 		"-rc_mode", "CQP", // constant QP: the QP asked is the QP applied, deterministic for the per-scene quality loop
 		"-qp", strconv.Itoa(config.Quantization),
 	)
+	//// the chroma location of the pictures, in the bitstream, whatever the encoder writes (see
+	//// EncodeChromaLocation): what hevc_vaapi writes was not read
+	if bsf := hevcChromaLocationBSF(chromaLocation); bsf != "" {
+		args = append(args, "-bsf:v", bsf)
+	}
 	//// end with output
 	args = append(args,
 		"-fps_mode", "passthrough", // every frame written once, at the timestamp encodeTimestamps gave it
@@ -709,12 +742,15 @@ func HEVCD3D12VAEncodeQP(ctx context.Context, config HEVCD3D12VAEncodeQPConfig) 
 		return fmt.Errorf("quantization must be %d-%d, got %d", HEVCD3D12VAQPMin, HEVCD3D12VAQPMax, config.Quantization)
 	}
 	// Auto-detect D3D12VA decode compatibility and pixel format from input
+	// The same probe gives the chroma location of the input (see the bitstream filter below)
 	d3d12dec := false
 	pixFmt := ""
+	chromaLocation := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
 			d3d12dec = IsD3D12DecCompatible(video.CodecName)
 			pixFmt = video.PixFmt
+			chromaLocation = EncodeChromaLocation(video)
 		}
 	} else if config.RuntimeError != nil {
 		config.RuntimeError(fmt.Errorf("failed to probe input for D3D12VA decode auto-detection: %w, falling back to software decode", err))
@@ -771,6 +807,11 @@ func HEVCD3D12VAEncodeQP(ctx context.Context, config HEVCD3D12VAEncodeQPConfig) 
 		"-rc_mode", "CQP", // constant QP: the QP asked is the QP applied, deterministic for the per-scene quality loop
 		"-qp", strconv.Itoa(config.Quantization),
 	)
+	//// the chroma location of the pictures, in the bitstream, whatever the encoder writes (see
+	//// EncodeChromaLocation): what hevc_d3d12va writes was not read
+	if bsf := hevcChromaLocationBSF(chromaLocation); bsf != "" {
+		args = append(args, "-bsf:v", bsf)
+	}
 	//// end with output
 	args = append(args,
 		"-fps_mode", "passthrough", // every frame written once, at the timestamp encodeTimestamps gave it
@@ -880,12 +921,15 @@ func HEVCVideoToolboxEncodeQP(ctx context.Context, config HEVCVideoToolboxEncode
 	// Invert QP to VideoToolbox quality scale: internal QP 1 (best) -> 100, QP 100 (worst) -> 1
 	quality := 101 - config.Quantization
 	// Auto-detect VideoToolbox decode compatibility and pixel format from input
+	// The same probe gives the chroma location of the input (see the bitstream filters below)
 	vtdec := false
 	pixFmt := ""
+	chromaLocation := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
 			vtdec = IsVideoToolboxDecCompatible(video.CodecName)
 			pixFmt = video.PixFmt
+			chromaLocation = EncodeChromaLocation(video)
 		}
 	} else if config.RuntimeError != nil {
 		config.RuntimeError(fmt.Errorf("failed to probe input for VideoToolbox decode auto-detection: %w, falling back to software decode", err))
@@ -971,10 +1015,23 @@ func HEVCVideoToolboxEncodeQP(ctx context.Context, config HEVCVideoToolboxEncode
 	// software decoder silently outputs garbage (PSNR ~8 dB against the segment alone). The
 	// concat demuxer only re-inserts headers for H.264, so the segments must carry their own:
 	// dump_extra copies the extradata before each keyframe, ~90 bytes per keyframe. libx265
-	// keeps its PPS constant whatever the QP and NVENC repeats its headers on every IDR by
-	// itself, which is why they do not need it.
+	// keeps its PPS constant whatever the QP, and so does hevc_nvenc, which is why they do not
+	// need it: its encodes in Matroska at QP 20 and QP 40 held the very same extradata
+	// (init_qp_minus26 0), and no parameter set in-band (120 frames, 3 keyframes, one SPS in all,
+	// the extradata's; written as a raw HEVC stream, it repeats them before every keyframe).
+	//
+	// The chroma location of the pictures goes first, into the parameter sets of the extradata that
+	// dump_extra then copies (see EncodeChromaLocation; what hevc_videotoolbox writes was not read):
+	// one -bsf:v per stream, the last one given replacing the others, so the two are one chain. The
+	// chain was run on a libx265 encode holding its parameter sets in its extradata (+global_header):
+	// every parameter set dump_extra put before a keyframe declared the location, with ffmpeg 9.0.2
+	// and its master build of 2026-12.
+	bsfs := "dump_extra"
+	if bsf := hevcChromaLocationBSF(chromaLocation); bsf != "" {
+		bsfs = bsf + "," + bsfs
+	}
 	args = append(args,
-		"-bsf:v", "dump_extra",
+		"-bsf:v", bsfs,
 	)
 	//// end with output
 	args = append(args,
