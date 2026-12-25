@@ -54,13 +54,16 @@ var encodeCommand = &cli.Command{
 		"A source declaring the PQ transfer (HDR10), a file or the segments of a directory, is scored\n" +
 		"with the HDR VMAF models, which need an ffmpeg built from its master, with a libvmaf carrying\n" +
 		"them (see MANUAL.md, HDR sources): with another ffmpeg, it is refused before anything is\n" +
-		"written. It must declare its primaries and its matrix, and one declaring a mastering display or\n" +
-		"a content light level is encoded with libx265, hevc_nvenc or libsvtav1 alone, which keep them in\n" +
-		"every segment. Dolby Vision and HDR10+ dynamic metadata are not carried, which a warning says,\n" +
-		"and a Dolby Vision base layer of compatibility 0 is refused. A source declaring the HLG transfer\n" +
-		"is refused: libvmaf refuses HLG pictures for the HDR models. The PQ segments of a directory must\n" +
-		"all declare the same mastering display and content light level, and carry the same Dolby Vision\n" +
-		"and HDR10+ metadata, or none (see MANUAL.md, HDR sources).\n\n" +
+		"written. It must declare its primaries and its matrix, and is encoded with libx265, hevc_nvenc\n" +
+		"or libsvtav1 alone, which keep a mastering display and a content light level in every segment:\n" +
+		"every PQ output declares a content light level, the source's, or measured on its pictures where\n" +
+		"it declares none above 0. Encoding a file to HEVC keeps its Dolby Vision as profile 8.1 (from a\n" +
+		"profile 8.1 or 7 source, with dovi_tool) and its HDR10+ (with hdr10plus_tool); what is not kept\n" +
+		"is said by a warning and tagged, and a Dolby Vision base layer of compatibility 0 is refused. A\n" +
+		"source declaring the HLG transfer is refused: libvmaf refuses HLG pictures for the HDR models.\n" +
+		"The PQ segments of a directory must all declare the same mastering display and content light\n" +
+		"level, and carry the same Dolby Vision and HDR10+ metadata, or none (see MANUAL.md, HDR\n" +
+		"sources).\n\n" +
 		"SCENE DETECTION\n" +
 		"A single video file is cut at every cut TransNetV2, a neural network built into sptenc, finds\n" +
 		"with a score at or above --" + thresholdFlagName + " (" + pipeline.FormatSceneThreshold(pipeline.SceneThresholdDefault) + " by default, every cut it finds). Every cut is a\n" +
