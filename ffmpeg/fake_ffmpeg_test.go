@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -50,9 +51,24 @@ const (
 	// the priority it is at (processpriority.ProcessPriority.String) on its standard output and
 	// exits with status 0.
 	fakeFFmpegPriority = "priority"
-	// fakeFFmpegOutput copies the file at the path given to its standard output and exits with
-	// status 0: a run whose output is read from its standard output, given what it wrote.
+	// fakeFFmpegOutput copies the file at the path given to its standard output, prints the text of
+	// fakeFFmpegStderrEnv on its standard error and exits with status 0: a run whose output is read
+	// from its standard output, or its standard error, given what it wrote.
 	fakeFFmpegOutput = "output"
+	// fakeFFmpegOutputHold copies the file at the path given to its standard output, then sleeps
+	// until it is killed, 60 s at most, and exits with status 0: an ffmpeg still running when its
+	// reader stops on an error of its own and kills it.
+	fakeFFmpegOutputHold = "output-hold"
+	// fakeFFmpegOutputFail copies the file at the path given to its standard output, prints the
+	// text of fakeFFmpegStderrEnv on its standard error and exits with status 3: an ffmpeg failing
+	// by itself, its output cut short.
+	fakeFFmpegOutputFail = "output-fail"
+	// fakeFFprobeNoPacketFlags stands in for ffprobe (useFakeFFprobe): it runs the ffprobe at the
+	// path given with its arguments, its standard streams and its exit status, but when its
+	// arguments ask for the flags of packets (packet=flags), where it prints the text of
+	// fakeFFmpegStderrEnv on its standard error and exits with status 3: an ffprobe failing to
+	// list the first packet of a video it probed.
+	fakeFFprobeNoPacketFlags = "ffprobe-no-packet-flags"
 )
 
 // The files of fakeFFmpegPasses in its directory, and the frames it reports.
@@ -171,12 +187,37 @@ func runFakeFFmpeg(fake, path string, args []string) int {
 			return 2
 		}
 		return 234
-	case fakeFFmpegOutput:
+	case fakeFFmpegOutput, fakeFFmpegOutputHold, fakeFFmpegOutputFail:
 		output, err := os.ReadFile(path)
 		if err == nil {
 			_, err = os.Stdout.Write(output)
 		}
 		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		switch fake {
+		case fakeFFmpegOutput:
+			fmt.Fprint(os.Stderr, os.Getenv(fakeFFmpegStderrEnv))
+		case fakeFFmpegOutputHold:
+			time.Sleep(60 * time.Second)
+		case fakeFFmpegOutputFail:
+			fmt.Fprint(os.Stderr, os.Getenv(fakeFFmpegStderrEnv))
+			return 3
+		}
+		return 0
+	case fakeFFprobeNoPacketFlags:
+		if slices.Contains(args, "packet=flags") {
+			fmt.Fprint(os.Stderr, os.Getenv(fakeFFmpegStderrEnv))
+			return 3
+		}
+		cmd := exec.Command(path, args...)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				return exitErr.ExitCode()
+			}
 			fmt.Fprintln(os.Stderr, err)
 			return 2
 		}
@@ -223,6 +264,25 @@ func useFakeFFmpeg(t *testing.T, fake, path string) {
 	FFMPEGBinary = executable
 	t.Setenv(fakeFFmpegEnv, fake)
 	t.Setenv(fakeFFmpegPathEnv, path)
+}
+
+// useFakeFFprobe makes FFProbeBinary the fake named, for the rest of the test, given the path of
+// the real ffprobe, looked up in the PATH as FFProbeBinary is; the test is skipped without one.
+func useFakeFFprobe(t *testing.T, fake string) {
+	t.Helper()
+	real, err := exec.LookPath(FFProbeBinary)
+	if err != nil {
+		t.Skipf("%s not found: %s", FFProbeBinary, err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := FFProbeBinary
+	t.Cleanup(func() { FFProbeBinary = binary })
+	FFProbeBinary = executable
+	t.Setenv(fakeFFmpegEnv, fake)
+	t.Setenv(fakeFFmpegPathEnv, real)
 }
 
 // TestFakeFFmpegRunsNoTest: the test binary started with fakeFFmpegEnv runs the fake it names and

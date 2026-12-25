@@ -130,8 +130,12 @@ func (stats *FFProbeStats) AudioTrack() (audioStream *FFProbeBinaryStream) {
 // VideoStartInFile returns how long after the start of its file the video of a probed file
 // starts, to the microsecond ffprobe prints both with, and whether the probe tells: it does not
 // without a video stream, or when one of the two start times is missing (N/A). It is the gap
-// ffmpeg keeps when it brings a file to 0 by its earliest stream (see RemuxVideoOffset), and the
-// one the concat demuxer places a file with (see frameGridSnap). The video is the first video
+// ffmpeg keeps between the first packets of a file's streams when it brings the file to 0 by its
+// earliest stream, and the one the concat demuxer places a file with (see frameGridSnap): both act on
+// packets, those that decode to no frame included. The remux places the frames from the first one
+// decoded where the video's first packet is not a keyframe, and from its first packet otherwise,
+// the time of the first frame being ffmpeg's guess in an AVI file (StreamFirstFrameInFile, see
+// RemuxVideoOffset). The video is the first video
 // stream that is not a cover (VideoTrackSkippingCovers), the one every command reads, and the
 // one the concat maps when given its index (ConcatConfig.VideoStreamIndex); StreamStartInFile
 // gives the gap of another.
@@ -158,6 +162,78 @@ func (stats *FFProbeStats) StreamStartInFile(video *FFProbeBinaryStream) (gap ti
 		return time.Duration(math.Round(seconds*1e6)) * time.Microsecond
 	}
 	return microseconds(videoStart) - microseconds(fileStart), true
+}
+
+// VideoStartsOnKeyframeConfig holds the configuration of VideoStartsOnKeyframe.
+type VideoStartsOnKeyframeConfig struct {
+	Path  string
+	Debug func(msg string)
+}
+
+// VideoStartsOnKeyframe reports whether the first packet, in decode order, of the first video
+// stream of a file that is not a cover (V:0) is flagged as a keyframe, as ffprobe lists it: one
+// packet read, the file's other streams before it aside. A file whose video holds no packet is an
+// error.
+//
+// # WHY THE FLAG OF THE FIRST PACKET
+//
+// It tells the streams that start on packets decoding to no frame, a stream copy cut between two
+// keyframes, from the others: a keyframe is where a decoder can start, so a stream starting on one
+// gives its first frame from its first packet on, and ffprobe's start of the stream, that packet's,
+// is its first picture's (see RemuxVideoOffset, WHY ONLY A STREAM NOT STARTING ON A KEYFRAME). The
+// flag is what the demuxer marks, not a timestamp, which some containers do not record and ffmpeg
+// then guesses. Measured: the first packet carried the flag in every one of 17 synthetic sources
+// starting on a keyframe (H.264, HEVC, MPEG-2 and MPEG-4 Part 2; Matroska, MP4 with and without an
+// edit list, MPEG-TS, MPEG-PS and AVI), a libx265 stream whose first packet is a CRA picture
+// followed by its leading pictures among them, and in none of the 7 cut between two keyframes by a
+// stream copy keeping the packets before the first one (-copyinkf; Matroska, MPEG-TS, MPEG-PS and
+// AVI).
+func VideoStartsOnKeyframe(ctx context.Context, config VideoStartsOnKeyframeConfig) (bool, error) {
+	if config.Path == "" {
+		return false, errors.New("input path cannot be empty")
+	}
+	args := []string{"-loglevel", "error", "-select_streams", "V:0", "-show_entries", "packet=flags",
+		"-of", "csv=p=0", "-read_intervals", "%+#1", config.Path}
+	if config.Debug != nil {
+		config.Debug(fmt.Sprintf("Read the first video packet with: %s", getPrintableCMDLine(FFProbeBinary, args)))
+	}
+	cmd := childprocess.CommandContext(ctx, FFProbeBinary, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return false, fmt.Errorf("error starting %s: %w\n%s", FFProbeBinary, err, getPrintableCMDLine(FFProbeBinary, args))
+	}
+	if err := cmd.Wait(); err != nil {
+		return false, fmt.Errorf("error during %s execution: %w\n%s\n%s", FFProbeBinary, err, stderr.String(), getPrintableCMDLine(FFProbeBinary, args))
+	}
+	flags, _, _ := strings.Cut(strings.TrimSpace(stdout.String()), "\n")
+	flags = strings.TrimRight(strings.TrimSpace(flags), ",")
+	if flags == "" {
+		return false, fmt.Errorf("%s lists no packet of the video of %s", FFProbeBinary, config.Path)
+	}
+	return strings.Contains(flags, "K"), nil
+}
+
+// StreamFirstFrameInFile returns how long after the start of its file the first frame a stream of
+// a probed file decodes to is presented, to the microsecond, and whether it tells: the time of that
+// frame when it was read (FirstFrameTime, set by SetFirstFrameTime), and otherwise the start of the
+// stream, its first packet's (StreamStartInFile). The two differ for a stream starting on packets
+// that decode to no frame, as a stream copy cut between two keyframes leaves: that video starts on
+// its first packet, its pictures on the first frame decoded, which is what the master, the encodes
+// and an output of sptenc hold (see RemuxVideoOffset, WHY FROM THE FIRST FRAME DECODED).
+func (stats *FFProbeStats) StreamFirstFrameInFile(stream *FFProbeBinaryStream) (gap time.Duration, known bool) {
+	if stream == nil || !stream.HasFirstFramePTS {
+		return stats.StreamStartInFile(stream)
+	}
+	if stats.Format == nil {
+		return 0, false
+	}
+	fileStart, err := strconv.ParseFloat(stats.Format.StartTime, float64Precision)
+	if err != nil {
+		return 0, false
+	}
+	return stream.FirstFramePTS - time.Duration(math.Round(fileStart*1e6))*time.Microsecond, true
 }
 
 // FFProbeFormat holds the container-level metadata for a probed file.
@@ -285,6 +361,11 @@ type FFProbeBinaryStream struct {
 	DurationTs             int                            `json:"duration_ts,omitempty"`
 	Duration               string                         `json:"duration,omitempty"`
 	InitialPadding         int                            `json:"initial_padding,omitempty"`
+	// Read by FirstFrameTime and set by SetFirstFrameTime (not part of the ffprobe report): the
+	// presentation time of the first frame the stream decodes to, as the file holds it, and
+	// whether it is known (see FFProbeStats.StreamFirstFrameInFile)
+	FirstFramePTS    time.Duration `json:"-"`
+	HasFirstFramePTS bool          `json:"-"`
 }
 
 // UnmarshalJSON implements json.Unmarshaler to parse frame counts as integers.
@@ -324,6 +405,13 @@ func (ffpbs *FFProbeBinaryStream) SetReadFrames(frames ReadFrames) {
 	ffpbs.LongestFrameDuration = frames.LongestDuration
 	ffpbs.ReadFramesPTS = frames.PTS
 	ffpbs.NbReadFramesWithoutPTS = frames.NbWithoutPTS
+}
+
+// SetFirstFrameTime stores on the stream the presentation time of the first frame FirstFrameTime
+// decoded from it, as the file holds it, which StreamFirstFrameInFile reads from then on: known is
+// false for a frame without one, which leaves StreamFirstFrameInFile on the start of the stream.
+func (ffpbs *FFProbeBinaryStream) SetFirstFrameTime(pts time.Duration, known bool) {
+	ffpbs.FirstFramePTS, ffpbs.HasFirstFramePTS = pts, known
 }
 
 // IsInterlaced reports whether the stream is declared as interlaced: a field order which is

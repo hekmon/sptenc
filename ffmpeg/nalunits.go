@@ -184,10 +184,11 @@ func VideoNALUnits(ctx context.Context, config VideoNALUnitsConfig) (stream NALU
 	switch {
 	case ctx.Err() != nil:
 		return stream, ctx.Err()
+	case readErr != nil && (waitErr == nil || endedByKill(cmd.ProcessState)):
+		// ffmpeg ended by the kill the read error asked for: that error says why (see endedByKill)
+		return stream, readErr
 	case waitErr != nil:
 		return stream, fmt.Errorf("error during %s execution: %w\n%s\n%s", FFMPEGBinary, waitErr, stderr.String(), getPrintableCMDLine(FFMPEGBinary, args))
-	case readErr != nil:
-		return stream, readErr
 	}
 	return stream, nil
 }

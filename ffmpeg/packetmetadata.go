@@ -181,7 +181,10 @@ func ReadPacketMetadata(ctx context.Context, config PacketMetadataConfig) (packe
 	reader := &packetMetadataReader{}
 	teeErrs = make([]error, len(config.Tee))
 	readErr := func() error {
-		cmd := childprocess.CommandContext(runCtx, FFMPEGBinary, args...)
+		// killed by a read error alone, the probe left running until the error found is known
+		ffmpegCtx, kill := context.WithCancel(runCtx)
+		defer kill()
+		cmd := childprocess.CommandContext(ffmpegCtx, FFMPEGBinary, args...)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		pipe, err := cmd.StdoutPipe()
@@ -194,13 +197,17 @@ func ReadPacketMetadata(ctx context.Context, config PacketMetadataConfig) (packe
 		if err := processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
 			config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
 		}
-		if err := teeAndRead(pipe, config.Tee, teeErrs, reader); err != nil {
-			cancel(err)
-			_ = cmd.Wait()
-			return err
+		readErr := teeAndRead(pipe, config.Tee, teeErrs, reader)
+		if readErr != nil {
+			kill()
 		}
-		if err := cmd.Wait(); err != nil {
-			return fmt.Errorf("error during %s execution: %w\n%s\n%s", FFMPEGBinary, err, stderr.String(), getPrintableCMDLine(FFMPEGBinary, args))
+		waitErr := cmd.Wait()
+		switch {
+		case readErr != nil && (waitErr == nil || endedByKill(cmd.ProcessState)):
+			// ffmpeg ended by the kill the read error asked for: that error says why (see endedByKill)
+			return readErr
+		case waitErr != nil:
+			return fmt.Errorf("error during %s execution: %w\n%s\n%s", FFMPEGBinary, waitErr, stderr.String(), getPrintableCMDLine(FFMPEGBinary, args))
 		}
 		return nil
 	}()

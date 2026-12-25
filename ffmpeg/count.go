@@ -27,6 +27,10 @@ type CountFramesConfig struct {
 	// file holds them (-copyts, see FrameTimestamp), the progress then counted from the start of
 	// the file (ProgressStats.Time with the file's start time added)
 	Timestamps bool
+	// Frames, when above 0, stops the decode once that many frames are decoded (-frames:v): the
+	// count is then at most Frames, and the durations and timestamps those of the frames decoded.
+	// FirstFrameTime reads the first frame so.
+	Frames int
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // non fatal errors
@@ -128,6 +132,11 @@ func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFram
 			"metadata=mode=print:key=" + countFramesMetadataKey,
 		}, ","),
 		"-fps_mode", "passthrough", // no frame duplicated or dropped: every decoded frame is counted
+	)
+	if config.Frames > 0 {
+		args = append(args, "-frames:v", strconv.Itoa(config.Frames))
+	}
+	args = append(args,
 		// The null muxer still receives every frame, with its timestamp rescaled to one tick
 		// per frame (1/frame rate). If it floods stderr with "non monotonically increasing
 		// dts X >= X", the file's timestamps lie half a frame off the frame grid: two
@@ -140,7 +149,14 @@ func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFram
 	)
 	// Prepare command
 	if config.Debug != nil {
-		config.Debug(fmt.Sprintf("Count frames with: %s", getPrintableCMDLine(FFMPEGBinary, args)))
+		action := "Count frames"
+		switch {
+		case config.Frames == 1:
+			action = "Read the first frame"
+		case config.Frames > 1:
+			action = fmt.Sprintf("Read the first %d frames", config.Frames)
+		}
+		config.Debug(fmt.Sprintf("%s with: %s", action, getPrintableCMDLine(FFMPEGBinary, args)))
 	}
 	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
 	// Prepare output handling: stdout for progress, stderr for the frames timestamps
@@ -340,4 +356,38 @@ func FrameTimestamp(pts int64, timeBase string) (time.Duration, error) {
 		return 0, fmt.Errorf("timestamp %d in %s is out of range", pts, timeBase)
 	}
 	return time.Duration(product.Int64()) * time.Microsecond, nil
+}
+
+// FirstFrameTime decodes the first video stream of the file that is not a cover (0:V:0) until its
+// first frame, and returns the presentation time of that frame as the file holds it, to the
+// microsecond (-copyts, see FrameTimestamp), and whether it is known. config is CountFrames' own,
+// its Timestamps and Frames set here: the frame counter's reading of the timestamps, stopped after
+// one frame. The filters may see a frame or two more than the one written before ffmpeg stops (the
+// metadata filter printed the first two frames of the clips measured): the first is the one read,
+// and a frame without a timestamp among them leaves the time unknown, the frames without one not
+// being told apart from the others by their place.
+//
+// # WHY THE FIRST FRAME DECODED, NOT THE FIRST PACKET
+//
+// A stream copy cut between two keyframes leaves a stream starting on packets that decode to no
+// frame: ffprobe gives the start of the stream from the first of them, where the first picture
+// comes with the first keyframe (see RemuxVideoOffset, WHY FROM THE FIRST FRAME DECODED). The
+// decoder gives its frames in presentation order, so the first one it gives is the earliest of the
+// stream: the first picture of the master, and of every encode made from it.
+//
+// # WHY ONE FRAME
+//
+// The decode stops on the first frame: it reads the packets up to the first keyframe, those before
+// it decoding to nothing, and the few the decoder needs to give that frame, not the stream.
+func FirstFrameTime(ctx context.Context, config CountFramesConfig) (pts time.Duration, known bool, err error) {
+	config.Timestamps = true
+	config.Frames = 1
+	frames, err := CountFrames(ctx, config)
+	if err != nil {
+		return
+	}
+	if len(frames.PTS) == 0 || frames.NbWithoutPTS > 0 {
+		return 0, false, nil
+	}
+	return frames.PTS[0], true, nil
 }

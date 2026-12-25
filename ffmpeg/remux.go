@@ -85,8 +85,9 @@ type RemuxSwapVideoConfig struct {
 // RemuxSubtitle). If EncodeToFLAC is
 // true, audio is re-encoded to FLAC with maximum compression; otherwise it is
 // copied as-is. The new video starts where the original's did against those
-// streams (see RemuxVideoOffset). When ffmpeg fails, the output it left is
-// removed.
+// streams, the first frame of each read for it where its first packet is not a
+// keyframe, its first packet giving the start otherwise (see RemuxVideoOffset).
+// When ffmpeg fails, the output it left is removed.
 func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error) {
 	// Validate inputs
 	if config.OriginalFile == "" {
@@ -160,6 +161,46 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 		}
 	}
 	if originalErr == nil && newErr == nil {
+		// where the pictures of each video start, the first frame it decodes to: see
+		// RemuxVideoOffset, WHY FROM THE FIRST FRAME DECODED. Decoded in software, no hardware
+		// decoder given: the time read is the timestamp of the first frame's packet, which any
+		// decoder carries over to the frame, and a read of a few frames needs no device set up.
+		for _, file := range []struct {
+			path, name string
+			video      *FFProbeBinaryStream
+		}{
+			{config.OriginalFile, "original file", originalVideo},
+			{config.NewVideoFile, "new video file", newVideo},
+		} {
+			if file.video == nil {
+				continue
+			}
+			// only a stream not starting on a keyframe starts on packets decoding to no frame: see
+			// RemuxVideoOffset, WHY ONLY A STREAM NOT STARTING ON A KEYFRAME
+			onKeyframe, err := VideoStartsOnKeyframe(ctx, VideoStartsOnKeyframeConfig{Path: file.path, Debug: config.Debug})
+			if err != nil {
+				if config.RuntimeError != nil {
+					config.RuntimeError(fmt.Errorf("failed to read the first video packet of the %s, its video placed from it: %w", file.name, err))
+				}
+				continue
+			}
+			if onKeyframe {
+				continue
+			}
+			pts, known, err := FirstFrameTime(ctx, CountFramesConfig{
+				Path:         file.path,
+				Codec:        file.video.CodecName,
+				Debug:        config.Debug,
+				RuntimeError: config.RuntimeError,
+			})
+			if err != nil {
+				if config.RuntimeError != nil {
+					config.RuntimeError(fmt.Errorf("failed to read the first frame of the %s, its video placed from its first packet: %w", file.name, err))
+				}
+				continue
+			}
+			file.video.SetFirstFrameTime(pts, known)
+		}
 		videoOffset = RemuxVideoOffset(originalStats, newStats)
 	}
 	if originalErr == nil && config.DataStreamsLeftOut != nil {
@@ -410,8 +451,13 @@ func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, t
 
 // RemuxVideoOffset returns the delay RemuxSwapVideo gives the new video file for its video to start
 // where the original's did against the streams kept from the original, given the probes of both
-// files: how long after the start of its file the original's video starts, minus the same for the
-// new video.
+// files: how long after the start of its file the first frame of the original's video is
+// presented, minus the same for the new video (FFProbeStats.StreamFirstFrameInFile). RemuxSwapVideo
+// reads the first frame (FirstFrameTime) of each video whose first packet is not a keyframe
+// (VideoStartsOnKeyframe); a probe whose first frame was not read, a video starting on a keyframe
+// among them, gives the start of its video, its first packet: the time ffmpeg gives the first frame
+// of a video starting on a keyframe can be a guess, as for AVI (see WHY ONLY A STREAM NOT STARTING
+// ON A KEYFRAME).
 //
 // # WHY THE NEW VIDEO IS DELAYED
 //
@@ -427,6 +473,73 @@ func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, t
 // their other streams did not move (checked packet by packet, with two audio tracks and
 // subtitles as well).
 //
+// # WHY FROM THE FIRST FRAME DECODED
+//
+// A stream copy cut between two keyframes starts the video on packets that decode to no frame, and
+// ffprobe starts the video on the first of them, where the master, the encodes and the output hold
+// the decoded frames alone, the first one on the first keyframe. A Matroska source of 6 s of
+// testsrc2 at 23.976 fps in H.264 (a keyframe every 24 frames, two B-frames) with AAC audio, copied
+// from 0.4 s with those packets (-copyinkf), starts its file at 26.66 ms, its video at 183.92 ms,
+// and its first frame at 601 ms: delayed from the first packet, the output of encode (libx265) had
+// every one of its 120 frames 416.58 to 417.54 ms early against its audio, in Matroska and in
+// MPEG-TS (416.588 to 417.543 ms), and so did the output of a pre-split directory of its frames
+// given that source as original; cut from a libx265 source (an open GOP, its first keyframe a CRA
+// whose leading pictures the decoder drops), 583.42 to 584.38 ms early; cut from an MPEG-2 source
+// in MPEG-PS, 583.412 to 584.368 ms early. Delayed from the first frame, the frames of those outputs
+// are within half a millisecond of the source's (-0.46 to +0.50 ms; in MPEG-TS -0.453 to +0.502 ms,
+// the 1/90000 of the source's frames, the millisecond of the merged encodes and the 10 µs of the
+// output rounding each in turn; in MPEG-PS -0.448 to +0.508 ms, the first frame having no timestamp
+// of its own there and ffmpeg placing it one tick of 1/90000 after the same frame in a copy without
+// the packets before it), their audio the same packets. TestRemuxSwapVideoCutBeforeKeyframe replays
+// the cuts.
+//
+// The new video is read the same way, the remux command being given any file: a copy of that
+// source's video with 3 fewer of those packets, given as the new video, came out up to 125.21 ms
+// early delayed from the first packets.
+//
+// # WHY ONLY A STREAM NOT STARTING ON A KEYFRAME
+//
+// The first frame is read only for a video whose first packet is not flagged as a keyframe
+// (VideoStartsOnKeyframe): a video starting on one is placed from its first packet, as it was
+// before the read. A keyframe is where a decoder starts, so such a video decodes to a frame from its
+// first packet on, and the start ffprobe gives it is its first picture's: the read would only
+// repeat it, or replace it with a guess. AVI records no presentation timestamp, and ffmpeg gives
+// the first frame of an AVI file a time guessed from the reordering: 83.417 ms for H.264 with two
+// B-frames at 23.976 fps (the master build of 2026-12 and 9.0.2 alike), 41.708 ms for MPEG-4 Part 2
+// with B-frames, where the video starts with its audio at 0. A clip whose frame 48 flashes as its
+// audio starts a tone, 2002 ms in, written to AVI so: read from that frame, the output of encode
+// (libx265) had the flash 83.42 ms after the tone with H.264, and 18.73 ms after it with MPEG-4 Part
+// 2 and MP3 audio; placed from the first packet, 0 ms and 22.98 ms before it (the MP3's own delay),
+// the same packets as before the read. Keying the read on timestamps was tried and rejected: a
+// first packet without a presentation timestamp is no sign of a cut (AVI records none, ffmpeg
+// deducing some: none of the 144 packets of the H.264 clip, 95 of the 144 of the MPEG-4 Part 2
+// one, its first packet not among them; MPEG-PS left 39 of 122 without one in a stream starting
+// on a keyframe), and a cut in MPEG-PS starts on packets that carry one.
+//
+// Measured with ffprobe (-show_entries packet=flags -read_intervals %+#1): the first video packet
+// was flagged as a keyframe in every one of 17 sources starting on one (H.264, HEVC, MPEG-2 and
+// MPEG-4 Part 2; Matroska, MP4 with and without an edit list, MPEG-TS, MPEG-PS and AVI), a libx265
+// stream copied from a CRA picture followed by its leading pictures among them, whose start
+// ffprobe gives at its first frame (1.001 s both); and in none of the 7 cut between two keyframes
+// by a stream copy keeping the packets before the first one (-copyinkf; H.264 in Matroska, MPEG-TS
+// and AVI, HEVC in Matroska, MPEG-2 in MPEG-PS). The outputs of encode built before the read and
+// with it, ffmpeg -map 0 -c copy -f framemd5 diffed, are the same packets for the 17 and for a
+// pre-split directory of a source whose video starts 123 ms after its audio, and the remux command
+// given that source and a new video starting 333.67 ms after its own audio wrote the same packets
+// too. A cut in AVI is read from its first frame, whose time is ffmpeg's guess: the H.264 clip
+// above cut so, its flash and its tone together when written, came out with the flash 71.66 ms
+// after the tone, as ffmpeg reads the cut itself (71.67 ms), where placed from its first packet it
+// came 595.67 ms before it.
+//
+// Not verified: a video whose first packet is a keyframe followed by decodable leading pictures
+// (RADL pictures of HEVC, presented before it) is placed from its first packet, so if ffmpeg outputs
+// those pictures it comes out late by their span. None could be produced: libx265 with radl=2
+// wrote IDR_W_RADL pictures and no RADL picture, kvazaar CRA pictures followed by RASL pictures
+// alone, and the RASL NAL units of a cut rewritten as RADL by hand gave a non-conforming stream
+// whose first frame ffmpeg still gave as the CRA picture. A possible check, not run: read the
+// first frame too where one of the first packets after the keyframe (the first 8, say) carries a
+// presentation timestamp below the keyframe's.
+//
 // # WHY THE DELAY IS ADDED IN MICROSECONDS
 //
 // -itsoffset, which applied it first, is rounded to the time base of the input it is given
@@ -438,7 +551,7 @@ func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, t
 // to MOV at 1/100000 and moved by -itsoffset 0.012345, joined with FLAC audio in Matroska) came
 // out of encode with libx265 delayed by 12 ms, 24 of its 72 frames more than half a millisecond
 // from the source's, 0.81 ms at most. The delay is now added to the timestamps in microseconds,
-// the precision of the gap (FFProbeStats.VideoStartInFile), and the muxer of the output rounds
+// the precision of the gap (FFProbeStats.StreamFirstFrameInFile), and the muxer of the output rounds
 // the sum once to its clock (see remuxVideoDelayArgs): the same encode came out with its frames
 // within half a millisecond of the source's (-0.46 to +0.50 ms), its audio the same packets.
 // Where the output's clock is the millisecond (9.0.2, or an original holding no audio), a new
@@ -477,6 +590,8 @@ func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, t
 //     output of such a source was right before the delay existed).
 //   - A file that does not tell where it starts or where its video does (ffprobe's N/A) can not be
 //     compared: no delay, as before.
+//   - A first frame that could not be read (ffmpeg failed, said by RemuxSwapVideo's RuntimeError)
+//     or holds no timestamp: the start of that video, its first packet, as before.
 //   - The output can be no closer to the original than its clock and the new video's allow. On a
 //     clock of 10 µs (the master build's output holding audio) the frames of merged encodes come
 //     within half a millisecond of the original's, their own rounding. On the millisecond (9.0.2,
@@ -489,11 +604,11 @@ func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, t
 //     written by 9.0.2 into Matroska from the MOV file by a stream copy, at 1/1000: 24 of 72
 //     frames 1 ms from the output's, before and after the delay moved to microseconds).
 func RemuxVideoOffset(original, newVideo FFProbeStats) time.Duration {
-	originalGap, known := original.StreamStartInFile(original.VideoTrackSkippingCovers())
+	originalGap, known := original.StreamFirstFrameInFile(original.VideoTrackSkippingCovers())
 	if !known {
 		return 0
 	}
-	newGap, known := newVideo.StreamStartInFile(newVideo.VideoTrackSkippingCovers())
+	newGap, known := newVideo.StreamFirstFrameInFile(newVideo.VideoTrackSkippingCovers())
 	if !known {
 		return 0
 	}
@@ -505,7 +620,7 @@ func RemuxVideoOffset(original, newVideo FFProbeStats) time.Duration {
 // the durations of its packets when clearDurations is set (see WHY THE DURATIONS ARE CLEARED).
 // None for a delay of 0 and durations kept, which leaves the command as it was before the delay
 // existed: the stream copy hands the setts bitstream filter the timestamps in microseconds
-// (-time_base), the precision of the delay (FFProbeStats.VideoStartInFile), setts adds the delay
+// (-time_base), the precision of the delay (FFProbeStats.StreamFirstFrameInFile), setts adds the delay
 // there, and the muxer rounds the sum once to its own clock. Without a delay the timestamps are
 // handed through as they are, setts given the identity, its pts and dts both written: a setts
 // given neither sets both to its ts expression, the dts, which moved the presentation timestamps

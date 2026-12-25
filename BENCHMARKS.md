@@ -28,12 +28,13 @@ The measurements behind the quality, banding, search time, file size and disk sp
 24. [VMAF scores from one run to the next](#vmaf-scores-from-one-run-to-the-next)
 25. [Hardware decoding against the software decode](#hardware-decoding-against-the-software-decode)
 26. [Segment durations at the concat](#segment-durations-at-the-concat)
-27. [CRF against constant QP](#crf-against-constant-qp)
-28. [A lossless HEVC master against FFV1](#a-lossless-hevc-master-against-ffv1)
-29. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
-30. [PQ sources and the HDR models](#pq-sources-and-the-hdr-models)
-31. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
-32. [Chroma locations](#chroma-locations)
+27. [A source cut between two keyframes at the remux](#a-source-cut-between-two-keyframes-at-the-remux)
+28. [CRF against constant QP](#crf-against-constant-qp)
+29. [A lossless HEVC master against FFV1](#a-lossless-hevc-master-against-ffv1)
+30. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
+31. [PQ sources and the HDR models](#pq-sources-and-the-hdr-models)
+32. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
+33. [Chroma locations](#chroma-locations)
 
 ## Setup
 
@@ -1702,6 +1703,46 @@ Not recorded: the length and size of the clips, and whether the PSNR was taken p
 Before the concat list stated every segment's duration, on 2026-09-22, on the first machine: the output of an `encode` of the episode with `libx265` (the build not recorded; 37,393 frames at 24000/1001 fps, 163 segments), its video timestamps compared with the source's. They drifted at the segment boundaries, 0.284 ms per boundary on average and flat inside each segment, up to 46 ms at the end: the video ended 46 ms behind the audio. The source's own timestamps were exact. Counting the frames of the merged file, ffmpeg's null muxer printed `non monotonically increasing dts` on frames 13,561 to 14,471.
 
 Reproduced on a synthetic clip at 24000/1001 fps cut in 7 segments: 3 ms at its end. With the duration lines, the same clip stayed within 1 ms of its source on every frame, without accumulating, and the null muxer printed nothing.
+
+## A source cut between two keyframes at the remux
+
+Where `encode` places the video of a source whose video starts on packets that decode to no frame against its audio, with the gap of the original's video counted from its first packet (ffprobe's `start_time`, sptenc up to `0560782`), from its first frame decoded for every video (the variant: a first version of the change, which the change restricts), and from its first frame decoded only where its first packet is not a keyframe (the change after `0560782`): see "The remux delays the new video by the gap of the original's" in AGENTS.md.
+
+- **Machine:** the first one of [Setup](#setup) (AMD Ryzen 9 9950X3D, Linux under WSL2), ffmpeg's master build `N-130592-g2f9b44c128-20261223`, on 2026-12-25.
+- **sptenc:** built from `0560782`, from the variant and from the change (`go build ./cmd/sptenc`), `encode -e libx265` at the default settings, scratch cache and temporary directories, the default decoding (no hardware decoder: no `-hwaccel` in the `--debug` command lines).
+- **Content:** 6 s of `testsrc2` at 320x180 and 24000/1001 fps, H.264 (`libx264`, `-g 24 -keyint_min 24 -sc_threshold 0 -bf 2`) with AAC audio, in Matroska (`src.mkv`); copied from 0.4 s with the packets before the first keyframe kept (`ffmpeg -i src.mkv -ss 0.4 -map 0 -c copy -copyinkf`), into Matroska and into MPEG-TS; the same source encoded with `libx265` (an open GOP: its keyframe a CRA picture, whose leading pictures the decoder drops) and cut the same way into Matroska.
+- **Comparison:** every video packet of the output against the source's frames as decoded, in seconds, the two files aligned on their audio (the output's first audio packet on the source's), and the audio packets of the output against the source's.
+
+| Source | Its file starts at | Its video's first packet | Its first frame | Output against the source, first packet | First frame |
+|---|---|---|---|---|---|
+| H.264 cut, Matroska | 26.66 ms | 183.92 ms | 601 ms | −417.54 to −416.58 ms, 120 frames of 120 beyond half a millisecond | −0.460 to +0.500 ms, none beyond |
+| H.264 cut, MPEG-TS | 1400 ms | 1578.589 ms | 1995.678 ms | −417.543 to −416.588 ms, 120 of 120 | −0.453 to +0.502 ms, 5 beyond by 2 µs at most |
+| HEVC cut, Matroska | 17.08 ms (its video) | 17.08 ms | | −584.38 to −583.42 ms, 120 of 120 | −0.46 to +0.50 ms, none beyond |
+| A pre-split directory of the H.264 cut's 120 frames in 3 segments, the Matroska cut as original | | | | −417.54 to −416.58 ms, 120 of 120 | −0.460 to +0.500 ms, none beyond |
+| MPEG-2 (`-g 24 -bf 2`) with MP2 audio in MPEG-PS, cut the same way | 500 ms (its audio) | 519.111 ms | 1103.033 ms | −584.368 to −583.412 ms, 120 of 120 | −0.448 to +0.508 ms, 2 beyond by 8 µs at most |
+
+The MPEG-PS cut's first frame has no timestamp of its own (`ffprobe -show_entries frame=pts,best_effort_timestamp`: `N/A,99273`), where the same frame of a copy without the packets before it has `99272` at 1/90000: the 2 frames beyond half a millisecond are that one tick, 11 µs, the delay is read late by; against that copy's frames, the same −0.448 to +0.508 ms. The variant and the change wrote the same packets for it. The audio of every output was the source's packets (234 for the MPEG-PS cut), the others 263 of them: equal in Matroska, −0.014 to +0.003 ms in MPEG-TS with either build, ffmpeg's copy of the TS audio. The 5 frames of the MPEG-TS cut beyond half a millisecond: its delay, 595.678 ms, rounded to the output's 10 µs, after the source's 1/90000 and the millisecond of the merged encodes.
+
+The new video given to `remux` is read the same way: the Matroska cut's video copied without its first 3 packets (`noise=drop=lt(n\,3)`), given as the new video of that cut, came out up to 125.21 ms early (125.466 ms in MPEG-TS, `ffmpeg.TestRemuxSwapVideoCutBeforeKeyframe` read with the first packet); counted from its first frame, −0.13 to +0.83 ms, 40 frames of 120 beyond half a millisecond, that copy being Matroska at 1/1000, its frames the source's rounded to the millisecond from its own start, 26.66 ms after the source's.
+
+Outputs of sources starting on a keyframe, from `0560782` and the variant, `ffmpeg -map 0 -c copy -f framemd5` diffed: the same packets for a Matroska source whose video starts 21 ms after its AAC audio (427 packets), one whose video starts 123 ms after its AC-3 audio (332), the same in MP4 (332), an MP4 source whose edit list starts its B-frames at 0 (427), an MP4 cut by an input seek to its 11th frame (`-ss 0.417083`), its edit list flagging the 10 packets before it to be discarded (417), the source itself in Matroska and in MPEG-TS (427 each), and a pre-split directory whose original's video starts 123 ms after its audio (332). ffmpeg's MP4 demuxer starts the video of an edit list at the edit, so the start ffprobe gives there is the first frame shown. Two MP4 cuts were refused by both builds as of a variable frame rate, their average rates counting packets that are no frame shown, and not compared: the H.264 cut's packets written into MP4 without an edit list (`13200000/542209`), and a cut by an input seek to 0.4 s, between two frames, whose edit list shows its first frame 17.08 ms after its start (`14400000/600601`).
+
+**Sources starting on a keyframe.** The variant read the first frame of every video; the change reads it only where the first video packet is not flagged as a keyframe (`ffprobe -select_streams V:0 -show_entries packet=flags -read_intervals %+#1`). The flag, on the sources of this section: on the first packet of 17 sources starting on a keyframe (the three AVI clips below, the 6 s source in Matroska and in MPEG-TS, Matroska and MP4 sources whose video starts 123 ms after their AC-3 audio, MP4 sources whose edit list starts their B-frames at 0 and starts a cut at its 11th frame, an MP4 source without an edit list, the MPEG-2 source cut without `-copyinkf`, H.264 and libx265 sources with open GOPs, a source whose video comes from RGB pictures, MP4 sources holding a cover before and after their video, and a libx265 stream copied from its second keyframe, a CRA picture, its 21 first packets dropped (`noise=drop=lt(n\,21)`), its leading pictures after it, whose start ffprobe gives at 1.001 s, its first frame's), and on none of the 7 cuts (the four above, the H.264 open-GOP source cut the same way, and two AVI cuts below).
+
+AVI records no presentation timestamp: ffprobe lists none for the 144 packets of an H.264 AVI with two B-frames, and 49 missing of 144 for an MPEG-4 Part 2 one (`-bf 2`), its first packet among them. ffmpeg gives their first frame a time guessed from the reordering, 83.417 ms and 41.708 ms (the master build and 9.0.2 gave the same 83.417 ms for the H.264 one), where their video starts at 0 with their audio. The clip: 6 s of a black picture at 320x180 and 24000/1001 fps whose frame 48 is white, and audio silent until that frame, 2002 ms in, then a 440 Hz tone, written to AVI (`-g 24 -bf 2`; H.264 with PCM audio, MPEG-4 Part 2 with MP3 audio); the time between the flash and the tone's onset, read on each output (the flash from its frames as decoded, the tone from its samples):
+
+| Source | As ffmpeg reads it | `0560782` | The variant | The change |
+|---|---|---|---|---|
+| H.264 `-bf 2`, PCM audio, AVI (`flash.avi`) | +83.417 ms | 0.000 ms | +83.420 ms | 0.000 ms, the packets of `0560782` (426) |
+| MPEG-4 Part 2 `-bf 2`, MP3 audio, AVI | +18.729 ms | −22.979 ms (the MP3's own delay) | +18.731 ms | −22.979 ms, the packets of `0560782` (395) |
+| `testsrc2` H.264 `-bf 2`, PCM audio, AVI (`b.avi`, its frames compared) | | | | the packets of `0560782` (426) |
+| `flash.avi` cut from 0.4 s with `-copyinkf` | +71.666 ms | −595.667 ms | | +71.663 ms |
+
+The variant's figures come from `encode` built from it, run on those clips on 2026-12-25 (H.264) and 2026-12-26 (MPEG-4 Part 2, the clip made again with the same commands). The AVI cut is read from its first frame, whose time is ffmpeg's guess: the output follows ffmpeg's reading of the cut, 71.66 ms late against the authored sync, where from its first packet it was 595.67 ms early; `b.avi` (`testsrc2`, the 6 s source's settings) cut the same way came out with its frames within half a millisecond of the cut's as ffmpeg decodes it (−0.462 to +0.497 ms), from −667.792 to −666.833 ms before.
+
+The other sources starting on a keyframe, `0560782` against the change, `ffmpeg -map 0 -c copy -f framemd5` diffed: the same packets for every one: the sources of the variant's check above, made again with the same commands (329 packets here for the two whose video starts 123 ms after its AC-3 audio and for the pre-split directory), the MPEG-2 source in MPEG-PS cut without `-copyinkf` (354), the H.264 and libx265 sources with open GOPs (427 each), the RGB one (427), the MP4 sources with a cover first and last (428 each), the CRA copy (403), and the `remux` command given the Matroska source whose video starts 123 ms after its AC-3 audio and a libx265 new video starting 333.67 ms after its own FLAC audio (329).
+
+What the read of the first frame costs: `-frames:v 1` on the frame counter's decode, three runs each, on 30 s of 1080p 10-bit HEVC (`libx265 -preset ultrafast`, a keyframe every 240 frames, AAC audio), and on that clip copied from 3 s with `-copyinkf`, its first frame 7.01 s after its first packet: 0.04 to 0.08 s and 0.07 to 0.10 s (`/usr/bin/time`, 103 to 104 MB and 150 to 157 MB of resident memory), where decoding the whole cut took 0.31 s. Those durations come from the clock of this machine, which runs skewed (see [Setup](#setup)): indicative.
 
 ## CRF against constant QP
 
