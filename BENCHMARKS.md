@@ -1758,6 +1758,50 @@ What reading the first keyframe of each segment of a directory costs (the comman
 - **HDR10+:** a clip of 12 frames encoded by `libx265` given `dhdr10-info`, 12 frames carrying HDR10+ metadata: none in the master (`ffprobe -show_entries frame_side_data=side_data_type`), the run warning of it.
 - **Dolby Vision:** the first 48 frames of the Dolby Vision remux, its stream carrying the configuration record (profile 7, compatibility 6) and the enhancement layer's decoder configuration, its frames a mastering display, a light level, an RPU and Dolby Vision metadata: the master's stream and its 48 frames carry the mastering display and the light level alone, no RPU and no record, the run warning of it.
 
+### Measured content light levels
+
+The measure of a PQ source's content light level (MaxCLL, MaxFALL) that `encode` declares where the source declares none (see [HDR sources](MANUAL.md#hdr-sources)), on 2026-12-25, the first machine of [Setup](#setup) under WSL2, ffmpeg's master build `N-130592-g2f9b44c128-20261223`, the machine running other work (load averages of 8 to 13 on 32 logical CPUs), each figure the range of three runs alternated between the settings compared unless a row says otherwise, from the page cache. Excerpts cut by a stream copy and deleted after the runs; the values measured on them are not given, only how they compare:
+- **The HDR10 remux:** 509 frames of 3840x2160 HEVC Main 10, 4:2:0, chroma declared at the top left.
+- **The ProRes master:** 96 frames of 3840x2160 ProRes 4444 XQ, 12-bit 4:4:4.
+- **The ProRes upscale:** 96 frames of 3840x2160 ProRes 422 HQ, 10-bit 4:2:2, declaring no chroma location (read as sited left).
+
+**Where it is measured.** The master cut into its segments (three, at frames chosen for the runs, decoded in software), alone and with its ffmpeg writing the raw frames to the measure as a second output, against the measure in a decode of its own:
+
+| Excerpt | Master | Master and measure | Measure alone | Measure alone, decoded by NVDEC |
+|---|---|---|---|---|
+| The HDR10 remux | 8.71 to 9.09 s | 10.66 to 12.34 s | 7.34 to 8.20 s | 6.84 to 7.47 s |
+| The ProRes master | 2.20 to 2.59 s | 3.04 to 3.35 s | 2.64 to 2.67 s | |
+| The ProRes upscale | 1.75 to 1.95 s | 2.34 to 2.49 s | 1.85 to 2.15 s | |
+
+The medians put the master with the measure 23% (the HDR10 remux), 44% (the ProRes master) and 26% (the ProRes upscale) above the master alone, under what a decode of its own costs. Each excerpt gave the same values from the master's ffmpeg, from a decode of its own, decoded by NVDEC, and on Windows (below; the HDR10 remux for the last two).
+
+**The pipe.** The raw frames of the HDR10 remux's excerpt (12,665,548,800 bytes) written by ffmpeg to a pipe a Go program reads by 1 MiB and drops:
+
+| Platform | Pipe | Read and dropped |
+|---|---|---|
+| Linux | the default, 64 KiB | 5.20 to 6.36 s |
+| Linux | 256 KiB | 4.23 to 4.72 s |
+| Linux | 1 MiB (`F_SETPIPE_SZ`, sptenc's) | 3.84 to 4.63 s |
+| Windows | `os.Pipe`'s, 4,096 bytes as `GetNamedPipeInfo` reports it (reads of 64 KiB and 4 MiB) | 12.71 to 13.60 s |
+| Windows | 64 KiB (`CreatePipe`, two runs) | 5.42 to 5.65 s |
+| Windows | 256 KiB (sptenc's) | 5.19 to 5.21 s |
+| Windows | 1 MiB | 5.43 to 6.18 s |
+| Windows | 2 MiB | 5.88 to 6.43 s |
+| Windows | 4 MiB | 6.97 to 7.07 s |
+| Windows | 16 MiB (reads of 64 KiB and 4 MiB) | 12.08 to 15.92 s |
+
+Decoded to ffmpeg's null output, the same frames took 2.85 to 3.20 s on Linux and 3.76 to 5.19 s on Windows (two sessions). Windows 10.0.26300 through WSL interop, ffmpeg 9.1 of gyan.dev. With sptenc's 256 KiB pipe on Windows, the measure alone of the excerpt took 8.30 to 8.61 s, against 18.07 to 19.28 s through `os.Pipe`'s, and the raw frames read and dropped by sptenc's reader 6.19 to 6.33 s against 15.54 to 16.98 s; the master took 8.49 to 9.50 s, with the measure 10.42 to 12.32 s. macOS was not measured.
+
+**ffmpeg's conversion to RGB.** A luma code of 940 (the white of a limited range 10-bit stream) converted to `gbrp16le` by ffmpeg comes out at 65283 of 65535, with 9.0.2 and the master build: its light is 3.6% below the 10000 cd/m² of that white.
+
+**The chroma of 4:2:0 and 4:2:2 pictures.** Each luma sample given the chroma sample nearest it (swscale's `neighbor` upsampling to 4:4:4, which repeats the sample of column x/2 in 4:2:2 and takes (x+1)/2 and (y+1)/2 in 4:2:0, checked on test pictures), against the bilinear interpolation at the declared siting sptenc uses: MaxCLL 2.49% higher on the HDR10 remux and 28.78% higher on the ProRes upscale, MaxFALL the same integer on both. The siting changes it little: the HDR10 remux read as sited left and in the center rather than at the top left it declares, MaxCLL 1.30% and 1.41% lower; the ProRes upscale read in the center rather than on the left, 0.05% higher; MaxFALL the same.
+
+**What an encode does to it.** `libx265`, preset `fast`, at QP 18 and 30, the encode measured as the source is: on 120 frames of the HDR10 remux MaxCLL 9.64% and 11.38% lower, on the ProRes upscale (4:2:2 encodes) 0.20% and 1.57% lower; MaxFALL the same integer on all four.
+
+**The bit depth decoded.** 24 frames of 12-bit 4:2:0 HEVC encoded by `libx265` from the ProRes master: decoded by NVDEC at 12 bits, the same frames (MD5) as in software; by NVDEC to 10 bits, 74,710,806 of their 298,598,400 samples (25.0%) differed from the software decode converted to 10 bits by ffmpeg, each NVDEC sample the 12-bit one divided by 4 and rounded.
+
+**An encode.** `sptenc encode -e hevc_nvenc -C 6` on 445 frames of the HDR10 remux (the 509-frame cut ended on frames 83 ms apart, which the master refuses as a variable frame rate, the cut's doing: the stream copy cut again before a keyframe), sptenc built with the measure of the light level: the measure announced, made by the master's ffmpeg, declared on the output's container and first keyframe as measured (read with `ffprobe`), the tag naming the method, no warning of the end check, status 0, 2m56s in all.
+
 ### Excerpts of real content
 
 Excerpts cut by a stream copy, 2160p, PQ, BT.2020's primaries and matrix, encoded with the default profile (fidelity harmonic mean 93, the CAMBI gate at a mean of 1), `-C 4` (the outputs do not depend on it: see [Concurrent segments with a CPU encoder](#concurrent-segments-with-a-cpu-encoder)), empty cache and temporary directories, sptenc at commit `92807e2` (its libvmaf reporting `159f2da`):
