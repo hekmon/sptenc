@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1034,19 +1036,39 @@ func dropCarried(w io.Writer, carriers []dynamicMetadataCarrier, cause string) {
 
 // createUncheckedOutput creates, in the directory of the output (outputPath), the file the remux
 // writes an output carrying dynamic metadata to before it is checked (see encode): a name of its
-// own, hidden and holding the output's, made by os.CreateTemp, so that no file of the user's is
-// written over nor removed, nor two runs writing the same output each other's.
+// own, hidden and holding the output's, created only where no file has it, so that no file of the
+// user's is written over nor removed, nor two runs writing the same output each other's.
+//
+// # WHY NOT os.CreateTemp
+//
+// The file is renamed to the output once checked, and ffmpeg writes into it as it is, keeping its
+// permissions: os.CreateTemp creates its files 0600, and the outputs of a run carrying Dolby Vision
+// or HDR10+ came out readable by their owner alone (-rw-------), where every other output of sptenc,
+// which ffmpeg creates, has the permissions the user's umask gives (-rw-r--r-- under 0022). The file
+// is created 0666 as ffmpeg creates its own, the umask applying alike.
 func createUncheckedOutput(outputPath string) (string, error) {
-	file, err := os.CreateTemp(filepath.Dir(outputPath), "."+filepath.Base(outputPath)+".*.unchecked.mkv")
-	if err != nil {
-		return "", err
+	dir, base := filepath.Dir(outputPath), filepath.Base(outputPath)
+	for range 10000 {
+		name := filepath.Join(dir, fmt.Sprintf(".%s.%d.unchecked.mkv", base, uncheckedOutputNumber()))
+		file, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if err = file.Close(); err != nil {
+			os.Remove(name)
+			return "", err
+		}
+		return name, nil
 	}
-	if err = file.Close(); err != nil {
-		os.Remove(file.Name())
-		return "", err
-	}
-	return file.Name(), nil
+	return "", fmt.Errorf("no unused name for a file beside %s", outputPath)
 }
+
+// uncheckedOutputNumber gives the number of a name createUncheckedOutput tries, drawn at random; a
+// test gives the numbers it wants.
+var uncheckedOutputNumber = rand.Uint32
 
 // firstLine gives the first line of an error, the command lines and outputs the errors of the
 // programs carry after it left to --debug.

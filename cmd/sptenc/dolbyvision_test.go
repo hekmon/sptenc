@@ -2261,3 +2261,71 @@ func TestEncodeDolbyVisionRefusedBeforeTheMaster(t *testing.T) {
 
 // keptHDR10PlusCarrier is the carrier of an HDR10+ kept, for the comparisons of streams.
 func keptHDR10PlusCarrier() dynamicMetadataCarrier { return hdr10PlusCarrier{&hdr10Plus{kept: true}} }
+
+// TestCreateUncheckedOutput creates the file an output carrying dynamic metadata is remuxed to
+// before it is checked: beside the output, hidden, of a name of its own each time, never a file
+// already there, and with the permissions a file the user's programs create has (0666 under the
+// umask), as an output sptenc writes without dynamic metadata has: os.CreateTemp gave 0600. Given
+// the name of a file already there first, it takes the next name, the file left as it was; given
+// that name alone, it gives up after its tries, the file left as it was.
+func TestCreateUncheckedOutput(t *testing.T) {
+	dir := t.TempDir()
+	output := filepath.Join(dir, "output.mkv")
+	reference := filepath.Join(dir, "reference")
+	file, err := os.OpenFile(reference, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	want, err := os.Stat(reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := make(map[string]bool)
+	for range 3 {
+		name, err := createUncheckedOutput(output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := filepath.Base(name)
+		if filepath.Dir(name) != dir || !strings.HasPrefix(base, ".output.mkv.") || !strings.HasSuffix(base, ".unchecked.mkv") || seen[name] {
+			t.Errorf("want a new hidden name beside the output, got %s", name)
+		}
+		seen[name] = true
+		info, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode() != want.Mode() || info.Size() != 0 {
+			t.Errorf("want an empty file of mode %s, got %s of %d bytes", want.Mode(), info.Mode(), info.Size())
+		}
+	}
+	// a file of the user's at the first name drawn
+	previous := uncheckedOutputNumber
+	t.Cleanup(func() { uncheckedOutputNumber = previous })
+	users := filepath.Join(dir, ".output.mkv.7.unchecked.mkv")
+	if err = os.WriteFile(users, []byte("the user's"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	numbers := []uint32{7, 8}
+	uncheckedOutputNumber = func() uint32 {
+		n := numbers[0]
+		numbers = numbers[1:]
+		return n
+	}
+	name, err := createUncheckedOutput(output)
+	if want := filepath.Join(dir, ".output.mkv.8.unchecked.mkv"); err != nil || name != want {
+		t.Errorf("want %s, got %q, %v", want, name, err)
+	}
+	if content, err := os.ReadFile(users); err != nil || string(content) != "the user's" {
+		t.Errorf("want the user's file left as it was, got %q, %v", content, err)
+	}
+	tries := 0
+	uncheckedOutputNumber = func() uint32 { tries++; return 7 }
+	if name, err = createUncheckedOutput(output); err == nil || tries != 10000 {
+		t.Errorf("want no name after 10,000 tries, got %q, %v after %d", name, err, tries)
+	}
+	if content, err := os.ReadFile(users); err != nil || string(content) != "the user's" {
+		t.Errorf("want the user's file left as it was, got %q, %v", content, err)
+	}
+}
