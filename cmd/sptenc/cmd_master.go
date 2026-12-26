@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"time"
@@ -390,5 +391,156 @@ func countMasterFrames(ctx context.Context, inputFilePath string, debug bool, de
 			videoInfos.ShortestFrameDuration, videoInfos.LongestFrameDuration, videoInfos.RFrameRate)
 		return
 	}
+	// Constant, but at the rate the source declares? The master numbers its frames at that rate
+	// (see ffmpeg.FFProbeBinaryStream.FrameRateDrift).
+	err = checkDeclaredFrameRate(videoInfos)
 	return
+}
+
+// checkDeclaredFrameRate refuses a source whose frames, counted (see countMasterFrames), last
+// another time than the frame rate it declares gives them, by more than half a frame added up over
+// the whole stream (see declaredRateDrift): its master, numbered at the declared rate, would put its
+// last frame nearer another frame's time than its own, and the video of the output as far from its
+// audio. A refusal, not a conversion: the frames' own rate is the user's to declare (a stream copy
+// given -r does it), sptenc numbering at no rate but the declared one. A Matroska approximation is
+// compared as the usual rate it stands for (see WHY A MATROSKA APPROXIMATION AS ITS USUAL RATE).
+func checkDeclaredFrameRate(videoInfos *ffmpeg.FFProbeBinaryStream) error {
+	drift, err := declaredRateDrift(videoInfos)
+	if err != nil || drift == (rateDrift{}) {
+		return err
+	}
+	if drift.compared == "" {
+		return fmt.Errorf("the frames of the source %s: its master, numbered at the declared rate, would end %s, more than half a frame, and so would its video against the audio. Declare the frames' own rate in the file (a stream copy given -r)", drift.frames, drift.end)
+	}
+	return fmt.Errorf("the frames of the source %s: numbered at %s, they would end %s, more than half a frame; its master, numbered at the declared rate, would end %s, and so would its video against the audio. Declare the frames' own rate in the file (a stream copy given -r)", drift.frames, drift.compared, drift.end, drift.declaredEnd)
+}
+
+// rateDrift describes how far the frames of a stream, counted, drift from the frame rate it
+// declares (see declaredRateDrift): frames says how long they last against that rate, end how far
+// and which way numbering them at it moves the last one. When the declared rate is a Matroska
+// approximation, compared is the usual rate it stands for, which frames and end are about, and
+// declaredEnd how far numbering them at the declared rate itself moves the last one, as the master
+// numbers them.
+type rateDrift struct {
+	frames, end, compared, declaredEnd string
+}
+
+// declaredRateDrift returns how the frames of video, counted, drift from the frame rate it declares,
+// when numbering them by their index at that rate puts the last one more than half a frame from its
+// own time (see ffmpeg.FFProbeBinaryStream.FrameRateDrift); nothing (zero) otherwise, and when
+// nothing was measured. The bound is reached by a drift of exactly half a frame, accepted. A
+// declared rate that is Matroska's approximation of a usual one (see matroskaStoredRate) is
+// compared as that usual rate.
+//
+// # WHY HALF A FRAME
+//
+// Under it, every frame numbered so stays nearer its own time than any other frame's, the error
+// growing frame by frame from none at the first; it is also how far the concat's snap moves a
+// timestamp back onto the grid (see ffmpeg.Concat). The sound sources measured stayed within 0.71
+// ms over 20 s (0.08 of half a frame at most), and two hours of 59.94 fps in Matroska, read as
+// 19001/317, within 0.58 ms (0.07 of half a frame); a Matroska file declaring 29579/1215 over
+// frames of 23.976 fps drifted 75 ms in 5 s (BENCHMARKS.md, A declared frame rate against the
+// frames' own).
+//
+// # WHY A MATROSKA APPROXIMATION AS ITS USUAL RATE
+//
+// Matroska stores the frame duration in whole nanoseconds, and ffmpeg reads 120000/1001 back as
+// 29011/242 and 60000/1001 as 19001/317: such a file holds frames of the usual rate under a
+// declaration of the approximation. Compared with the approximation, the frames of a sound 119.88
+// fps Matroska file drift 1.364 ms an hour of frames (computed: 11/3481320000 s a frame), half a
+// frame (4.17 ms) after 1,320,000 frames, 3.06 h, so every such file longer than that would be
+// refused for the container's rounding and not for its frames; 59.94 fps drifts 0.189 ms an hour,
+// half a frame after 44 h. Compared with the usual rate, those frames do not drift, and frames of
+// another rate are refused as before, once they add up to more than half a frame against it.
+//
+// What is not changed is the master, numbered at the declared rate, and the output with it
+// (core.QPSearchConfig.SourceFrameRate is the source's declared rate): their frames come 1.364 ms
+// an hour early against the source's, more than half a frame beyond 3.06 h, 4.77 ms over 3.5 h
+// (computed). Measured on synthetic 119.88 fps Matroska sources (BENCHMARKS.md, A declared frame
+// rate against the frames' own): the master of 3.5 h, which the check now takes, spans its
+// 1,510,490 frames at 29011/242 within 0.031 ms, its last frame 5 ms before the source's and its
+// frames more than half a frame early from the 1,265,940th on (2.93 h, the millisecond of the two
+// files bringing it before 3.06 h); the master of 2 h ends 3 ms early; the output of an encode of 3
+// min holds every frame within 0.57 ms of the source's, the 0.07 ms the two rates part by over 3
+// min hidden by the millisecond of its timestamps.
+//
+// The approximations are read tighter than the rest of the code reads them
+// (matroskaApproximatedRate, within core.SameFrameRate's 1e-4 of a usual rate): within Matroska's
+// own rounding alone (see matroskaStoredRate). Within 1e-4, 27932/1165, an MP4 average over frames
+// of 24000/1001 that a stream copy carries into Matroska and no rounding of Matroska's, would be
+// compared as 24000/1001 (2.43e-6 from it) and taken at any length, its master drifting 8.76 ms an
+// hour from the source (computed), more than half a frame (20.85 ms) beyond 2.38 h.
+func declaredRateDrift(video *ffmpeg.FFProbeBinaryStream) (drift rateDrift, err error) {
+	compared, approximated := matroskaStoredRate(video.RFrameRate)
+	if !approximated {
+		compared = video.RFrameRate
+	}
+	offset, frame, measured, err := video.FrameRateDrift(compared)
+	if err != nil {
+		return drift, fmt.Errorf("failed to compare the frames with the frame rate declared: %w", err)
+	}
+	if !measured || offset.Abs() <= frame/2 {
+		return drift, nil
+	}
+	mean := video.TotalFrameDuration / time.Duration(video.NbFrameDurations)
+	declared := video.RFrameRate + " fps"
+	if approximated {
+		declared = fmt.Sprintf("%s fps, which Matroska writes for %s fps", video.RFrameRate, compared)
+		declaredOffset, _, _, declaredErr := video.FrameRateDrift(video.RFrameRate)
+		if declaredErr != nil {
+			return rateDrift{}, fmt.Errorf("failed to compare the frames with the frame rate declared: %w", declaredErr)
+		}
+		drift.compared, drift.declaredEnd = compared, earlyOrLate(declaredOffset)
+	}
+	drift.frames = fmt.Sprintf("last %s on average (%.6g fps) while it declares a frame rate of %s (%s a frame)",
+		mean.Round(time.Microsecond), float64(time.Second)/float64(mean), declared, frame.Round(time.Microsecond))
+	drift.end = earlyOrLate(offset)
+	return drift, nil
+}
+
+// matroskaStoredRate returns the usual frame rate that frameRate is Matroska's approximation of, if
+// any: 120000/1001 for 29011/242, 60000/1001 for 19001/317. The usual rates are the whole ones and
+// the multiples of 1000/1001 up to 120 fps; frameRate is one of them when it is within
+// matroskaRoundingTolerance of it, relatively, without being it. Unlike matroskaApproximatedRate,
+// which reads anything within 1e-4 of a usual rate as it and serves the comparisons between files,
+// this reading takes nothing that Matroska's rounding of a usual rate would not give.
+//
+// # WHY 2e-6, AND UP TO 120 FPS
+//
+// Matroska stores a frame duration in whole nanoseconds, and ffmpeg reads a rate back from it as a
+// fraction. Measured: every usual rate from 6 to 120 fps written into Matroska by ffmpeg (FFV1, 10
+// s), and that file remuxed by mkvmerge, read back by ffprobe the same from both, 64 of the 235 as
+// an approximation, within 1.82e-6 of the rate (111000/1001 read as 29053/262; 100000/1001 as
+// 999/10, exactly 1e-6), 3.79e-7 at 119.88 fps (29011/242), 1.43e-7 at 47.952 (7001/146), 5.26e-8
+// at 59.94 (19001/317). 2e-6 holds them all and leaves out 27932/1165, 2.43e-6 from 24000/1001 (see
+// declaredRateDrift). Below 6 fps ffprobe's reading of those files was no approximation but another
+// rate (1000/1001 read as 24000/1001, 3000/1001 as 12000/1001), which no tolerance would bring
+// back; above 120 fps nothing was measured, and such rates are compared as declared.
+func matroskaStoredRate(frameRate string) (usualRate string, found bool) {
+	declared, ok := new(big.Rat).SetString(frameRate)
+	if !ok || declared.Sign() <= 0 {
+		return "", false
+	}
+	for n := int64(1); n <= 120; n++ {
+		for _, usual := range []*big.Rat{big.NewRat(n, 1), big.NewRat(n*1000, 1001)} {
+			distance := new(big.Rat).Sub(declared, usual)
+			if distance.Abs(distance).Cmp(new(big.Rat).Mul(matroskaRoundingTolerance, usual)) <= 0 {
+				return usual.RatString(), usual.Cmp(declared) != 0
+			}
+		}
+	}
+	return "", false
+}
+
+// matroskaRoundingTolerance is how far, relatively, Matroska's reading of a usual frame rate up to
+// 120 fps lands from it at most, with a margin (see matroskaStoredRate).
+var matroskaRoundingTolerance = big.NewRat(2, 1000000)
+
+// earlyOrLate words a drift of ffmpeg.FFProbeBinaryStream.FrameRateDrift: positive, the frames
+// numbered end early, as long before their own time.
+func earlyOrLate(offset time.Duration) string {
+	if offset < 0 {
+		return fmt.Sprintf("%s late", offset.Abs().Round(time.Microsecond))
+	}
+	return fmt.Sprintf("%s early", offset.Round(time.Microsecond))
 }

@@ -50,7 +50,7 @@ whose second line has no level
 
 func TestCountFramesLogs(t *testing.T) {
 	var reported []error
-	nbDurations, shortest, longest, _ := countFramesLogs(io.NopCloser(strings.NewReader(countFramesSampleLogs)), nil, func(err error) {
+	nbDurations, shortest, longest, _, _ := countFramesLogs(io.NopCloser(strings.NewReader(countFramesSampleLogs)), nil, func(err error) {
 		reported = append(reported, err)
 	})
 	// Frame durations: 42, 41, 42 then 42 ms. The frame without a time breaks the chain: the
@@ -71,12 +71,12 @@ func TestCountFramesLogs(t *testing.T) {
 	}
 	// The times of the frames, kept when asked, the frame without one counted apart
 	var timestamps []time.Duration
-	if _, _, _, without := countFramesLogs(io.NopCloser(strings.NewReader(countFramesSampleLogs)), &timestamps, nil); without != 1 ||
+	if _, _, _, _, without := countFramesLogs(io.NopCloser(strings.NewReader(countFramesSampleLogs)), &timestamps, nil); without != 1 ||
 		len(timestamps) != 6 || timestamps[3] != 125*time.Millisecond || timestamps[4] != 208*time.Millisecond {
 		t.Errorf("want 6 frame times, 125 ms then 208 ms around the frame without one, and 1 without, got %v and %d", timestamps, without)
 	}
 	// No callback must not be an issue
-	if nb, _, _, _ := countFramesLogs(io.NopCloser(strings.NewReader(countFramesSampleLogs)), nil, nil); nb != 4 {
+	if nb, _, _, _, _ := countFramesLogs(io.NopCloser(strings.NewReader(countFramesSampleLogs)), nil, nil); nb != 4 {
 		t.Errorf("expected 4 durations without callback, got %d", nb)
 	}
 }

@@ -340,6 +340,7 @@ type FFProbeBinaryStream struct {
 	NbFrameDurations      int           `json:"-"` // number of durations measured (time between two consecutive frames)
 	ShortestFrameDuration time.Duration `json:"-"`
 	LongestFrameDuration  time.Duration `json:"-"`
+	TotalFrameDuration    time.Duration `json:"-"` // the durations measured added up, see FrameRateDrift
 	// With CountFramesConfig.Timestamps: the presentation timestamps of the frames decoded, and how
 	// many had none (see ReadFrames)
 	ReadFramesPTS          []time.Duration                `json:"-"`
@@ -403,6 +404,7 @@ func (ffpbs *FFProbeBinaryStream) SetReadFrames(frames ReadFrames) {
 	ffpbs.NbFrameDurations = frames.NbDurations
 	ffpbs.ShortestFrameDuration = frames.ShortestDuration
 	ffpbs.LongestFrameDuration = frames.LongestDuration
+	ffpbs.TotalFrameDuration = frames.TotalDuration
 	ffpbs.ReadFramesPTS = frames.PTS
 	ffpbs.NbReadFramesWithoutPTS = frames.NbWithoutPTS
 }
@@ -531,6 +533,69 @@ func (s *FFProbeBinaryStream) IsConstantFrameRate() bool {
 	}
 	const epsilon = 1e-3
 	return math.Abs(r-avg) <= epsilon
+}
+
+// FrameRateDrift returns how far from its own time numbering the frames of the stream by their
+// index at rate (a fraction or a decimal, as ffprobe writes a rate) puts the last of them: the
+// durations CountFrames measured (SetReadFrames) added up, less as many frames at rate. It is
+// positive when the frames last longer than rate says, the numbered ones then ending early. frame
+// is one frame at rate. measured is false when no duration was measured (no CountFrames run, a
+// single frame, a format without frame timestamps): nothing is known then. A frame without a
+// timestamp breaks the chain as it does for IsConstantFrameRate, the durations around it alone
+// being added up. The rate is the caller's to choose: the one the stream declares (r_frame_rate),
+// or the rate that one stands for (sptenc reads a Matroska approximation as the usual rate Matroska
+// could not store exactly, 29011/242 as 120000/1001).
+//
+// # WHY THIS EXISTS
+//
+// The master numbers the frames by their index at the frame rate the source declares (see
+// frameIndexTimestamps), and the rest of the pipeline counts in it (the concat's durations and
+// snap, the remux, which places the first frame where the original's starts against its audio).
+// IsConstantFrameRate compares the frames with each other, never with that rate: a Matroska stream
+// whose 120 frames all last 41.71 ms (24000/1001) under a declared 29579/1215 (24.345 fps) is
+// constant, and its master was numbered at 24.345 fps, its last frame at 4.888 s where the source
+// has it at 4.963 s, 75 ms early, and so was the video of the output of encode against its audio.
+// Such a file is what a stream copy into Matroska makes of an MP4 file whose average rate is not
+// its frames' (it declares that average for both rates: an MP4 cut declaring 24000/1001 and an
+// average of 3200000/133467 came out declaring 27932/1165), and what a stream copy given -r makes.
+//
+// # WHY THE DURATIONS ADDED UP, NOT EACH FRAME NOR THEIR MEAN
+//
+// Each frame of that stream lasts 0.63 ms longer than the declared rate says, less than the
+// rounding of a Matroska file at the millisecond moves a sound one (frames of 41 and 42 ms at
+// 24000/1001): no tolerance per frame tells the two apart. A tolerance on the mean, relative to
+// the rate, is no better: what the numbering costs is the error added up over the stream, which
+// grows with its length, while the rounding of the timestamps does not (the durations added up are
+// the last timestamp less the first, each rounded once). The total is both: its rounding is that
+// of two timestamps whatever the length, and it is the offset of the last numbered frame itself.
+// Measured (BENCHMARKS.md, A declared frame rate against the frames' own): on 112 sources of 20 s
+// at 23.976 to 120 fps written by ffmpeg and mkvmerge in Matroska, MP4, MOV, MPEG-TS and AVI, with
+// libx264, libx265, FFV1, MPEG-4 part 2 and MPEG-2, the drift stayed within 0.71 ms, the rounding
+// of Matroska's millisecond; on two hours of 59.94 fps Matroska, read as 19001/317, within 0.58
+// ms; on two hours of 119.88 fps Matroska, read as 29011/242, 2.93 ms, most of it the rate's.
+//
+// # EDGE CASES
+//
+//   - The rate is read as ffprobe gives it, a fraction or a decimal: one it can not read is an error
+//     (IsConstantFrameRate calls such a stream variable before this is reached).
+//   - The masters of the sources measured were numbered at their r_frame_rate (their last frame as
+//     many frames at it after their first), a Matroska approximation such as 29011/242 included: the
+//     drift against r_frame_rate is the master's own, the drift against another rate is not. A
+//     stream whose filters get another rate from ffmpeg would be told drifting against the wrong
+//     one: none was met.
+func (s *FFProbeBinaryStream) FrameRateDrift(rate string) (drift, frame time.Duration, measured bool, err error) {
+	if s.NbFrameDurations == 0 {
+		return 0, 0, false, nil
+	}
+	value, err := parseFrameRate(rate)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if value <= 0 {
+		return 0, 0, false, fmt.Errorf("invalid frame rate %q", rate)
+	}
+	numbered := time.Duration(math.Round(float64(s.NbFrameDurations) / value * float64(time.Second)))
+	return s.TotalFrameDuration - numbered, time.Duration(math.Round(float64(time.Second) / value)), true, nil
 }
 
 // FFProbeBinaryStreamDisposition describes the role and properties of a stream.

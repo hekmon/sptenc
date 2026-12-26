@@ -107,3 +107,50 @@ func TestIsConstantFrameRate_Measured(t *testing.T) {
 		})
 	}
 }
+
+// TestFrameRateDrift: the durations measured added up against as many frames at the rate given, on
+// the values of measured streams: the Matroska stream holding 120 frames of 41.71 ms under the
+// 29579/1215 of an MP4 average (75.19 ms), and sound ones (a 24000/1001 Matroska stream rounded to
+// the millisecond, an exact MP4 one), a stream measured late, a decimal rate, nothing measured, an
+// unreadable rate; and 3.5 h of 119.88 fps Matroska timestamps declaring 29011/242, given the
+// 120000/1001 it stands for (0.4 ms) and given the declared rate (4.37 ms, the approximation's).
+func TestFrameRateDrift(t *testing.T) {
+	us := time.Microsecond
+	for name, tc := range map[string]struct {
+		r        string
+		given    string // the rate given, the declared one when empty
+		nb       int
+		total    time.Duration
+		drift    time.Duration
+		frame    time.Duration
+		measured bool
+		failing  bool
+	}{
+		"an MP4 average carried into Matroska": {"29579/1215", "", 119, 4963290 * us, 75193715 * time.Nanosecond, 41076439 * time.Nanosecond, true, false},
+		"Matroska at the millisecond":          {"24000/1001", "", 119, 4963 * time.Millisecond, -291667 * time.Nanosecond, 41708333 * time.Nanosecond, true, false},
+		"exact MP4 durations":                  {"24000/1001", "", 479, 19978292 * us, 333 * time.Nanosecond, 41708333 * time.Nanosecond, true, false},
+		"frames shorter than declared":         {"24/1", "", 479, 19159 * time.Millisecond, -799333333 * time.Nanosecond, 41666667 * time.Nanosecond, true, false},
+		"a decimal rate":                       {"25", "", 499, 19960 * time.Millisecond, 0, 40 * time.Millisecond, true, false},
+		"nothing measured":                     {"24000/1001", "", 0, 0, 0, 0, false, false},
+		"an unreadable rate":                   {"abc", "", 119, 4963 * time.Millisecond, 0, 0, false, true},
+		"a rate of 0":                          {"0/1", "", 119, 4963 * time.Millisecond, 0, 0, false, true},
+		// 1510489 frames at 120000/1001, the last one at 12599.9874 s, rounded to the millisecond
+		"a Matroska approximation given its usual rate": {"29011/242", "120000/1001", 1510488, 12599987 * time.Millisecond, -400 * us, 8341667 * time.Nanosecond, true, false},
+		"the same stream given its declared rate":       {"29011/242", "", 1510488, 12599987 * time.Millisecond, 4372721 * time.Nanosecond, 8341664 * time.Nanosecond, true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stream := &FFProbeBinaryStream{RFrameRate: tc.r, AvgFrameRate: tc.r, NbFrameDurations: tc.nb, TotalFrameDuration: tc.total}
+			given := tc.given
+			if given == "" {
+				given = tc.r
+			}
+			drift, frame, measured, err := stream.FrameRateDrift(given)
+			if (err != nil) != tc.failing {
+				t.Fatalf("want failing %t, got %v", tc.failing, err)
+			}
+			if drift != tc.drift || frame != tc.frame || measured != tc.measured {
+				t.Errorf("want a drift of %v, a frame of %v, measured %t; got %v, %v, %t", tc.drift, tc.frame, tc.measured, drift, frame, measured)
+			}
+		})
+	}
+}

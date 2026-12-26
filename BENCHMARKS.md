@@ -15,27 +15,29 @@ The measurements behind the quality, banding, search time, file size and disk sp
 11. [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes)
 12. [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property)
 13. [Pre-split segments holding their video at another index](#pre-split-segments-holding-their-video-at-another-index)
-14. [Frames of a pre-split directory against the original file](#frames-of-a-pre-split-directory-against-the-original-file)
-15. [Files of a concat differing in a property](#files-of-a-concat-differing-in-a-property)
-16. [Minimum picture sizes](#minimum-picture-sizes)
-17. [Scene detectors per shot](#scene-detectors-per-shot)
-18. [TransNetV2's speed](#transnetv2s-speed)
-19. [TransNetV2's threads](#transnetv2s-threads)
-20. [TransNetV2's input frames](#transnetv2s-input-frames)
-21. [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs)
-22. [Children of a sptenc killed without notice](#children-of-a-sptenc-killed-without-notice)
-23. [Concurrent segments with a CPU encoder](#concurrent-segments-with-a-cpu-encoder)
-24. [VMAF scores from one run to the next](#vmaf-scores-from-one-run-to-the-next)
-25. [Hardware decoding against the software decode](#hardware-decoding-against-the-software-decode)
-26. [Segment durations at the concat](#segment-durations-at-the-concat)
-27. [A source cut between two keyframes at the remux](#a-source-cut-between-two-keyframes-at-the-remux)
-28. [Files of a concat holding packets before their start](#files-of-a-concat-holding-packets-before-their-start)
-29. [CRF against constant QP](#crf-against-constant-qp)
-30. [A lossless HEVC master against FFV1](#a-lossless-hevc-master-against-ffv1)
-31. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
-32. [PQ sources and the HDR models](#pq-sources-and-the-hdr-models)
-33. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
-34. [Chroma locations](#chroma-locations)
+14. [Pre-split segments that do not decode alone to what their merge holds](#pre-split-segments-that-do-not-decode-alone-to-what-their-merge-holds)
+15. [Frames of a pre-split directory against the original file](#frames-of-a-pre-split-directory-against-the-original-file)
+16. [Files of a concat differing in a property](#files-of-a-concat-differing-in-a-property)
+17. [Minimum picture sizes](#minimum-picture-sizes)
+18. [Scene detectors per shot](#scene-detectors-per-shot)
+19. [TransNetV2's speed](#transnetv2s-speed)
+20. [TransNetV2's threads](#transnetv2s-threads)
+21. [TransNetV2's input frames](#transnetv2s-input-frames)
+22. [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs)
+23. [Children of a sptenc killed without notice](#children-of-a-sptenc-killed-without-notice)
+24. [Concurrent segments with a CPU encoder](#concurrent-segments-with-a-cpu-encoder)
+25. [VMAF scores from one run to the next](#vmaf-scores-from-one-run-to-the-next)
+26. [Hardware decoding against the software decode](#hardware-decoding-against-the-software-decode)
+27. [Segment durations at the concat](#segment-durations-at-the-concat)
+28. [A source cut between two keyframes at the remux](#a-source-cut-between-two-keyframes-at-the-remux)
+29. [Files of a concat holding packets before their start](#files-of-a-concat-holding-packets-before-their-start)
+30. [A declared frame rate against the frames' own](#a-declared-frame-rate-against-the-frames-own)
+31. [CRF against constant QP](#crf-against-constant-qp)
+32. [A lossless HEVC master against FFV1](#a-lossless-hevc-master-against-ffv1)
+33. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
+34. [PQ sources and the HDR models](#pq-sources-and-the-hdr-models)
+35. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
+36. [Chroma locations](#chroma-locations)
 
 ## Setup
 
@@ -1923,6 +1925,57 @@ Files holding no such packet, whose videos start as long after their files, merg
 **The total duration printed.** `concat` prints the duration of what it merges. Summed from the durations of the list, which hold the gaps and the packets before each start, it was 11.428 s for the cut before the clip, whose output spans 11.011 s (264 frames, the last timestamp plus one frame less the first), 11.553 s for the MP4 cut before the clip (12.012 s, 288 frames), and 1.039 s for a single segment of open-GOP H.264 cut with its AAC audio by the segment muxer (1.000 s, 24 frames). Counted from the frames each file gives the output (its packets, less those of the first file before its first keyframe, which the stream copy drops) it was the span within 1 ms on the 38 outputs of the directories above (20 equal, 17 a millisecond under, the outputs' timestamps being whole milliseconds), but one: a single segment of open-GOP HEVC whose first packet is a CRA picture followed by 3 leading pictures (26 packets) was given 1.084 s where its output spans 1.042 s, ffmpeg's stream copy writing two of those leading pictures on one timestamp.
 
 What the list of the packets costs: on a 30 min file of the clip's settings (153.8 MB, 43,000 video packets), `-count_packets`, which the change no longer runs, 0.06 s, the list of the change 0.10 to 0.11 s and about 36 MB of resident memory (`/usr/bin/time`). Those durations come from the clock of this machine, which runs skewed (see [Setup](#setup)): indicative.
+
+## A declared frame rate against the frames' own
+
+How far from its own time numbering the frames of a constant source at the rate it declares (`r_frame_rate`, the rate the master numbers them at) puts the last of them: the durations sptenc's frame count measures (`ffmpeg.CountFrames`, decoded in software) added up, less as many frames at the declared rate, positive when the frames last longer, the numbered ones then ending early. Half a frame is the bound `encode`, `master` and `split` refuse beyond, a Matroska approximation of a usual rate (`29011/242`, `19001/317`), within 2e-6 of it, compared as the usual rate it stands for (see "VFR is rejected before encoding" in AGENTS.md). The tables give the drift against the declared rate, as measured before that reading was decided.
+
+- **Machine:** the first one of [Setup](#setup) (AMD Ryzen 9 9950X3D, Linux under WSL2), ffmpeg's master build `N-130592-g2f9b44c128-20261223`, MKVToolNix v82.0, on 2026-12-26.
+- **sptenc:** built before the change and with it (`go build ./cmd/sptenc`); the drift read by a program calling `ffmpeg.GetStreamsInfos` and `ffmpeg.CountFrames` of the change.
+- **Short sources:** 20 s of `testsrc2` at 160x90 at 24000/1001, 24, 25, 30000/1001, 30, 50, 60000/1001, 60 and 120 fps, each as: `libx264 -g 48 -bf 2` with AAC audio in Matroska, the same video alone in Matroska, both copied into MP4, MPEG-TS and MOV, the MP4 remuxed by mkvmerge, the video alone in MP4 at a timescale of 1000; `libx265` (3 B-frames) in Matroska and copied into MP4; FFV1 in Matroska; MPEG-4 Part 2 (`-bf 2`) in AVI and in MP4. With them, the 24 fps FFV1 video joined to a FLAC audio 20.83 ms before it (half a frame off the grid), the 24000/1001 video alone joined to a FLAC audio 123 ms before it, and MPEG-2 (`-bf 2`) in MPEG-TS at 30000/1001 and 25 fps: 112 files.
+- **Long sources:** 2 h of `testsrc` at 64x64, `libx264 -preset ultrafast`, at 60000/1001, 24000/1001 and 120000/1001 fps in Matroska (video alone), each copied into MP4 and that MP4 remuxed by mkvmerge, and 2 h at 60000/1001 with a FLAC audio in Matroska.
+
+Every short source was taken, its master's frames spanning its own to the millisecond (the master's first to last frame against the source's, as the frame count reads them: within ±1 ms on the 112). The largest drift per declared rate:
+
+| Declared rate | Files | Largest drift | Of half a frame | Its file |
+|---|---|---|---|---|
+| 24000/1001 | 13 | +0.708 ms | 0.034 | libx264, MP4 remuxed by mkvmerge |
+| 24/1 | 13 | +0.667 ms | 0.032 | libx264, MP4 remuxed by mkvmerge |
+| 25/1 | 13 | 0 | 0 | |
+| 30000/1001 | 13 | +0.367 ms | 0.022 | FFV1, Matroska |
+| 30/1 | 12 | +0.333 ms | 0.020 | FFV1, Matroska |
+| 50/1 | 12 | 0 | 0 | |
+| 60000/1001 | 7 | +0.367 ms | 0.044 | libx264, MP4 at a timescale of 1000 |
+| 19001/317 (60000/1001 in Matroska) | 5 | +0.368 ms | 0.044 | FFV1, Matroska |
+| 60/1 | 12 | +0.667 ms | 0.080 | libx264, MP4 remuxed by mkvmerge |
+| 120/1 | 12 | +0.333 ms | 0.080 | FFV1, Matroska |
+
+The drifts above a few microseconds are those of the millisecond, the first and last frames each rounded once to it: Matroska files holding their video alone (ffmpeg writes them at 1/1000, a file beside audio at 1/100000) and mkvmerge's, MP4 at a timescale of 1000, and the videos copied from such files (the libx265 MP4 copies, the two joined to a FLAC audio). The others, Matroska beside AAC audio, MP4 at ffmpeg's default timescale, MOV, MPEG-TS and AVI, came within 3.3 µs.
+
+The long sources:
+
+| Source | Declared rate | Frames | Drift | Of half a frame |
+|---|---|---|---|---|
+| 59.94 fps, Matroska, video alone | 19001/317 | 431,569 | +0.579 ms | 0.069 |
+| 59.94 fps, Matroska, FLAC audio | 19001/317 | 431,568 | +0.382 ms | 0.046 |
+| 59.94 fps, the MP4 copy | 60000/1001 | 431,569 | +0.200 ms | 0.024 |
+| 59.94 fps, the MP4 remuxed by mkvmerge | 19001/317 | 431,569 | +0.579 ms | 0.069 |
+| 23.976 fps, Matroska, the MP4 copy, its mkvmerge remux | 24000/1001 | 172,628 | −0.458 ms each | 0.022 |
+| 119.88 fps, Matroska, video alone | 29011/242 | 863,137 | +2.927 ms | 0.702 |
+| 119.88 fps, the MP4 copy | 120/1, an average of 863137000/7200001 | 863,137 | +7.193 s | 1726 |
+| 119.88 fps, the MP4 remuxed by mkvmerge | 120/1 | 863,137 | +7.193 s | 1726 |
+
+The 119.88 fps video, its frames rounded to the millisecond by Matroska (8 and 9 ms), declared `120/1` once copied into MP4: that MP4 is refused by `master` of both builds before its frames are counted, its two declared rates disagreeing; mkvmerge's remux of it declares `120/1` for both and was taken by the build before, whose master, numbered at 120 fps, spanned 7192.800 s where the source spans 7199.993 s (its frame count printed 22,725 `non monotonically increasing dts` lines). The change refuses it once its frames are counted (`the frames of the source last 8.342ms on average (119.88 fps) while it declares a frame rate of 120/1 fps (8.333ms a frame): its master, numbered at the declared rate, would end 7.193s early`). In Matroska, 119.88 fps reads back as `29011/242`: 2.73 ms of the 2.93 ms over 2 h come from that rate (computed), which reaches half a frame after 1,320,000 frames, 3.06 h (computed); 59.94 fps, read as `19001/317`, after 44 h (computed). The check compares such an approximation as the usual rate it stands for (`120000/1001`, `60000/1001`), the master and the output still numbered at the declared rate.
+
+A 119.88 fps Matroska source longer than 3.06 h, on 2026-12-26: 3.5 h of `testsrc` at 64x64 and 120000/1001 fps, `libx264 -preset ultrafast -g 250` in Matroska, video alone, declaring `29011/242` for both rates, 1,510,490 frames counted in 1m44s. Before the decision `master` refused it (`would end 5.031ms early`); with it `master` took it in 10m42s, and its master, read by ffprobe frame by frame against the source (presentation timestamps sorted, each file's first frame at 0), spans its frames at `29011/242` within 0.031 ms where the source spans them at `120000/1001` within 0.258 ms, its last frame at 12599.991 s against the source's 12599.996 s, 5 ms early, and every frame from the 1,265,940th (10560.05 s, 2.93 h) on more than half a frame (4.17 ms) early, the millisecond of the two files bringing it before the 3.06 h computed. The same source over 2 h (863,137 frames): the master of the change ends at 7199.990 s against 7199.993 s, 3 ms early, no frame half a frame off. Each count of such a source printed one `non monotonically increasing dts` line per shared tick (71,186 on the 3.5 h one from tick 1,161,781, none on the 2 h one nor in the encode of 3 min below), status 0: the count's null muxer rescales each frame's time, the source's rounded to the millisecond, to ticks of 242/29011 s, and once the drift of the two rates and that half millisecond add up past half a tick two frames share a tick; computed so for every frame, 71,186 frames from tick 1,161,781 on the 3.5 h source and none on the 2 h one. `encode -e libx265` (scratch cache and temporary directories, software decoding) of 3 min of `testsrc2` at 320x192 and 120000/1001 fps, `libx264` with FLAC audio in Matroska (21,579 frames, one segment, QP 35 in 5 attempts): the output declares `29011/242` at 1/100000, and its every frame is within −0.57 to +0.49 ms of the source's, the last 0.48 ms early: the 0.07 ms the two rates part by over 3 min (computed) is hidden by the millisecond its frames are numbered on.
+
+The rates Matroska writes for the usual ones: 10 s of `testsrc` at 64x64, FFV1, at every rate n/1 and n·1000/1001 from 1 to 120, written into Matroska by ffmpeg and that file remuxed by mkvmerge, `r_frame_rate` read by ffprobe the same from both. From 6 fps up, 64 of the 235 read back as an approximation, the farthest 1.82e-6 from its rate (111000/1001 as `29053/262`), then `999/10` for 100000/1001 (1e-6), `29021/581` for 50000/1001 (7.23e-7), `29011/242` for 120000/1001 (3.79e-7), `7001/146` for 48000/1001 (1.43e-7), `19001/317` for 60000/1001 (5.26e-8); 24000/1001 and 30000/1001 read back exact. Below 6 fps the reading was another rate (1000/1001 as `24000/1001`, 2000/1001 as `2/1`, 3000/1001 as `12000/1001`, 4000/1001 and 5000/1001 as `12000/1001` and `15000/1001`). The check reads within 2e-6 of a usual rate up to 120 fps as that rate. 20 s of `testsrc` at 64x64 and 120000/1001 fps, `libx264` into MP4: `120000/1001` for both rates at a timescale of 120000, a drift of 0; copied into Matroska, `29011/242`, +32.6 µs; that copied back into MP4 with `-r 120000/1001`, `120/1` and an average of `2398000/20003`, +20 ms.
+
+The refused file: 5 s of `testsrc2` at 320x180 and 24000/1001 fps, `libx264 -g 24 -bf 2` with FLAC audio in Matroska, copied with `-map 0 -c copy -r 29579/1215`, which leaves the timestamps of its frames and declares `29579/1215` (24.345 fps) for both of its rates. The build before took it: its `master` wrote 120 frames ending at 4.888 s where the source's last is at 4.963 s, and its `encode` (libx265) an output whose last frame is at 4.888 s against the same audio, both with status 0; its drift is +75.194 ms, 3.66 halves of a frame. A pre-split directory cut from it by ffmpeg's segment muxer (`-c copy -segment_time 2 -reset_timestamps 1`, 3 segments declaring `29579/1215`), the file as the original, completed with status 0 in both builds, `The output holds the 120 frames of the original file.`, its output's last frame at 4.888 s where the original's is at 4.963 s; the change warns of it before the search. The same frames given `-r 24000/1001` declare `24000/1001`, and the change's master of them ends at 4.963 s.
+
+An MP4 cut of a Matroska file: the libx264 file above without `-r`, copied from 0.5 s with its packets before the first keyframe (`-map 0 -ss 0.5 -c copy -copyinkf`), then into MP4, declares `24000/1001` and an average of `3200000/133467`, and that MP4 remuxed into Matroska by ffmpeg declares `27932/1165` for both rates: its 96 frames drift −11 µs; numbered at that rate, 2 h of such frames would end 17.5 ms late, half a frame after 2.38 h (computed). `27932/1165` is 2.43e-6 from `24000/1001`, beyond the 2e-6 within which the check reads a declared rate as a usual one: it is compared as declared, and refused beyond 2.38 h.
+
+Outputs of `encode -e libx265` by the build before and the change, scratch cache and temporary directories, the default decoding, `ffmpeg -map 0 -c copy -f framemd5` diffed: the same packets for 4 s of `testsrc2` at 320x192 as `libx264 -g 24 -bf 2` with AAC audio in Matroska (270 packets), its copies into MP4 and MPEG-TS and the MP4 remuxed by mkvmerge (270 each), FFV1 at 60000/1001 in Matroska (`19001/317`, 240), that video joined to a FLAC audio 123 ms before it (413), MPEG-4 Part 2 (`-bf 2`) with PCM audio in AVI (269), and MPEG-2 (`-bf 2`) at 25 fps with MP2 audio in MPEG-TS (254).
 
 ## CRF against constant QP
 

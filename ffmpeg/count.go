@@ -55,6 +55,7 @@ type ReadFrames struct {
 	NbDurations      int // number of durations measured
 	ShortestDuration time.Duration
 	LongestDuration  time.Duration
+	TotalDuration    time.Duration // the durations measured added up, see FFProbeBinaryStream.FrameRateDrift
 	// With CountFramesConfig.Timestamps: the presentation timestamp of every frame decoded that has
 	// one, in the order the decoder output them, and how many had none
 	PTS          []time.Duration
@@ -267,7 +268,7 @@ func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFram
 		if config.Timestamps {
 			timestamps = &frames.PTS
 		}
-		frames.NbDurations, frames.ShortestDuration, frames.LongestDuration, frames.NbWithoutPTS =
+		frames.NbDurations, frames.ShortestDuration, frames.LongestDuration, frames.TotalDuration, frames.NbWithoutPTS =
 			countFramesLogs(stderrPipe, timestamps, config.RuntimeError)
 		close(logsDone)
 	}()
@@ -372,10 +373,11 @@ const (
 //
 // The time of a frame is its pts, in microseconds (see the settb filter in CountFrames). Frames
 // come out of the decoder in presentation order: the shortest and the longest time between two
-// consecutive frames are what IsConstantFrameRate relies on. A frame without a time (NOPTS,
-// some formats do not provide it) breaks the chain: the next duration measured is the one
-// between the two frames following it. When timestamps is not nil, the time of every frame is
-// appended to it, and the frames without one counted (withoutPTS).
+// consecutive frames are what IsConstantFrameRate relies on, and their sum (total) what
+// FrameRateDrift does. A frame without a time (NOPTS, some formats do not provide it) breaks the
+// chain: the next duration measured is the one between the two frames following it. When
+// timestamps is not nil, the time of every frame is appended to it, and the frames without one
+// counted (withoutPTS).
 //
 // The rest of the logs is the usual ffmpeg chatter at the info level, ignored, except for the
 // lines flagged as errors by the level prefix ffmpeg was asked for: these are reported, as the
@@ -383,7 +385,7 @@ const (
 // level continues the message before it and is reported with it when that message is an error (see
 // ffmpegLineLevels): it was dropped as chatter.
 func countFramesLogs(ffmpegOutput io.ReadCloser, timestamps *[]time.Duration, runtimeError func(error)) (
-	nbDurations int, shortest, longest time.Duration, withoutPTS int) {
+	nbDurations int, shortest, longest, total time.Duration, withoutPTS int) {
 	defer ffmpegOutput.Close()
 	scanner := bufio.NewScanner(ffmpegOutput)
 	var (
@@ -419,6 +421,7 @@ func countFramesLogs(ffmpegOutput io.ReadCloser, timestamps *[]time.Duration, ru
 				if nbDurations == 0 || duration > longest {
 					longest = duration
 				}
+				total += duration
 				nbDurations++
 			}
 			previousTime, previousTimeKnown = frameTime, true

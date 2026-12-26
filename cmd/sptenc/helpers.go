@@ -2536,6 +2536,20 @@ func checkSegmentsFrames(ctx context.Context, out io.Writer, originalPath string
 // is wrong: the frame rate is measured as the master of a source measures it (see
 // FFProbeBinaryStream.IsConstantFrameRate), and a variable one is said and not compared.
 //
+// # WHY THE ORIGINAL'S DECLARED RATE IS CHECKED
+//
+// The segments must declare the original's rate (the search compares them), and their encodes and
+// the merge number the frames at it, while the output takes its audio from the original. An original
+// whose frames last another time than that rate gives them puts the output's video off its audio by
+// as much: measured, an original of 120 frames of 41.71 ms declaring 29579/1215 (24.345 fps, an MP4
+// average carried into Matroska by a stream copy), cut by ffmpeg's segment muxer into segments
+// declaring the same, came out of encode with status 0, the frames of the original and of the output
+// agreeing, and the last frame of the output at 4.888 s where the original has it at 4.963 s. Said
+// as the variable frame rate of an original is said, a warning before the search, the original
+// being possibly another version of the content (see checkSegmentsFrames); the counts are compared
+// all the same, the segments' rate being the original's. The bound is the master's, a Matroska
+// approximation compared as the usual rate it stands for (see declaredRateDrift).
+//
 // # WHY A RATE IS CHECKED BEFORE THE COUNT
 //
 // The comparison needs both rates as numbers, read as core.SameFrameRate reads them (positive whole
@@ -2574,6 +2588,16 @@ func countOriginalFrames(ctx context.Context, out io.Writer, path string, stats 
 		fmt.Fprintf(out, "WARNING: the frame rate of the original file varies (its frames last from %s to %s, it declares %s fps): the output is at a constant frame rate, so its audio and subtitles may drift against the pictures, and comparing frame counts can not tell whether they do. Its frames are not compared with the segments'.\n",
 			counted.ShortestFrameDuration, counted.LongestFrameDuration, counted.RFrameRate)
 		return
+	}
+	// constant, but at the rate it declares? (see WHY THE ORIGINAL'S DECLARED RATE IS CHECKED)
+	if drift, driftErr := declaredRateDrift(counted); driftErr != nil {
+		fmt.Fprintf(out, "WARNING: the frames of the original file are not compared with its declared frame rate: %s\n", driftErr)
+	} else if drift != (rateDrift{}) && drift.compared == "" {
+		fmt.Fprintf(out, "WARNING: the frames of the original file %s: segments holding them at that rate end %s against its frames, more than half a frame, and so does the video of the output against its audio. Declare the frames' own rate in the original file and in the segments (a stream copy given -r).\n",
+			drift.frames, drift.end)
+	} else if drift != (rateDrift{}) {
+		fmt.Fprintf(out, "WARNING: the frames of the original file %s: numbered at %s, they end %s against its frames, more than half a frame; segments holding them at the declared rate end %s, and so does the video of the output against its audio. Declare the frames' own rate in the original file and in the segments (a stream copy given -r).\n",
+			drift.frames, drift.compared, drift.end, drift.declaredEnd)
 	}
 	return originalFrames{usable: true, count: counted.NbReadFrames, rate: video.RFrameRate}, nil
 }
