@@ -66,9 +66,9 @@ const (
 	fakeFFmpegOutputFail = "output-fail"
 	// fakeFFprobeNoPacketFlags stands in for ffprobe (useFakeFFprobe): it runs the ffprobe at the
 	// path given with its arguments, its standard streams and its exit status, but when its
-	// arguments ask for the flags of packets (packet=flags), where it prints the text of
+	// arguments ask for the first packet of a stream (packet=pts_time,pos,flags), where it prints the text of
 	// fakeFFmpegStderrEnv on its standard error and exits with status 3: an ffprobe failing to
-	// list the first packet of a video it probed.
+	// list the first packet of a stream it probed.
 	fakeFFprobeNoPacketFlags = "ffprobe-no-packet-flags"
 	// fakeFFmpegCopyFails runs the ffmpeg at the path given with its arguments, its standard streams
 	// and its exit status, but when its arguments copy a stream into Matroska on its standard output
@@ -84,6 +84,15 @@ const (
 	// of the tracks of an original before its remux (their packet of silence), where it exits with
 	// status 3.
 	fakeFFmpegTracksFail = "tracks-fail"
+	// fakeFFmpegMuxerKilled does the same, but when its arguments write Matroska to the null device (the
+	// check of the audio of an original before its remux), where it kills itself.
+	fakeFFmpegMuxerKilled = "muxer-killed"
+	// fakeFFprobeNoWhole stands in for ffprobe (useFakeFFprobe): it does the same, but when its
+	// arguments are those of a probe of the whole file, where it exits with status 3.
+	fakeFFprobeNoWhole = "ffprobe-no-whole"
+	// fakeFFprobePriority stands in for ffprobe: it waits as fakeFFmpegPriority does, and prints the
+	// level its process is at as the name of the format of a report.
+	fakeFFprobePriority = "ffprobe-priority"
 )
 
 // The files of fakeFFmpegPasses in its directory, and the frames it reports.
@@ -222,7 +231,7 @@ func runFakeFFmpeg(fake, path string, args []string) int {
 		}
 		return 0
 	case fakeFFprobeNoPacketFlags:
-		if slices.Contains(args, "packet=flags") {
+		if slices.Contains(args, "packet=pts_time,pos,flags") {
 			fmt.Fprint(os.Stderr, os.Getenv(fakeFFmpegStderrEnv))
 			return 3
 		}
@@ -253,9 +262,16 @@ func runFakeFFmpeg(fake, path string, args []string) int {
 			return 3
 		}
 		return 0
-	case fakeFFmpegPeak, fakeFFmpegTracksFail:
-		if fake == fakeFFmpegTracksFail && slices.Contains(args, "anullsrc=r=8000:cl=mono:d=0.01") {
+	case fakeFFmpegPeak, fakeFFmpegTracksFail, fakeFFmpegMuxerKilled, fakeFFprobeNoWhole:
+		switch {
+		case fake == fakeFFmpegTracksFail && slices.Contains(args, "anullsrc=r=8000:cl=mono:d=0.01"),
+			fake == fakeFFprobeNoWhole && slices.Contains(args, "1T"):
 			return 3
+		case fake == fakeFFmpegMuxerKilled && slices.Contains(args, "matroska") && slices.Contains(args, os.DevNull):
+			if self, err := os.FindProcess(os.Getpid()); err == nil && self.Kill() == nil {
+				time.Sleep(time.Minute)
+			}
+			return 2
 		}
 		cmd := exec.Command(path, args...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -276,7 +292,7 @@ func runFakeFFmpeg(fake, path string, args []string) int {
 			}
 		}
 		return cmd.ProcessState.ExitCode()
-	case fakeFFmpegPriority:
+	case fakeFFmpegPriority, fakeFFprobePriority:
 		var priority processpriority.ProcessPriority
 		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 			var err error
@@ -287,6 +303,10 @@ func runFakeFFmpeg(fake, path string, args []string) int {
 			if priority == ProcessPriority || time.Now().After(deadline) {
 				break
 			}
+		}
+		if fake == fakeFFprobePriority {
+			fmt.Printf(`{"format": {"format_name": %q, "duration": "1", "size": "1", "bit_rate": "1"}}`, priority.String())
+			return 0
 		}
 		fmt.Print(priority.String())
 		return 0

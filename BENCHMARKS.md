@@ -1979,6 +1979,7 @@ What ffmpeg's Matroska muxer refuses to copy, and what the conversion of the rem
 | `pcm_s8` | MOV | refused | `pcm_u8` | yes |
 | `adpcm_ima_qt`, `evrc`, `nellymoser` | MOV, FLV | refused | what their decoder gives | not compared |
 | `ac4`, `mpegh_3d_audio`, `smv`, codecs ffmpeg does not know | MOV | refused | no decoder: left out | |
+| `pcm_bluray`, 20 bits; `ac4` with 9.0.2 | M2TS; MPEG-TS | refused (`sample rate not set`) | no decoder: left out | |
 
 Refused the same way by both builds (`No wav codec tag found`), as are the planar, the unsigned and the 64-bit big-endian PCM of a NUT file. In AVI, MXF, WTV, ASF and FLV nothing else was refused by both; 9.0.2 names no codec for the Opus of an AVI, a WTV or an ASF file, and refuses it. Copied by both, among others: AC-3, E-AC-3, DTS, TrueHD, AAC, MP1, MP2, MP3, Opus, AMR, Speex, mu-law and A-law, PCM of 16, 24 and 32 bits in both byte orders.
 
@@ -1996,7 +1997,31 @@ FLAC kept the channel layout of every `pcm_bluray` and `pcm_dvd` track (3.0, 4.0
 
 Also right: two late tracks, a late track listed before another, alone in its file, in a file cut in the middle of a group of pictures, one whose timestamps wrap or start at 1000 s, and two files joined.
 
+What ffprobe gives no type or no place, MPEG-TS and M2TS files of 40 s, both builds, the time of the first packet after the first picture:
+
+| Track, and where it starts | Before | With the change |
+|---|---|---|
+| DTS or TrueHD at 12 s, `.ts` | left out, status 0 | 12.000 s |
+| Opus at 12 s, alone | 0.000 s | 11.993 s (its encoder's delay) |
+| TrueHD and its AC-3 core of one id at 12 s, DTS beside | 12.000, 12.000 and 0.000 s, the core said left out | 12.000, 11.995 and 12.000 s |
+| the same two without DTS | 12.000 and 0.000 s, the core said left out | 12.000 and 11.995 s |
+| the core alone at 11.9 s, TrueHD from 0 | left out | all its 254 packets, at 11.899 s |
+| the core ending at 12 s, or with a hole of 8 s | a track without a packet | all its packets (375, 372) |
+
+A file of 1.15 GB holding a stream of a private type that is no audio (0x0b, 0x86), in the page cache: `remux` in 0.5 to 0.7 s before, 0.9 to 1.0 s with the whole read, 37 to 39 MB both, the same packets in the output.
+
+A hole in an MP2 track, MPEG-TS and MPEG-PS files of 40 s, alone or beside a whole AC-3 track: nothing misplaced with 8 and 9.5 s, what follows 10.992 s early with 11 s and 19.992 with 20; nothing in Matroska. With `-dts_delta_threshold 1000000` (master build) nothing misplaced, and two files joined, the second one's timestamps 85 s further, came out with the 85 s between them.
+
 Looking for the track, on MPEG-TS and MPEG-PS files of 2.3 and 2.2 GB at 90 Mb/s, both builds: 1.95 and 3.79 s and 2.3 GB of memory with a longer probe, 0.79 to 0.98 s and 33 to 35 MB with `-fflags nobuffer` beside it. The remux of the MPEG-TS one, its track starting at 200 s: 4.7 s with the master build, run first, 1.4 s with 9.0.2, 85 MB.
+
+## A video starting late in its file
+
+Machine and builds as above: files of 10 s of MPEG-2 video starting after an AC-3 track of 20 s, remuxed onto 3 s of the same video. How far the pictures were put from their place against the audio, `remux`:
+
+| The video starts at | Matroska, MPEG-TS, M2TS, MPEG-PS, before | MP4, before | With the change, all |
+|---|---|---|---|
+| 3 s | 0 | 0 | 0 |
+| 8, 12.3 and 17.25 s | 8, 12.3 and 17.25 s early | 0 | 0 |
 
 ## Memory of the remux
 

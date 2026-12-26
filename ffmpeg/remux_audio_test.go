@@ -22,8 +22,8 @@ func TestLosslessAudioEncoder(t *testing.T) {
 	for _, tc := range []struct{ format, bits, want string }{
 		{"s16", "", "flac"},
 		{"s16p", "", "flac"},
-		{"s32", "24", "flac"}, // the 20 and 24 bits of a Blu-ray and of a DVD
-		{"s32", "20", "flac"},
+		{"s32", "24", "flac"}, // the 24 bits of a Blu-ray
+		{"s32", "20", "flac"}, // and the 20 of a DVD
 		{"s32p", "24", "flac"},
 		{"s32", "32", "pcm_s32le"},
 		{"s32", "", "pcm_s32le"}, // unknown: not cut to 24
@@ -57,7 +57,7 @@ func TestRemuxAudioArgs(t *testing.T) {
 		streams:  []*FFProbeBinaryStream{video, lpcm, silent, text, late, data, ac4, float},
 		encoders: map[int]string{1: "flac", 7: "pcm_f32le"},
 		silent:   []*FFProbeBinaryStream{silent}, refused: []*FFProbeBinaryStream{ac4},
-		late: []remuxLateAudio{{stream: late, offset: 4096, start: 12500 * time.Millisecond}},
+		late: []remuxLateAudio{{stream: late, specifier: "i:0x104", offset: 4096, start: 12500 * time.Millisecond}},
 	}
 	flac := append(flacArgs("a:0"), "-bsf:a:1",
 		"setts=pts='if(eq(PTS,NOPTS),NOPTS,PTS-STARTPTS+12500000/(1000000*TB))':dts='if(eq(DTS,NOPTS),NOPTS,DTS-STARTDTS+12500000/(1000000*TB))'",
@@ -92,6 +92,20 @@ func TestRemuxAudioArgs(t *testing.T) {
 	}
 	if got, want := apart.maps(), strings.Fields("-map 0:1 -map 3:s:0 -map 2:i:0x104 -map 0:7"); !slices.Equal(got, want) {
 		t.Errorf("the maps, the subtitles read apart: got %q, want %q", got, want)
+	}
+	// a stream carried by another, late or read apart: that one is mapped where nothing is written
+	carried := remuxAudio{streams: plan.streams, late: []remuxLateAudio{{stream: late, specifier: "4", carrier: "1"}},
+		apart: []remuxApart{{streams: map[*FFProbeBinaryStream]string{float: "7"}, carrier: "6"}}}
+	if got, want := carried.maps(), strings.Fields("-map 0:1 -map 0:2 -map 0:3 -map 2:4 -map 0:6 -map 3:7"); !slices.Equal(got, want) {
+		t.Errorf("the maps, two streams carried by others: got %q, want %q", got, want)
+	}
+	if got, want := carried.startArgs(FFProbeStats{}, FFProbeStats{}), strings.Fields("-map 2:1 -map 3:6 -c copy -t 0 -f null -"); !slices.Equal(got, want) {
+		t.Errorf("the output writing nothing, two streams carried by others: got %q, want %q", got, want)
+	}
+	for i, want := range []string{"", "", "1"} { // the second stream of an id is carried by the first
+		if got := carrierOf([]*FFProbeBinaryStream{{ID: "0x1011"}, {ID: "0x1100"}, {ID: "0x1100"}}, i); got != want {
+			t.Errorf("the carrier of stream %d: got %q, want %q", i, got, want)
+		}
 	}
 	var first []int
 	for _, stream := range plan.firstInput(FFProbeStats{}).Streams {
@@ -139,11 +153,12 @@ func remuxAudioClips(t *testing.T) (dir string) {
 
 // remuxAudioOutput is what a remux of remuxAudioRun gave, and what it told of the audio.
 type remuxAudioOutput struct {
-	path            string
-	audio           []*FFProbeBinaryStream // of the output, its first stream being the video
-	command         string
-	converted       []RemuxAudioConversion
-	refused, silent []*FFProbeBinaryStream
+	path                    string
+	audio                   []*FFProbeBinaryStream // of the output, its first stream being the video
+	command                 string
+	converted               []RemuxAudioConversion
+	read                    int // times the original was said read whole
+	refused, silent, unread []*FFProbeBinaryStream
 }
 
 // remuxAudioRun remuxes onto an original its own pictures, encoded again.
@@ -154,7 +169,15 @@ func remuxAudioRun(t *testing.T, original string) (run remuxAudioOutput) {
 	run.path = filepath.Join(t.TempDir(), "output.mkv")
 	if err := RemuxSwapVideo(t.Context(), RemuxSwapVideoConfig{OriginalFile: original, NewVideoFile: newVideo, OutputFilePath: run.path,
 		AudioConverted: func(converted []RemuxAudioConversion) { run.converted = converted },
-		AudioLeftOut:   func(refused, silent []*FFProbeBinaryStream) { run.refused, run.silent = refused, silent },
+		AudioLeftOut: func(refused, silent, unread []*FFProbeBinaryStream) {
+			run.refused, run.silent, run.unread = refused, silent, unread
+		},
+		WholeFileRead: func() { run.read++ },
+		RuntimeError: func(err error) {
+			if strings.HasPrefix(err.Error(), "failed to ") { // of the remux itself, the others ffmpeg's of its decoders
+				t.Errorf("said: %s", err)
+			}
+		},
 		Debug: func(msg string) {
 			if strings.HasPrefix(msg, "Remux with: ") {
 				run.command = msg
@@ -311,13 +334,13 @@ func TestRemuxSwapVideoAudioLeftOut(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			told, err := RemuxAudioRefused(t.Context(), original, probe, nil)
+			told, err := RemuxAudioRefused(t.Context(), original, probe, nil, nil)
 			if err != nil || len(told) != 1 || told[0].Index != 1 {
 				t.Errorf("RemuxAudioRefused: %d streams, %v, want stream 1", len(told), err)
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			if _, err = RemuxAudioRefused(ctx, original, probe, nil); !errors.Is(err, context.Canceled) {
+			if _, err = RemuxAudioRefused(ctx, original, probe, nil, nil); !errors.Is(err, context.Canceled) {
 				t.Errorf("RemuxAudioRefused, cancelled: %v, want the cancellation", err)
 			}
 		})

@@ -143,18 +143,7 @@ func remuxStartUnknown(t *testing.T, path string) {
 				patched++
 			}
 		}
-		crc := uint32(0xffffffff)
-		for _, b := range body {
-			crc ^= uint32(b) << 24
-			for range 8 {
-				if crc&0x80000000 != 0 {
-					crc = crc<<1 ^ 0x04c11db7
-				} else {
-					crc <<= 1
-				}
-			}
-		}
-		binary.BigEndian.PutUint32(section[len(body):], crc)
+		binary.BigEndian.PutUint32(section[len(body):], tableChecksum(body))
 	}
 	if patched == 0 {
 		t.Fatalf("no private data stream found in %s: the case is not made", path)
@@ -162,6 +151,22 @@ func remuxStartUnknown(t *testing.T, path string) {
 	if err = os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// tableChecksum returns the checksum of a table of an MPEG-TS file (CRC-32/MPEG-2), given what is before it.
+func tableChecksum(table []byte) uint32 {
+	crc := uint32(0xffffffff)
+	for _, b := range table {
+		crc ^= uint32(b) << 24
+		for range 8 {
+			if crc&0x80000000 != 0 {
+				crc = crc<<1 ^ 0x04c11db7
+			} else {
+				crc <<= 1
+			}
+		}
+	}
+	return crc
 }
 
 // remuxStartTimes returns the times of a stream of a file in seconds, sorted, as ffprobe gives them:

@@ -1946,7 +1946,7 @@ func warnAudioRefused(ctx context.Context, w io.Writer, path string, stats ffmpe
 	if debug {
 		debugFunc = func(msg string) { fmt.Fprintf(w, "DEBUG: %s\n", msg) }
 	}
-	refused, err := ffmpeg.RemuxAudioRefused(ctx, path, stats, debugFunc)
+	refused, err := ffmpeg.RemuxAudioRefused(ctx, path, stats, func() { fmt.Fprintln(w, wholeFileReadLine) }, debugFunc)
 	if err == nil && len(refused) > 0 {
 		fmt.Fprintln(w, audioRefusedLine(refused, true))
 	}

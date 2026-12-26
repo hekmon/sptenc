@@ -1267,13 +1267,19 @@ func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputF
 		AudioConverted: func(converted []ffmpeg.RemuxAudioConversion) {
 			fmt.Fprintln(liveprogress.Bypass(), audioConvertedLine(converted))
 		},
-		AudioLeftOut: func(refused, silent []*ffmpeg.FFProbeBinaryStream) {
+		AudioLeftOut: func(refused, silent, unread []*ffmpeg.FFProbeBinaryStream) {
 			if len(refused) > 0 {
 				fmt.Fprintln(liveprogress.Bypass(), audioRefusedLine(refused, false))
 			}
 			if len(silent) > 0 {
 				fmt.Fprintln(liveprogress.Bypass(), audioSilentLine(silent))
 			}
+			if len(unread) > 0 {
+				fmt.Fprintln(liveprogress.Bypass(), audioUnreadLine(unread))
+			}
+		},
+		WholeFileRead: func() {
+			fmt.Fprintln(liveprogress.Bypass(), wholeFileReadLine)
 		},
 		NewVideoDurationsFromRate: durationsFromRate,
 	})
@@ -1315,13 +1321,17 @@ func subtitlesLeftOutLine(streams []*ffmpeg.FFProbeBinaryStream) string {
 		describeStreams("subtitle stream", streams, "language", "title")
 }
 
-// audioConvertedLine is the line saying which audio streams of the original file the remux converts
-// without loss, Matroska not holding their codec (see ffmpeg.RemuxAudioConversion): each described as
-// subtitlesToSubRipLine describes a subtitle stream, with what it is converted to. Printed before
-// ffmpeg runs.
+// audioConvertedLine is the line saying which audio streams of the original file the remux converts,
+// Matroska not holding their codec (see ffmpeg.RemuxAudioConversion): each described as
+// subtitlesToSubRipLine describes a subtitle stream, with what it is converted to. Without loss for PCM:
+// of another codec, what ffmpeg decodes is kept, which can not be coded back into what was read. Printed
+// before ffmpeg runs.
 func audioConvertedLine(converted []ffmpeg.RemuxAudioConversion) string {
-	described := make([]string, len(converted))
+	described, how := make([]string, len(converted)), " without loss"
 	for i, conversion := range converted {
+		if codec := string(conversion.Stream.CodecName); !strings.HasPrefix(codec, "pcm_") && codec != "s302m" {
+			how = ""
+		}
 		described[i] = strings.TrimPrefix(describeStreams("audio stream", []*ffmpeg.FFProbeBinaryStream{conversion.Stream}, "language", "title"), "audio stream ") +
 			" to " + conversion.Encoder
 	}
@@ -1329,11 +1339,15 @@ func audioConvertedLine(converted []ffmpeg.RemuxAudioConversion) string {
 	if len(converted) > 1 {
 		what, kind = "their codecs", "audio streams "
 	}
-	return "\tConverted without loss, Matroska not holding " + what + ": the original file's " + kind + strings.Join(described, ", ")
+	return "\tConverted" + how + ", Matroska not holding " + what + ": the original file's " + kind + strings.Join(described, ", ")
 }
 
+// wholeFileReadLine is the line said before the original file is read whole to find its audio starting
+// late (see ffmpeg.RemuxSwapVideoConfig.WholeFileRead), which can take minutes and has no progress.
+const wholeFileReadLine = "\tReading the whole original file to find the audio that starts late in it..."
+
 // audioRefusedLine is the line saying which audio streams of the original file the remux leaves out,
-// Matroska not holding their codec and ffmpeg not decoding it (see ffmpeg.RemuxAudioRefused). A
+// ffmpeg not decoding their codec, and Matroska not holding it (see ffmpeg.RemuxAudioRefused). A
 // warning: the output lacks a sound the original has. planned for the line said before the search (see
 // warnAudioRefused).
 func audioRefusedLine(streams []*ffmpeg.FFProbeBinaryStream, planned bool) string {
@@ -1349,8 +1363,15 @@ func audioRefusedLine(streams []*ffmpeg.FFProbeBinaryStream, planned bool) strin
 		describeStreams("audio stream", streams, "language", "title")
 }
 
+// audioUnreadLine is the line saying which audio streams of the original file the remux leaves out, the
+// search for their packets having failed: the error comes before it. A warning: they can hold sound.
+func audioUnreadLine(streams []*ffmpeg.FFProbeBinaryStream) string {
+	return "WARNING: left out of the output, their packets not found, the search for them having failed: the original file's " +
+		describeStreams("audio stream", streams, "language", "title")
+}
+
 // audioSilentLine is the line saying which audio streams of the original file the remux leaves out,
-// holding no sound ffmpeg can read: declared by the file, without a packet for one.
+// declared by the file without a packet.
 func audioSilentLine(streams []*ffmpeg.FFProbeBinaryStream) string {
 	return "\tLeft out of the output, holding no sound: the original file's " +
 		describeStreams("audio stream", streams, "language", "title")

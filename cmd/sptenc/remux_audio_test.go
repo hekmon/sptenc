@@ -18,18 +18,23 @@ func TestAudioLines(t *testing.T) {
 	lpcm := &ffmpeg.FFProbeBinaryStream{Index: 1, CodecName: "pcm_bluray", CodecType: "audio", Tags: map[string]string{"language": "eng"}}
 	float := &ffmpeg.FFProbeBinaryStream{Index: 2, CodecName: "pcm_f32be", CodecType: "audio", Tags: map[string]string{"title": "Mix"}}
 	ac4 := &ffmpeg.FFProbeBinaryStream{Index: 3, CodecName: "ac4", CodecType: "audio"}
+	smv := &ffmpeg.FFProbeBinaryStream{Index: 5, CodecName: "smv", CodecType: "audio"}
 	unknown := &ffmpeg.FFProbeBinaryStream{Index: 4, CodecType: "audio", CodecTagString: "zzzz"}
 	for _, tc := range []struct{ got, want string }{
 		{audioConvertedLine([]ffmpeg.RemuxAudioConversion{{Stream: lpcm, Encoder: "flac"}}),
 			"\tConverted without loss, Matroska not holding its codec: the original file's audio stream 1 (pcm_bluray, eng) to flac"},
 		{audioConvertedLine([]ffmpeg.RemuxAudioConversion{{Stream: lpcm, Encoder: "flac"}, {Stream: float, Encoder: "pcm_f32le"}}),
 			"\tConverted without loss, Matroska not holding their codecs: the original file's audio streams 1 (pcm_bluray, eng) to flac, 2 (pcm_f32be, Mix) to pcm_f32le"},
+		{audioConvertedLine([]ffmpeg.RemuxAudioConversion{{Stream: lpcm, Encoder: "flac"}, {Stream: smv, Encoder: "flac"}}), // smv is lossy
+			"\tConverted, Matroska not holding their codecs: the original file's audio streams 1 (pcm_bluray, eng) to flac, 5 (smv) to flac"},
 		{audioRefusedLine([]*ffmpeg.FFProbeBinaryStream{ac4}, false),
 			"WARNING: left out of the output, Matroska not holding its codec and ffmpeg not decoding it: the original file's audio stream 3 (ac4)"},
 		{audioRefusedLine([]*ffmpeg.FFProbeBinaryStream{ac4, unknown}, true),
 			"WARNING: to be left out of the output, Matroska not holding their codecs and ffmpeg not decoding them: the original file's audio streams 3 (ac4), 4 (zzzz)"},
 		{audioSilentLine([]*ffmpeg.FFProbeBinaryStream{ac4}),
 			"\tLeft out of the output, holding no sound: the original file's audio stream 3 (ac4)"},
+		{audioUnreadLine([]*ffmpeg.FFProbeBinaryStream{lpcm, ac4}),
+			"WARNING: left out of the output, their packets not found, the search for them having failed: the original file's audio streams 1 (pcm_bluray, eng), 3 (ac4)"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("\n got %q\nwant %q", tc.got, tc.want)
@@ -161,9 +166,30 @@ func TestEncodePreSplitAudioOfTheOriginal(t *testing.T) {
 	}
 }
 
+// TestWarnAudioRefusedSaysItReads: an MPEG-TS file whose second audio track starts 12 s in is said read
+// whole before the search, and nothing is said to be left out; one with nothing to look for says nothing.
+func TestWarnAudioRefusedSaysItReads(t *testing.T) {
+	clip := cutsClip(t, 24, nil)
+	audio := []string{"-stream_loop", "14", "-i", clip, "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=14"}
+	for name, tc := range map[string]struct {
+		at, want string
+	}{"late.ts": {"12", wholeFileReadLine + "\n"}, "start.ts": {"0", ""}} {
+		source := audioSource(t, clip, name, slices.Concat(audio, []string{"-itsoffset", tc.at, "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=1",
+			"-map", "1", "-map", "2", "-map", "3", "-c:a:0", "mp2", "-c:a:1", "ac3"})...)
+		stats, err := ffmpeg.GetStreamsInfos(t.Context(), ffmpeg.GetStreamsInfosConfig{Path: source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var said bytes.Buffer
+		if err = warnAudioRefused(t.Context(), &said, source, stats, false); err != nil || said.String() != tc.want {
+			t.Errorf("%s: said %q (%v), want %q", name, said.String(), err, tc.want)
+		}
+	}
+}
+
 // TestRemuxAudio runs the remux command for real onto originals holding the LPCM of a Blu-ray, alone
 // and asked to FLAC, and an audio track starting 12 s in: the LPCM comes out as FLAC, said converted
-// when the command was not asked for it, and the late track is in the output.
+// when the command was not asked for it, and the late track is in the output, the file said read whole.
 func TestRemuxAudio(t *testing.T) {
 	clip := cutsClip(t, 24, nil)
 	bluray := audioSource(t, clip, "bluray.m2ts", blurayAudio...)
@@ -178,7 +204,7 @@ func TestRemuxAudio(t *testing.T) {
 	}{
 		{"LPCM and AC-3", bluray, nil, []string{"ffv1,video", "flac,audio", "ac3,audio"}, blurayLine},
 		{"LPCM asked to FLAC", lpcm, []string{"--" + encodeToFLACFlagName}, []string{"ffv1,video", "flac,audio"}, ""},
-		{"a track starting late", late, nil, []string{"ffv1,video", "mp2,audio", "ac3,audio"}, ""},
+		{"a track starting late", late, nil, []string{"ffv1,video", "mp2,audio", "ac3,audio"}, wholeFileReadLine + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			output := filepath.Join(t.TempDir(), "output.mkv")

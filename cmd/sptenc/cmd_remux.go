@@ -30,8 +30,13 @@ var remuxCommand = &cli.Command{
 		"The data streams of the original (a timecode track, for one), which Matroska can not\n" +
 		"hold, are left out, on a line naming them. Subtitles in a codec Matroska can not hold\n" +
 		"are converted to SubRip where that keeps their text (mov_text, EIA-608 closed captions),\n" +
-		"and left out otherwise (TTML, DVB teletext), on a line naming them. A remux that fails\n" +
-		"leaves no output file.\n" +
+		"and left out otherwise (TTML, DVB teletext), on a line naming them. Audio in a codec\n" +
+		"Matroska can not hold is converted: the PCM of a Blu-ray or of a DVD to FLAC, without\n" +
+		"loss, any other to FLAC or PCM holding what ffmpeg decodes of it. An audio track ffmpeg\n" +
+		"can not decode either is left out with a warning, and one without a packet on a line. An\n" +
+		"MPEG-PS original, and an MPEG-TS one with a stream whose packets are not met near its\n" +
+		"start, is read once more whole first, for the audio that starts late in it.\n" +
+		"A remux that fails leaves no output file.\n" +
 		"The cover images of the original file are added to the output afterwards, as attachments,\n" +
 		"with mkvpropedit, which is then required: each keeps the file name, MIME type and\n" +
 		"description the original declares (an MP4 cover declares none: it is named cover.jpg,\n" +
@@ -51,7 +56,7 @@ var remuxCommand = &cli.Command{
 		&cli.BoolFlag{
 			Name:     encodeToFLACFlagName,
 			Aliases:  []string{"f"},
-			Usage:    "Re-encode audio to FLAC (only if all tracks are PCM; otherwise copied)",
+			Usage:    "Re-encode audio to FLAC (only if all tracks are PCM; otherwise copied, but for what Matroska can not hold)",
 			Value:    false,
 			OnlyOnce: true,
 		},

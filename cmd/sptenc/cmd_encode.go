@@ -129,7 +129,11 @@ var encodeCommand = &cli.Command{
 		"segments needs a few more attempts at its beginning, a cost only visible on short inputs.\n\n" +
 		"AUDIO\n" +
 		"If all audio tracks are PCM (e.g. from Blu-ray remuxes), they are automatically compressed\n" +
-		"to FLAC during the final remux step. This reduces file size with no quality loss.",
+		"to FLAC during the final remux step. This reduces file size with no quality loss.\n" +
+		"Otherwise they are copied, but for a track in a codec Matroska can not hold: it is converted,\n" +
+		"the PCM of a Blu-ray or of a DVD to FLAC without loss, any other to FLAC or PCM holding what\n" +
+		"ffmpeg decodes of it. A track ffmpeg can not decode either is left out, with a warning before\n" +
+		"the search, and one without a packet is left out at the remux, on a line naming it.",
 	Flags: func() (flags []cli.Flag) {
 		flags = []cli.Flag{
 			&cli.StringFlag{

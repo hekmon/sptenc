@@ -5,11 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,7 +47,8 @@ type remuxAudio struct {
 	encoders  map[int]string         // the encoder of the streams converted
 	converted []RemuxAudioConversion // the same, in the order of the file
 	refused   []*FFProbeBinaryStream // left out: neither copied nor decoded
-	silent    []*FFProbeBinaryStream // left out: no sound ffmpeg can read
+	silent    []*FFProbeBinaryStream // left out: without a packet
+	unread    []*FFProbeBinaryStream // left out: its packets could not be looked for
 	streams   []*FFProbeBinaryStream // the streams of the original, those its first probe missed added
 	apart     []remuxApart           // the inputs of the streams read apart (see readApart)
 	placed    bool                   // the late streams are placed by their inputs, and not by the output
@@ -57,9 +58,11 @@ type remuxAudio struct {
 // remuxLateAudio is an audio stream of the original file whose first packet ffmpeg does not meet when
 // it opens the file (see planRemuxAudio).
 type remuxLateAudio struct {
-	stream *FFProbeBinaryStream
-	offset int64         // in the file, where its input is read from
-	start  time.Duration // of its first packet, after the start of the file
+	stream    *FFProbeBinaryStream
+	specifier string        // what names it in its input
+	carrier   string        // what names there the stream carrying it, empty for none (see carrierOf)
+	offset    int64         // in the file, where its input is read from
+	start     time.Duration // of its first packet, after the start of the file
 }
 
 // input returns the options of the input a late stream is read from, the original file given last.
@@ -80,12 +83,14 @@ func (late remuxLateAudio) input(path string) []string {
 //
 //   - Read from an input of its own when its first packet comes too late for ffmpeg to know the stream
 //     when it opens the file.
-//   - Converted without loss when ffmpeg's Matroska muxer refuses it and ffmpeg decodes it
-//     (losslessAudioEncoder).
-//   - Left out when the muxer refuses it and ffmpeg has no decoder for it, or when it holds no sound
-//     ffmpeg can read.
+//   - Converted when ffmpeg's Matroska muxer refuses it and ffmpeg decodes it, every decoded sample
+//     kept (losslessAudioEncoder).
+//   - Left out, and told, when ffmpeg can not decode it either (refused), when it has no packet
+//     (silent), or when its packets could not be looked for (unread).
 //
-// The error is the context's alone: what can not be read is said through RuntimeError.
+// beforeRun is for a caller telling what will be left out before a long run: what is only read for the
+// place of a stream, or for one the file does not name as audio, is not read. The error is the context's
+// alone: what can not be read is said through RuntimeError.
 //
 // # WHY THE MUXER IS ASKED
 //
@@ -96,7 +101,9 @@ func (late remuxLateAudio) input(path string) []string {
 // misses; a list of those it refuses fails the remux on the ones it misses. A copy of no packet of
 // every audio stream into Matroska answers for the build that will write the output, in 12 ms: the
 // muxer checks its streams before it writes a packet. Only where it is refused is each stream asked
-// about alone.
+// about alone. A check that could not be started, or was killed, is no answer, and is said: the audio is
+// copied, a conversion losing what the copy keeps. On Windows a process killed ends with status 1, a
+// refusal's.
 //
 // Measured with ffmpeg 9.0.2 and its master build of 2026-12 (N-130592), on files ffmpeg wrote and on
 // MOV files whose sample entry was rewritten: refused by both, pcm_bluray (M2TS), pcm_dvd (MPEG-PS),
@@ -119,30 +126,55 @@ func (late remuxLateAudio) input(path string) []string {
 // 2.3 GB in the page cache), and the remux reads the stream from where its first packet is, at the time
 // it has in the file (remuxAudio.codecs).
 //
+// # WHICH FILES ARE READ WHOLE ONCE MORE
+//
+// An MPEG-PS file always, and an MPEG-TS file (M2TS included) one of whose streams ffmpeg met no packet
+// of: an audio stream without a sampling rate, or a stream of no type it knows, which DTS and TrueHD
+// starting late are to it (stream types 0x82 and 0x83, told by their packets) and the private sections of
+// a broadcast too. Those cost that read for nothing: the types that are sections could be told apart, a
+// table of our own to keep against the uses private types are put to. Opus alone in its file has its
+// parameters from the tables: the file is read up to its first packet (findLateKnown).
+//
+// # A STREAM WITHOUT A SAMPLING RATE
+//
+// Without one for lack of a packet, or for lack of a decoder: ffmpeg gives none to the 20-bit PCM of a
+// Blu-ray, which it does not decode, nor 9.0.2 to AC-4 in MPEG-TS. Its packets tell (sortWithoutRate):
+// the second was said to hold no sound, and its loss passed for nothing.
+//
 // # LIMITS
 //
 //   - The timestamps of a late stream are taken as the file holds them: in files joined whose
 //     timestamps jump before it, it is placed by its own.
+//   - A FLAC stream has the blocks of the packets it is converted from, 360 samples for an M2TS file of
+//     ffmpeg's, and is larger for it. Longer ones (the asetnsamples filter) join the samples on both sides
+//     of a hole and misplace them.
 //   - A late subtitle stream of an MPEG-PS file is still not seen.
-func planRemuxAudio(ctx context.Context, config RemuxSwapVideoConfig, stats FFProbeStats) (plan remuxAudio, err error) {
+func planRemuxAudio(ctx context.Context, config RemuxSwapVideoConfig, stats FFProbeStats, beforeRun bool) (plan remuxAudio, err error) {
 	plan.streams = slices.Clone(stats.Streams)
-	noSound := func(stream *FFProbeBinaryStream) bool {
-		return stream.CodecType == "audio" && (stream.SampleRate == "" || stream.SampleRate == "0")
-	}
 	var format FormatName
 	if stats.Format != nil {
 		format = stats.Format.Name
 	}
-	if format == formatMPEGPS || format == formatMPEGTS && slices.ContainsFunc(stats.Streams, noSound) {
-		if err = plan.findLate(ctx, config, stats, format, noSound); err != nil {
+	noSound := (*FFProbeBinaryStream).withoutRate
+	var whole FFProbeStats
+	if format == formatMPEGPS && !beforeRun || format == formatMPEGTS && slices.ContainsFunc(stats.Streams, func(stream *FFProbeBinaryStream) bool {
+		return noSound(stream) || stream.unknownType() && !beforeRun
+	}) {
+		if whole, err = plan.findLate(ctx, config, format); err != nil {
 			return
 		}
 	}
-	// what is left without parameters has no packet to give them
-	plan.silent = slices.DeleteFunc(slices.Clone(plan.streams), func(stream *FFProbeBinaryStream) bool { return !noSound(stream) })
+	if err = plan.sortWithoutRate(ctx, config, stats, whole); err != nil {
+		return
+	}
+	if format == formatMPEGTS && !beforeRun {
+		if err = plan.findLateKnown(ctx, config, stats); err != nil {
+			return
+		}
+	}
 	var audio []*FFProbeBinaryStream
 	for _, stream := range plan.streams {
-		if stream.CodecType == "audio" && !noSound(stream) {
+		if stream.CodecType == "audio" && !noSound(stream) && plan.holds(stream) {
 			audio = append(audio, stream)
 		}
 	}
@@ -212,57 +244,59 @@ func losslessAudioEncoder(stream *FFProbeBinaryStream) string {
 }
 
 // RemuxAudioRefused returns the audio streams of a file, given its probe, that RemuxSwapVideo leaves
-// out because Matroska can not hold their codec and ffmpeg can not decode it: AC-4 or MPEG-H 3D Audio,
-// for two. For a caller to say so before a long run. A stream without parameters is not asked about:
-// telling one that starts late from one that is empty takes reading the file (see planRemuxAudio).
-func RemuxAudioRefused(ctx context.Context, path string, stats FFProbeStats, debug func(msg string)) ([]*FFProbeBinaryStream, error) {
-	stats.Format = nil // no search for late streams
-	plan, err := planRemuxAudio(ctx, RemuxSwapVideoConfig{OriginalFile: path, Debug: debug}, stats)
+// out because Matroska can not hold their codec and ffmpeg can not decode it: AC-4, MPEG-H 3D Audio, the
+// 20-bit PCM of a Blu-ray. For a caller to say so before a long run. An MPEG-TS file with an audio
+// stream without parameters is read whole for it, reading being called first: one that starts late is
+// kept, and is told from one ffmpeg reads nothing of by its packets. The streams the file does not name
+// (see planRemuxAudio) are not looked for here.
+func RemuxAudioRefused(ctx context.Context, path string, stats FFProbeStats, reading func(), debug func(msg string)) ([]*FFProbeBinaryStream, error) {
+	plan, err := planRemuxAudio(ctx, RemuxSwapVideoConfig{OriginalFile: path, WholeFileRead: reading, Debug: debug}, stats, true)
 	return plan.refused, err
 }
 
-// findLate looks through the whole file for the audio streams its first probe gave no parameters for,
-// or did not see, and puts them in the plan. An audio stream found nowhere keeps the parameters it
-// does not have.
-func (plan *remuxAudio) findLate(ctx context.Context, config RemuxSwapVideoConfig, stats FFProbeStats, format FormatName, noSound func(*FFProbeBinaryStream) bool) error {
-	failed := func(err error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if config.RuntimeError != nil {
-			config.RuntimeError(fmt.Errorf("failed to look for the audio of the original file starting late: %w", err))
-		}
-		return nil
+// withoutRate tells whether a stream is an audio one ffprobe gives no sampling rate, which its packets
+// give: it met none, or can not read them.
+func (stream *FFProbeBinaryStream) withoutRate() bool {
+	return stream.CodecType == "audio" && (stream.SampleRate == "" || stream.SampleRate == "0")
+}
+
+// planFailed gives back the cancellation of the run, and says any other error.
+func planFailed(ctx context.Context, config RemuxSwapVideoConfig, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	whole, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.OriginalFile, WholeFile: true, Debug: config.Debug, RuntimeError: config.RuntimeError})
-	if err != nil {
-		return failed(err)
+	if config.RuntimeError != nil {
+		config.RuntimeError(fmt.Errorf("failed to look for the audio of the original file that starts late: %w", err))
 	}
-	for _, stream := range whole.Streams {
-		if stream.CodecType != "audio" || noSound(stream) {
-			continue
+	return nil
+}
+
+// findLate looks through the whole file for the audio streams its first probe gave no parameters for, no
+// type, or did not see, and puts them in the plan. It returns what it read of the file, nothing when it
+// could not. A stream without parameters there either has the start it gives, its first packet's.
+func (plan *remuxAudio) findLate(ctx context.Context, config RemuxSwapVideoConfig, format FormatName) (whole FFProbeStats, err error) {
+	if config.WholeFileRead != nil {
+		config.WholeFileRead()
+	}
+	if whole, err = GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.OriginalFile, WholeFile: true, Debug: config.Debug, RuntimeError: config.RuntimeError}); err != nil {
+		for _, stream := range plan.streams {
+			if stream.withoutRate() {
+				plan.unread = append(plan.unread, stream)
+			}
 		}
-		at := slices.IndexFunc(plan.streams, func(known *FFProbeBinaryStream) bool { return known.ID == stream.ID })
-		if at >= 0 && !noSound(plan.streams[at]) {
-			continue
-		}
-		start, known := whole.StreamStartInFile(stream)
-		if !known {
-			continue
-		}
-		late := remuxLateAudio{stream: stream, start: start}
-		if format == formatMPEGTS {
-			late.offset, err = firstPacketOffset(ctx, config, stream)
-			late.offset = max(0, late.offset-lateAudioMargin)
-		} else {
-			late.offset, err = programStreamOffset(ctx, config.OriginalFile, stream.ID)
-		}
-		if err != nil {
-			if err = failed(err); err != nil {
-				return err
+		return FFProbeStats{}, planFailed(ctx, config, err)
+	}
+	order := make(map[*FFProbeBinaryStream]int) // of the streams of the plan in the whole file
+	for i, stream := range whole.Streams {
+		at := plan.sameStream(whole.Streams, i)
+		if stream.CodecType != "audio" || at >= 0 && !plan.streams[at].withoutRate() && !plan.streams[at].unknownType() {
+			// not looked for: a stream of no type here that is no audio keeps none, as the remux reads it
+			if at >= 0 {
+				order[plan.streams[at]] = i
 			}
 			continue
 		}
+		index := stream.Index
 		if at >= 0 {
 			stream.Index = plan.streams[at].Index
 			plan.streams[at] = stream
@@ -270,37 +304,197 @@ func (plan *remuxAudio) findLate(ctx context.Context, config RemuxSwapVideoConfi
 			stream.Index = len(plan.streams)
 			plan.streams = append(plan.streams, stream)
 		}
+		order[stream] = i
+		if stream.withoutRate() {
+			continue
+		}
+		late := remuxLateAudio{stream: stream, specifier: "i:" + stream.ID}
+		var known bool
+		if late.start, known = whole.StreamStartInFile(stream); !known {
+			err = fmt.Errorf("no start known for stream %d", index)
+		} else if format == formatMPEGTS {
+			if slices.ContainsFunc(whole.Streams, func(other *FFProbeBinaryStream) bool { return other != stream && other.ID == stream.ID }) {
+				late.specifier = strconv.Itoa(index)
+				late.carrier = carrierOf(whole.Streams, i)
+			}
+			var packet *firstPacket
+			if packet, err = readFirstPacket(ctx, config.OriginalFile, strconv.Itoa(index), config.Debug); err == nil && packet == nil {
+				err = fmt.Errorf("%s lists no packet of stream %d", FFProbeBinary, index)
+			}
+			if err == nil {
+				late.offset = max(0, packet.position-lateAudioMargin)
+			}
+		} else {
+			late.offset, err = programStreamOffset(ctx, config.OriginalFile, stream.ID)
+		}
+		if err != nil {
+			if err = planFailed(ctx, config, err); err != nil {
+				return
+			}
+			plan.unread = append(plan.unread, stream)
+			continue
+		}
 		plan.late = append(plan.late, late)
 	}
+	if len(plan.late) > 0 {
+		// An MPEG-PS file names no stream: the first probe can meet one starting late at the end of the
+		// file, which it reads for its length, and not another starting before it.
+		slices.SortStableFunc(plan.streams, func(a, b *FFProbeBinaryStream) int { return order[a] - order[b] })
+	}
+	return
+}
+
+// sameStream returns the place in the plan of a stream of another probe of the same file, -1 when it is
+// not there: the stream of its id, the second of an id being the second there. The TrueHD of a Blu-ray
+// and its AC-3 core are two streams of one id.
+func (plan *remuxAudio) sameStream(streams []*FFProbeBinaryStream, i int) int {
+	before := 0
+	for _, stream := range streams[:i] {
+		if stream.ID == streams[i].ID {
+			before++
+		}
+	}
+	return slices.IndexFunc(plan.streams, func(known *FFProbeBinaryStream) bool {
+		if known.ID != streams[i].ID {
+			return false
+		}
+		before--
+		return before < 0
+	})
+}
+
+// carrierOf returns the index, as -map takes it, of the stream that carries another one of its file, the
+// one of its id before it, and nothing for a stream with an id of its own: the TrueHD of a Blu-ray for
+// its AC-3 core. ffmpeg gives no packet of the core where nothing maps the TrueHD: the track came out
+// empty, status 0. What takes the core alone from an input maps the TrueHD to the output that writes
+// nothing (see startArgs).
+func carrierOf(streams []*FFProbeBinaryStream, i int) string {
+	at := slices.IndexFunc(streams, func(stream *FFProbeBinaryStream) bool { return stream.ID == streams[i].ID })
+	if streams[i].ID == "" || at == i {
+		return ""
+	}
+	return strconv.Itoa(at)
+}
+
+// sortWithoutRate puts the audio streams without a sampling rate among those left out: refused when they
+// have packets, which ffmpeg then can not decode (the 20-bit PCM of a Blu-ray, AC-4 in an MPEG-TS file
+// for ffmpeg 9.0.2), silent when they have none, unread when that could not be told. whole is what
+// findLate read, nothing where it did not.
+func (plan *remuxAudio) sortWithoutRate(ctx context.Context, config RemuxSwapVideoConfig, stats, whole FFProbeStats) (err error) {
+	var atStart []int // the streams having a packet in the first seconds of the file
+	listed := false
+	for _, stream := range plan.streams {
+		if !stream.withoutRate() || !plan.holds(stream) {
+			continue
+		}
+		var found bool
+		if whole.Format == nil {
+			// another container: read up to that packet, whole for a stream without one
+			var packet *firstPacket
+			packet, err = readFirstPacket(ctx, config.OriginalFile, strconv.Itoa(stream.Index), config.Debug)
+			found = packet != nil
+		} else if start, known := whole.StreamStartInFile(stream); known && start > time.Microsecond {
+			found = true
+		} else {
+			// The start of the file is its own, or is given to a stream without a packet: the file has
+			// been read whole once, its start tells.
+			if !listed {
+				atStart, err = streamsAtStart(ctx, config)
+				listed = err == nil
+			}
+			found = slices.Contains(atStart, stream.Index)
+		}
+		switch {
+		case err != nil:
+			if err = planFailed(ctx, config, err); err != nil {
+				return
+			}
+			plan.unread = append(plan.unread, stream)
+		case found:
+			plan.refused = append(plan.refused, stream)
+		default:
+			plan.silent = append(plan.silent, stream)
+		}
+	}
+	return
+}
+
+// findLateKnown puts in the plan the Opus of an MPEG-TS file that starts late with no other audio before
+// it: the tables of the file give its parameters, and ffprobe gives it the start of the file, where it met
+// none of its packets. Read from the remux's first input it was moved to the start of the file from beyond
+// 10 s, a jump of the timestamps to ffmpeg. An audio stream of another codec there has packets near the
+// start, which gave its parameters, and keeps the Opus in its place: nothing is read then.
+func (plan *remuxAudio) findLateKnown(ctx context.Context, config RemuxSwapVideoConfig, stats FFProbeStats) error {
+	var late []remuxLateAudio
+	for _, stream := range plan.firstInput(stats).Streams {
+		if stream.CodecType != "audio" || !plan.holds(stream) {
+			continue
+		}
+		if stream.CodecName != "opus" {
+			return nil
+		}
+		packet, err := readFirstPacket(ctx, config.OriginalFile, strconv.Itoa(stream.Index), config.Debug)
+		if err != nil {
+			return planFailed(ctx, config, err)
+		}
+		if packet == nil {
+			continue
+		}
+		stats.startFromPacket(stream, *packet)
+		start, known := stats.StreamStartInFile(stream)
+		if !known || start <= remuxAudioLag {
+			return nil
+		}
+		late = append(late, remuxLateAudio{stream: stream, specifier: "i:" + stream.ID, start: start, offset: max(0, packet.position-lateAudioMargin)})
+	}
+	plan.late = append(plan.late, late...)
 	return nil
 }
 
-// firstPacketOffset returns where the first packet of a stream is in the original file, ffprobe
-// reading it up to there.
-func firstPacketOffset(ctx context.Context, config RemuxSwapVideoConfig, stream *FFProbeBinaryStream) (int64, error) {
-	args := []string{"-loglevel", "error", "-select_streams", strconv.Itoa(stream.Index), "-show_entries", "packet=pos",
-		"-print_format", "json", "-read_intervals", "%+#1", config.OriginalFile}
-	if config.Debug != nil {
-		config.Debug(fmt.Sprintf("Look for a late audio stream with: %s", getPrintableCMDLine(FFProbeBinary, args)))
+// moveStart moves the start of the file, given its probe, to the first stream ffmpeg can map where only
+// audio without a sampling rate starts with it. No output takes such a stream ("sample rate not set",
+// the null one included), so nothing holds the start of an MPEG-TS or an MPEG-PS file there, which
+// ffmpeg counts from the first stream mapped (see remuxStartArgs).
+func (plan *remuxAudio) moveStart(stats *FFProbeStats) {
+	if stats.Format == nil || stats.Format.Name != formatMPEGTS && stats.Format.Name != formatMPEGPS {
+		return
 	}
-	cmd := childprocess.CommandContext(ctx, FFProbeBinary, args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return 0, fmt.Errorf("error during %s execution: %w\n%s\n%s", FFProbeBinary, err, stderr.String(), getPrintableCMDLine(FFProbeBinary, args))
+	var first *FFProbeBinaryStream
+	var by time.Duration
+	for _, stream := range plan.streams {
+		if start, known := stats.StreamStartInFile(stream); known && !stream.withoutRate() && (first == nil || start < by) {
+			first, by = stream, start
+		}
 	}
-	var report struct {
-		Packets []struct {
-			Pos string `json:"pos"`
-		} `json:"packets"`
+	if by <= time.Microsecond {
+		return
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
-		return 0, fmt.Errorf("error parsing %s output: %w", FFProbeBinary, err)
+	format := *stats.Format
+	format.StartTime = first.StartTime
+	stats.Format = &format
+	for i := range plan.late {
+		plan.late[i].start -= by
 	}
-	if len(report.Packets) == 0 {
-		return 0, fmt.Errorf("%s lists no packet of stream %d", FFProbeBinary, stream.Index)
+}
+
+// streamsAtStart returns the index of the streams that have a packet in the first 5 seconds of the
+// original file.
+func streamsAtStart(ctx context.Context, config RemuxSwapVideoConfig) (streams []int, err error) {
+	output, err := runFFProbe(ctx, []string{"-loglevel", "error", "-show_entries", "packet=stream_index", "-of", "csv=p=0", "-read_intervals", "%+5", config.OriginalFile},
+		"Look for the audio at the start with", config.Debug)
+	if err != nil {
+		return nil, err
 	}
-	return strconv.ParseInt(report.Packets[0].Pos, 10, 64)
+	for _, line := range strings.Fields(string(output)) {
+		index, err := strconv.Atoi(strings.TrimRight(line, ","))
+		if err != nil {
+			return nil, fmt.Errorf("unreadable line in the packets of %s: %q", config.OriginalFile, line)
+		}
+		if !slices.Contains(streams, index) {
+			streams = append(streams, index)
+		}
+	}
+	return
 }
 
 // programStreamOffset returns where the first packet of a stream of an MPEG-PS file is, read here:
@@ -407,6 +601,14 @@ func (plan *remuxAudio) muxerTakes(ctx context.Context, config RemuxSwapVideoCon
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
+	var exit *exec.ExitError
+	if err != nil && (!errors.As(err, &exit) || !exit.Exited()) {
+		// not started, or killed: no answer
+		if config.RuntimeError != nil {
+			config.RuntimeError(fmt.Errorf("failed to check that Matroska holds the audio of the original file, which is copied: %w", err))
+		}
+		return true, nil
+	}
 	if err != nil && config.Debug != nil {
 		config.Debug(fmt.Sprintf("It does not: %s\n%s", err, strings.TrimSpace(stderr.String())))
 	}
@@ -418,7 +620,7 @@ func (plan *remuxAudio) muxerTakes(ctx context.Context, config RemuxSwapVideoCon
 func (plan *remuxAudio) inputs(path string) (args []string) {
 	for _, late := range plan.late {
 		if plan.placed {
-			args = append(args, "-bsf:i:"+late.stream.ID, placedBSF(late.start))
+			args = append(args, "-bsf:"+late.specifier, placedBSF(late.start))
 		}
 		args = append(args, late.input(path)...)
 	}
@@ -434,7 +636,7 @@ func (plan *remuxAudio) inputs(path string) (args []string) {
 func (plan *remuxAudio) specifier(stream *FFProbeBinaryStream, firstLate int) string {
 	for i, late := range plan.late {
 		if late.stream == stream {
-			return fmt.Sprintf("%d:i:%s", firstLate+i, stream.ID)
+			return strconv.Itoa(firstLate+i) + ":" + late.specifier
 		}
 	}
 	for i, input := range plan.apart {
@@ -450,7 +652,7 @@ func (plan *remuxAudio) specifier(stream *FFProbeBinaryStream, firstLate int) st
 // makes up.
 func (plan *remuxAudio) firstInput(stats FFProbeStats) FFProbeStats {
 	stats.Streams = slices.DeleteFunc(slices.Clone(plan.streams), func(stream *FFProbeBinaryStream) bool {
-		return slices.Contains(plan.silent, stream) ||
+		return slices.Contains(plan.silent, stream) || slices.Contains(plan.unread, stream) ||
 			slices.ContainsFunc(plan.late, func(late remuxLateAudio) bool { return late.stream == stream })
 	})
 	return stats
@@ -458,12 +660,12 @@ func (plan *remuxAudio) firstInput(stats FFProbeStats) FFProbeStats {
 
 // holds tells whether the output holds an audio stream of the original.
 func (plan *remuxAudio) holds(stream *FFProbeBinaryStream) bool {
-	return !slices.Contains(plan.refused, stream) && !slices.Contains(plan.silent, stream)
+	return !slices.Contains(plan.refused, stream) && !slices.Contains(plan.silent, stream) && !slices.Contains(plan.unread, stream)
 }
 
 // leftOutMaps returns the options taking back from -map 0 the audio streams left out.
 func (plan *remuxAudio) leftOutMaps() (args []string) {
-	for _, stream := range slices.Concat(plan.refused, plan.silent) {
+	for _, stream := range slices.Concat(plan.refused, plan.silent, plan.unread) {
 		args = append(args, "-map", "-0:"+strconv.Itoa(stream.Index))
 	}
 	return

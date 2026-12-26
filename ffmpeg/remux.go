@@ -73,13 +73,16 @@ type RemuxSwapVideoConfig struct {
 	SubtitlesToSubRip func(streams []*FFProbeBinaryStream)
 	SubtitlesLeftOut  func(streams []*FFProbeBinaryStream)
 	// AudioConverted, when set, is called before ffmpeg starts with the audio streams of the original
-	// whose codec Matroska can not hold, which the remux converts without loss. AudioLeftOut is called
-	// with those it leaves out: refused, of a codec ffmpeg can not decode either, and silent, holding
-	// no sound ffmpeg can read, an MPEG-TS stream without a packet for one (see planRemuxAudio). Not
+	// whose codec Matroska can not hold, which the remux converts. AudioLeftOut is called
+	// with those it leaves out: refused, which ffmpeg can not decode either, silent, without a packet,
+	// and unread, whose packets could not be looked for, the error said (see planRemuxAudio). Not
 	// called for an original holding none, nor for one that could not be probed, whose audio is then
 	// all copied.
 	AudioConverted func(converted []RemuxAudioConversion)
-	AudioLeftOut   func(refused, silent []*FFProbeBinaryStream)
+	AudioLeftOut   func(refused, silent, unread []*FFProbeBinaryStream)
+	// WholeFileRead, when set, is called before the original is read whole for the audio that starts late
+	// in it (see planRemuxAudio): some minutes for a large file on a slow disk.
+	WholeFileRead func()
 	// NewVideoDurationsFromRate gives every packet of the new video the duration of a frame at its
 	// frame rate on the output's own clock, in place of the duration it was read with (see
 	// remuxVideoDelayArgs, WHY THE DURATIONS ARE CLEARED). For a new video of a constant frame rate
@@ -100,7 +103,7 @@ type RemuxSwapVideoConfig struct {
 // RemuxSubtitle). If EncodeToFLAC is
 // true, audio is re-encoded to FLAC with maximum compression; otherwise it is
 // copied as-is, but for the streams whose codec Matroska can not hold, converted
-// without loss or left out, and those holding no sound (see planRemuxAudio). The
+// or left out, and those without a packet (see planRemuxAudio). The
 // new video starts where the original's did against those
 // streams, the first frame of each read for it where its first packet is not a
 // keyframe, its first packet giving the start otherwise (see RemuxVideoOffset).
@@ -177,6 +180,13 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 			}
 		}
 	}
+	// what becomes of the audio, first: the original is counted from the streams ffmpeg reads
+	var audio remuxAudio
+	if originalErr == nil {
+		if audio, err = planRemuxAudio(ctx, config, originalStats, false); err != nil {
+			return
+		}
+	}
 	if originalErr == nil && newErr == nil {
 		// where the pictures of each video start, the first frame it decodes to: see
 		// RemuxVideoOffset, WHY FROM THE FIRST FRAME DECODED. Decoded in software, no hardware
@@ -184,24 +194,30 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 		// decoder carries over to the frame, and a read of a few frames needs no device set up.
 		for _, file := range []struct {
 			path, name string
+			stats      *FFProbeStats
 			video      *FFProbeBinaryStream
 		}{
-			{config.OriginalFile, "original file", originalVideo},
-			{config.NewVideoFile, "new video file", newVideo},
+			{config.OriginalFile, "original file", &originalStats, originalVideo},
+			{config.NewVideoFile, "new video file", &newStats, newVideo},
 		} {
 			if file.video == nil {
 				continue
 			}
-			// only a stream not starting on a keyframe starts on packets decoding to no frame: see
-			// RemuxVideoOffset, WHY ONLY A STREAM NOT STARTING ON A KEYFRAME
-			onKeyframe, err := VideoStartsOnKeyframe(ctx, VideoStartsOnKeyframeConfig{Path: file.path, Debug: config.Debug})
+			packet, err := readFirstPacket(ctx, file.path, "V:0", config.Debug)
+			if err == nil && packet == nil {
+				err = fmt.Errorf("%s lists no packet of the video of %s", FFProbeBinary, file.path)
+			}
 			if err != nil {
 				if config.RuntimeError != nil {
-					config.RuntimeError(fmt.Errorf("failed to read the first video packet of the %s, its video placed from it: %w", file.name, err))
+					config.RuntimeError(fmt.Errorf("failed to read the first video packet of the %s, its video placed from the start its probe gives: %w", file.name, err))
 				}
 				continue
 			}
-			if onKeyframe {
+			// ffprobe gives the start of the file to a video it met no packet of
+			file.stats.startFromPacket(file.video, *packet)
+			// only a stream not starting on a keyframe starts on packets decoding to no frame: see
+			// RemuxVideoOffset, WHY ONLY A STREAM NOT STARTING ON A KEYFRAME
+			if packet.keyframe {
 				continue
 			}
 			pts, known, err := FirstFrameTime(ctx, CountFramesConfig{
@@ -218,13 +234,14 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 			}
 			file.video.SetFirstFrameTime(pts, known)
 		}
+		audio.moveStart(&originalStats)
 		videoOffset = RemuxVideoOffset(originalStats, newStats)
 	}
 	// the streams of the original of no type ffmpeg knows, its data streams aside: see the stream mapping
 	var unknownMaps []string
 	if originalErr == nil {
 		var data []*FFProbeBinaryStream
-		for _, stream := range originalStats.Streams {
+		for _, stream := range audio.streams { // those of no known type found to be audio aside
 			switch {
 			case stream.CodecType == "data":
 				data = append(data, stream)
@@ -250,16 +267,12 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	} else {
 		subtitleMaps, subtitleCodecs, _, _ = remuxSubtitleArgs(nil)
 	}
-	var audio remuxAudio
 	if originalErr == nil {
-		if audio, err = planRemuxAudio(ctx, config, originalStats); err != nil {
-			return
-		}
 		if len(audio.converted) > 0 && config.AudioConverted != nil {
 			config.AudioConverted(audio.converted)
 		}
-		if len(audio.refused)+len(audio.silent) > 0 && config.AudioLeftOut != nil {
-			config.AudioLeftOut(audio.refused, audio.silent)
+		if len(audio.refused)+len(audio.silent)+len(audio.unread) > 0 && config.AudioLeftOut != nil {
+			config.AudioLeftOut(audio.refused, audio.silent, audio.unread)
 		}
 	}
 	// The streams that would hold back the others, read apart. Not from an original that could not be
@@ -675,6 +688,9 @@ func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, t
 //     the file from its start, which it does not by itself for every container (see remuxStartArgs).
 //   - A file that does not tell where it starts or where its video does (ffprobe's N/A) can not be
 //     compared: no delay, as before.
+//   - A video starting too late for ffprobe to meet a packet of it, which it gives the start of the file:
+//     RemuxSwapVideo gives it the time of its first packet (FFProbeStats.startFromPacket). A Matroska
+//     one starting 8 s after its audio came out 8 s early.
 //   - A first frame that could not be read (ffmpeg failed, said by RemuxSwapVideo's RuntimeError)
 //     or holds no timestamp: the start of that video, its first packet, as before.
 //   - The output can be no closer to the original than its clock and the new video's allow. On a
@@ -812,8 +828,11 @@ func remuxStartArgs(original, newVideo FFProbeStats, audioLeftOut ...*FFProbeBin
 	if args == nil {
 		return nil
 	}
-	return append(args, "-c", "copy", "-t", "0", "-f", "null", "-")
+	return slices.Concat(args, remuxNoOutput)
 }
+
+// remuxNoOutput are the options, after its -map, of the output of the remux that writes nothing.
+var remuxNoOutput = []string{"-c", "copy", "-t", "0", "-f", "null", "-"}
 
 // remuxVideoDelayArgs returns the output options RemuxSwapVideo gives the video of the output to
 // delay it by offset (see RemuxVideoOffset, WHY THE DELAY IS ADDED IN MICROSECONDS), and to clear

@@ -489,7 +489,7 @@ func TestVideoStartsOnKeyframeReadsTheVideo(t *testing.T) {
 
 // TestRemuxSwapVideoKeyframeUnread: when the first video packet of the files can not be read (an
 // ffprobe standing in, fakeFFprobeNoPacketFlags, failing on that call alone), the remux places each
-// video from its first packet and says so on its runtime errors, once per file, naming the file.
+// video from the start its probe gives and says so on its runtime errors, once per file, naming the file.
 func TestRemuxSwapVideoKeyframeUnread(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -503,8 +503,8 @@ func TestRemuxSwapVideoKeyframeUnread(t *testing.T) {
 		t.Fatalf("remux: %s", err)
 	}
 	want := []string{
-		"failed to read the first video packet of the original file, its video placed from it: ",
-		"failed to read the first video packet of the new video file, its video placed from it: ",
+		"failed to read the first video packet of the original file, its video placed from the start its probe gives: ",
+		"failed to read the first video packet of the new video file, its video placed from the start its probe gives: ",
 	}
 	if len(said) != len(want) {
 		t.Fatalf("want %d runtime errors, got %q", len(want), said)

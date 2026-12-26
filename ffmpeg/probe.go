@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hekmon/processpriority"
+
 	"github.com/hekmon/sptenc/childprocess"
 )
 
@@ -60,6 +62,11 @@ func GetStreamsInfos(ctx context.Context, config GetStreamsInfosConfig) (stats F
 	if err = cmd.Start(); err != nil {
 		err = fmt.Errorf("error starting %s: %w\n%s", FFProbeBinary, err, getPrintableCMDLine(FFProbeBinary, args))
 		return
+	}
+	if config.WholeFile {
+		if err := processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
+			config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFProbeBinary, err))
+		}
 	}
 	if err = cmd.Wait(); err != nil {
 		err = fmt.Errorf("error during %s execution: %w\n%s\n%s", FFProbeBinary, err, stderr.String(), getPrintableCMDLine(FFProbeBinary, args))
@@ -207,27 +214,94 @@ func VideoStartsOnKeyframe(ctx context.Context, config VideoStartsOnKeyframeConf
 	if config.Path == "" {
 		return false, errors.New("input path cannot be empty")
 	}
-	args := []string{"-loglevel", "error", "-select_streams", "V:0", "-show_entries", "packet=flags",
-		"-of", "csv=p=0", "-read_intervals", "%+#1", config.Path}
-	if config.Debug != nil {
-		config.Debug(fmt.Sprintf("Read the first video packet with: %s", getPrintableCMDLine(FFProbeBinary, args)))
+	packet, err := readFirstPacket(ctx, config.Path, "V:0", config.Debug)
+	if err != nil {
+		return false, err
+	}
+	if packet == nil {
+		return false, fmt.Errorf("%s lists no packet of the video of %s", FFProbeBinary, config.Path)
+	}
+	return packet.keyframe, nil
+}
+
+// firstPacket is what ffprobe tells of the first packet of a stream, in decode order.
+type firstPacket struct {
+	time     string // when it is shown, in seconds, as FFProbeBinaryStream.StartTime; empty when the file does not say
+	position int64  // in the file, 0 when ffprobe does not know it
+	keyframe bool
+}
+
+// readFirstPacket returns the first packet of a stream of a file, given what names it (its index, V:0),
+// ffprobe reading the file up to there; nil when it holds none, the file then read whole.
+func readFirstPacket(ctx context.Context, path, stream string, debug func(msg string)) (*firstPacket, error) {
+	doing := "Read the first packet of a stream with"
+	if stream == "V:0" {
+		doing = "Read the first video packet with"
+	}
+	output, err := runFFProbe(ctx, []string{"-loglevel", "error", "-select_streams", stream, "-show_entries", "packet=pts_time,pos,flags",
+		"-of", "json", "-read_intervals", "%+#1", path}, doing, debug)
+	if err != nil {
+		return nil, err
+	}
+	var report struct {
+		Packets []struct {
+			Time     string `json:"pts_time"`
+			Position string `json:"pos"`
+			Flags    string `json:"flags"`
+		} `json:"packets"`
+	}
+	if err = json.Unmarshal(output, &report); err != nil {
+		return nil, fmt.Errorf("error parsing %s output: %w", FFProbeBinary, err)
+	}
+	if len(report.Packets) == 0 {
+		return nil, nil
+	}
+	read := report.Packets[0]
+	packet := &firstPacket{time: read.Time, keyframe: strings.Contains(read.Flags, "K")}
+	packet.position, _ = strconv.ParseInt(read.Position, 10, 64)
+	return packet, nil
+}
+
+// runFFProbe runs ffprobe and returns what it writes, at the priority of the long runs: what is asked
+// of it can take reading a whole file.
+func runFFProbe(ctx context.Context, args []string, doing string, debug func(msg string)) ([]byte, error) {
+	if debug != nil {
+		debug(fmt.Sprintf("%s: %s", doing, getPrintableCMDLine(FFProbeBinary, args)))
 	}
 	cmd := childprocess.CommandContext(ctx, FFProbeBinary, args...)
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Start(); err != nil {
-		return false, fmt.Errorf("error starting %s: %w\n%s", FFProbeBinary, err, getPrintableCMDLine(FFProbeBinary, args))
+		return nil, fmt.Errorf("error starting %s: %w\n%s", FFProbeBinary, err, getPrintableCMDLine(FFProbeBinary, args))
+	}
+	if err := processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && debug != nil {
+		debug(fmt.Sprintf("Failed to lower %s process priority: %s", FFProbeBinary, err))
 	}
 	if err := cmd.Wait(); err != nil {
-		return false, fmt.Errorf("error during %s execution: %w\n%s\n%s", FFProbeBinary, err, stderr.String(), getPrintableCMDLine(FFProbeBinary, args))
+		return nil, fmt.Errorf("error during %s execution: %w\n%s\n%s", FFProbeBinary, err, stderr.String(), getPrintableCMDLine(FFProbeBinary, args))
 	}
-	flags, _, _ := strings.Cut(strings.TrimSpace(stdout.String()), "\n")
-	flags = strings.TrimRight(strings.TrimSpace(flags), ",")
-	if flags == "" {
-		return false, fmt.Errorf("%s lists no packet of the video of %s", FFProbeBinary, config.Path)
+	return stdout.Bytes(), nil
+}
+
+// startFromPacket gives a stream of a probed file the time of its first packet for start where ffprobe
+// gives it the start of the file: what it gives a stream it met no packet of (over 5 MB or some seconds)
+// as well as one that starts there. A Matroska video starting 6 s after its audio is one of the first,
+// an MPEG-TS one from 8 s.
+func (stats *FFProbeStats) startFromPacket(stream *FFProbeBinaryStream, packet firstPacket) {
+	if stats.Format == nil {
+		return
 	}
-	return strings.Contains(flags, "K"), nil
+	fileStart, err := strconv.ParseFloat(stats.Format.StartTime, float64Precision)
+	if err != nil {
+		return
+	}
+	first, err := strconv.ParseFloat(packet.time, float64Precision)
+	if err != nil {
+		return
+	}
+	if start, known := stats.StreamStartInFile(stream); (!known || start == 0) && first > fileStart {
+		stream.StartTime = packet.time
+	}
 }
 
 // StreamFirstFrameInFile returns how long after the start of its file the first frame a stream of

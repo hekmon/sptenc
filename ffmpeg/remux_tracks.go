@@ -37,6 +37,7 @@ const (
 type remuxApart struct {
 	args    []string                        // its options and its path, as ffmpeg is given them
 	streams map[*FFProbeBinaryStream]string // what names each in it, as -map takes it
+	carrier string                          // what names there the stream carrying its own, empty for none (see carrierOf)
 }
 
 // readApart gives an input of their own to the streams of the original that would hold back the others
@@ -184,6 +185,10 @@ func (plan *remuxAudio) readApart(ctx context.Context, config RemuxSwapVideoConf
 		}
 		args = append(args, "-c", "copy", "-f", "framecrc", "pipe:1")
 	}
+	if len(subtitles)+len(attachments)+len(audio) == 0 {
+		// a stream starting late, alone: nothing to read, but the filter still to be asked for
+		args = append(args, "-map", "1:0", "-t", "0", "-f", "null", "-")
+	}
 	// the original counted from the start the remux counts it from
 	args = append(args, remuxStartArgs(first, FFProbeStats{}, plan.refused...)...)
 	spans := make([]remuxAudioSpan, len(audio))
@@ -232,6 +237,7 @@ func (plan *remuxAudio) readApart(ctx context.Context, config RemuxSwapVideoConf
 			plan.apart = append(plan.apart, remuxApart{
 				args:    []string{"-bsf:" + strconv.Itoa(stream.Index), placedBSF(spans[i].start), "-i", config.OriginalFile},
 				streams: map[*FFProbeBinaryStream]string{stream: strconv.Itoa(stream.Index)},
+				carrier: carrierOf(stats.Streams, slices.IndexFunc(stats.Streams, func(probed *FFProbeBinaryStream) bool { return probed.Index == stream.Index })),
 			})
 		}
 	}
@@ -261,7 +267,8 @@ func (plan *remuxAudio) subtitleArgs() []string {
 }
 
 // startArgs returns the second output of the remux (see remuxStartArgs), the streams read apart being
-// none of those the first output takes from the original's first input. One without a packet is not
+// none of those the first output takes from the original's first input, with the streams carrying one
+// that is read without them (carrierOf). One without a packet is not
 // mapped there: that output, waiting for it, would let the original be read whole before the new video.
 func (plan *remuxAudio) startArgs(original, newVideo FFProbeStats) []string {
 	original = plan.firstInput(original)
@@ -272,7 +279,22 @@ func (plan *remuxAudio) startArgs(original, newVideo FFProbeStats) []string {
 			notMapped = append(notMapped, stream)
 		}
 	}
-	return remuxStartArgs(original, newVideo, notMapped...)
+	args := remuxStartArgs(original, newVideo, notMapped...)
+	var carriers []string
+	for i, late := range plan.late {
+		if late.carrier != "" {
+			carriers = append(carriers, "-map", strconv.Itoa(2+i)+":"+late.carrier)
+		}
+	}
+	for i, input := range plan.apart {
+		if input.carrier != "" {
+			carriers = append(carriers, "-map", strconv.Itoa(2+len(plan.late)+i)+":"+input.carrier)
+		}
+	}
+	if len(carriers) > 0 && args == nil {
+		args = remuxNoOutput
+	}
+	return slices.Concat(carriers, args)
 }
 
 // listsNoPacket tells whether a list the framecrc muxer wrote holds no packet.
