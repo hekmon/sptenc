@@ -43,9 +43,11 @@ var encodeCommand = &cli.Command{
 		"    seg_02.mkv) to preserve scene order. All files must hold a video stream, declare the same\n" +
 		"    codec, picture size, pixel format, color range, matrix, primaries, transfer and frame\n" +
 		"    rate, and none may be interlaced: a directory that disagrees is refused before anything\n" +
-		"    is encoded, naming the file and both values. They must also be all RGB or all YUV: RGB\n" +
-		"    ones, an upscaler's for instance, are converted to YUV first, and 4:4:4 ones subsampled\n" +
-		"    to 4:2:0, as the master of a file is (see MANUAL.md, RGB sources).\n" +
+		"    is encoded, naming the file and both values. So is a directory of YUV 4:2:0 or 4:2:2\n" +
+		"    segments one encoder wrote with different settings, when its codec holds them apart from the\n" +
+		"    packets (FFV1, HEVC: see MANUAL.md, Pre-segmented Input). They must also be all RGB or all\n" +
+		"    YUV: RGB ones, an upscaler's for instance, are converted to YUV first, and 4:4:4 ones\n" +
+		"    subsampled to 4:2:0, as the master of a file is (see MANUAL.md, RGB sources).\n" +
 		"    The frames of the segments are counted against the video of --" + originalFileFlagName + " before the\n" +
 		"    search, and the frames of the output after the remux: a difference is a warning giving both\n" +
 		"    counts and how far the audio would be from the pictures at the end of the output, and the run\n" +
@@ -333,6 +335,9 @@ var encodeCommand = &cli.Command{
 
 		// Hardware decoder of the run (validated in Before), see ffmpeg.ResolveHWDecoder
 		hwDecoder, _ := encodeHWDecoder(cmd, ffmpeg.Encoder(cmd.String(encoderFlagName)))
+		// The decoder of the source of the final VMAF, in software for the merge of segments whose
+		// codec headers differ (see ffmpeg.VMAFComputeConfig.ReferenceInSoftware)
+		sourceDecoder := hwDecoder
 		// Prepare the encoder adapter (used for cache creation and segment encoding)
 		encoderAdapter := &pipeline.EncoderAdapter{
 			Encoder:           ffmpeg.Encoder(cmd.String(encoderFlagName)),
@@ -510,15 +515,19 @@ var encodeCommand = &cli.Command{
 			// that merge would not decode to what the segment decodes to alone (see
 			// probePreSplitSegments)
 			fmt.Fprintln(bypass, "Calculating total duration of segments...")
-			var fullChroma bool
+			var fullChroma, headersDiffer bool
 			firstSegmentFrame = readOnce(firstFrameSideData(segmentsPaths[0], cmd.Bool(debugFlagName)))
-			if segmentsDurations, fullChroma, err = probePreSplitSegments(ctx, segmentsPaths, firstSegmentFrame, cmd.Bool(debugFlagName)); err != nil {
+			if segmentsDurations, fullChroma, headersDiffer, err = probePreSplitSegments(ctx, segmentsPaths, firstSegmentFrame, cmd.Bool(debugFlagName)); err != nil {
 				return
 			}
 			for _, duration := range segmentsDurations {
 				totalDuration += duration
 			}
 			fmt.Fprintf(bypass, "\tTotal duration of segments: %s\n", totalDuration)
+			if headersDiffer && hwDecoder.CompatibleWith(ctx, segmentsPaths[0]).Enabled() {
+				sourceDecoder = ffmpeg.HWDecoderConfig{}
+				fmt.Fprintf(bypass, "\tThe segments hold different codec headers: their merge, the reference of the final VMAF, will be decoded in software, not with %s\n", hwDecoder.Name())
+			}
 			// The matrix RGB segments are converted with, said before anything long: the first
 			// segment stands for the others, all of its kind (see probePreSplitSegments)
 			if firstSegment := sourceStats.VideoTrackSkippingCovers(); firstSegment != nil {
@@ -686,7 +695,7 @@ var encodeCommand = &cli.Command{
 		var sourceFrames, encodedFrames int
 		if inputInfos.IsDir() {
 			// merged FFV1 segments: no hardware decoder for this codec, the count falls back by itself
-			sourceFrames, err = liveCountNbFrames(ctx, vmafSource, cmd.Bool(debugFlagName), hwDecoder)
+			sourceFrames, err = liveCountNbFrames(ctx, vmafSource, cmd.Bool(debugFlagName), sourceDecoder)
 			if err != nil {
 				err = fmt.Errorf("could not count frames in source for verification: %w", err)
 				return
@@ -720,7 +729,7 @@ var encodeCommand = &cli.Command{
 		fmt.Fprintln(bypass, "Computing final VMAF...")
 		start = time.Now()
 		finalVMAFStats, err := liveFinalVMAF(ctx, vmafSource, encodedSegmentsMerged, sourceStats.VideoTrackSkippingCovers(),
-			results.TotalSegmentsFrames, sourceRGBToYUV, setup, cmd.Bool(debugFlagName), hwDecoder,
+			results.TotalSegmentsFrames, sourceRGBToYUV, setup, cmd.Bool(debugFlagName), hwDecoder, hwDecoder.Enabled() && !sourceDecoder.Enabled(),
 		)
 		if err != nil {
 			err = fmt.Errorf("failed to compute final vmaf: %w", err)

@@ -161,6 +161,14 @@ func VideoNALUnits(ctx context.Context, config VideoNALUnitsConfig) (stream NALU
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Read the NAL units of the video packets: %s", getPrintableCMDLine(FFMPEGBinary, args)))
 	}
+	return stream, runPiped(ctx, args, config.RuntimeError, func(r io.Reader) error {
+		return readAccessUnits(r, sizes, lengthSize, stream.AccessUnits)
+	})
+}
+
+// runPiped runs ffmpeg with the arguments given at ProcessPriority, its standard output given to
+// read as it comes, and ends ffmpeg when read fails, returning that error.
+func runPiped(ctx context.Context, args []string, runtimeError func(err error), read func(r io.Reader) error) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := childprocess.CommandContext(runCtx, FFMPEGBinary, args...)
@@ -168,29 +176,29 @@ func VideoNALUnits(ctx context.Context, config VideoNALUnitsConfig) (stream NALU
 	cmd.Stderr = &stderr
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
-		return stream, fmt.Errorf("error creating the output pipe of %s: %w", FFMPEGBinary, err)
+		return fmt.Errorf("error creating the output pipe of %s: %w", FFMPEGBinary, err)
 	}
 	if err = cmd.Start(); err != nil {
-		return stream, fmt.Errorf("error starting %s: %w\n%s", FFMPEGBinary, err, getPrintableCMDLine(FFMPEGBinary, args))
+		return fmt.Errorf("error starting %s: %w\n%s", FFMPEGBinary, err, getPrintableCMDLine(FFMPEGBinary, args))
 	}
-	if err := processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
-		config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+	if err := processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && runtimeError != nil {
+		runtimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
 	}
-	readErr := readAccessUnits(bufio.NewReaderSize(pipe, 1<<20), sizes, lengthSize, stream.AccessUnits)
+	readErr := read(bufio.NewReaderSize(pipe, 1<<20))
 	if readErr != nil {
 		cancel()
 	}
 	waitErr := cmd.Wait()
 	switch {
 	case ctx.Err() != nil:
-		return stream, ctx.Err()
+		return ctx.Err()
 	case readErr != nil && (waitErr == nil || endedByKill(cmd.ProcessState)):
 		// ffmpeg ended by the kill the read error asked for: that error says why (see endedByKill)
-		return stream, readErr
+		return readErr
 	case waitErr != nil:
-		return stream, fmt.Errorf("error during %s execution: %w\n%s\n%s", FFMPEGBinary, waitErr, stderr.String(), getPrintableCMDLine(FFMPEGBinary, args))
+		return fmt.Errorf("error during %s execution: %w\n%s\n%s", FFMPEGBinary, waitErr, stderr.String(), getPrintableCMDLine(FFMPEGBinary, args))
 	}
-	return stream, nil
+	return nil
 }
 
 // readAccessUnits reads from r the packets whose sizes are given, in their order, each made of NAL

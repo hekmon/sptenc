@@ -1222,7 +1222,10 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // presentation timestamp, but the first segment's before its first keyframe, every segment after the
 // first start its video on a keyframe and decode alone to a frame per video packet, and the first
 // decode alone to what it decodes to stream-copied into Matroska where its MP4 edit list hides
-// packets (see segmentsPacketsRefusal).
+// packets (see segmentsPacketsRefusal), and they must hold the same codec headers, or parameter sets
+// at every keyframe (see codecHeadersRefusal). headersDiffer tells that they hold other codec headers
+// all the same, their merge being decoded in software then (see WHY THE REFERENCE IS DECODED IN
+// SOFTWARE WHERE THE CODEC HEADERS DIFFER in ffmpeg.VMAFCompute).
 //
 // The comparisons are one chain, so that a directory breaking two rules is refused on the first of
 // them: per segment, no video stream, the index of its video stream, the kind of pictures (RGB or
@@ -1509,7 +1512,7 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 //     timestamps were not 41 or 42 ms, which the frame count of that merge prints as an error line.
 //     The merge is read for its pictures, as with the time bases above.
 func probePreSplitSegments(ctx context.Context, segmentPaths []string, firstFrame func(context.Context) (ffmpeg.FFProbeFrame, error),
-	debug bool) (durations []time.Duration, fullChroma bool, err error) {
+	debug bool) (durations []time.Duration, fullChroma, headersDiffer bool, err error) {
 	var (
 		stats       ffmpeg.FFProbeStats
 		rgb         bool                        // the kind of the first segment
@@ -1650,7 +1653,11 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, firstFram
 	// which that merge takes in their place (see writeSegmentsMasters and WHY THE VIDEO PACKETS ARE
 	// READ, WHERE THE SEGMENTS ARE MERGED)
 	if first != nil && !rgb && !fullChroma {
-		err = segmentsPacketsRefusal(ctx, segmentPaths, first.CodecName, debug)
+		if err = segmentsPacketsRefusal(ctx, segmentPaths, first.CodecName, debug); err == nil {
+			// that merge decodes with the first segment's codec headers (see codecHeadersRefusal)
+			headersDiffer, err = codecHeadersRefusal(ctx, segmentPaths, first.CodecName, "segment",
+				"the merge of the segments the final VMAF is computed against", debug)
+		}
 	}
 	return
 }

@@ -1458,6 +1458,10 @@ type VMAFComputeConfig struct {
 	DistortedRelabel VMAFRelabel
 	// Hardware decode
 	HWDecoderConfig
+	// ReferenceInSoftware decodes the reference in software whatever HWDecoderConfig asks for: a merge
+	// of files encoded with different settings (see WHY THE REFERENCE IS DECODED IN SOFTWARE WHERE THE
+	// CODEC HEADERS DIFFER).
+	ReferenceInSoftware bool
 	// Reporting
 	Debug             func(msg string)          // Optional debug logger.
 	RuntimeError      func(err error)           // Optional callback for non-fatal runtime errors.
@@ -1467,6 +1471,16 @@ type VMAFComputeConfig struct {
 // VMAFCompute runs FFmpeg with libvmaf to compare a distorted video against its
 // reference and returns the parsed VMAF report. The context can be used to cancel
 // the long-running ffmpeg process.
+//
+// # WHY THE REFERENCE IS DECODED IN SOFTWARE WHERE THE CODEC HEADERS DIFFER
+//
+// The merge of H.264 files whose parameter sets differ, each keyframe carrying its own, decodes right
+// in software. NVDEC keeps as many surfaces as the first file's reference frames ask for, and fails
+// on a later file asking for more: 36 frames of libx264 with 1 reference frame and no B-frames, then
+// 36 with 8, came out as 62 frames of 72, on "No decoder surfaces left", and encode, given such
+// segments with hevc_nvenc, failed at the frame count of their merge, once its search was done. The
+// two files alone decode right. The files of one merge are the only streams changing so: every other
+// reference is decoded as HWDecoderConfig asks.
 //
 // # WHY ONE FILTER GRAPH FOR EVERY FRAME
 //
@@ -1657,10 +1671,12 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 			config.NVDec, config.VAAPIDec, config.D3D12Dec, config.VideoToolboxDec,
 			config.NVDevice, config.VAAPIDevice, config.D3D12Device,
 		)
-		referenceHW = SelectCompatibleDecoders(ctx, config.ReferencePath,
-			config.NVDec, config.VAAPIDec, config.D3D12Dec, config.VideoToolboxDec,
-			config.NVDevice, config.VAAPIDevice, config.D3D12Device,
-		)
+		if !config.ReferenceInSoftware {
+			referenceHW = SelectCompatibleDecoders(ctx, config.ReferencePath,
+				config.NVDec, config.VAAPIDec, config.D3D12Dec, config.VideoToolboxDec,
+				config.NVDevice, config.VAAPIDevice, config.D3D12Device,
+			)
+		}
 		distortedHW, distortedFormat = softwarePixelFormat(distortedHW, distortedVideo)
 		referenceHW, referenceFormat = softwarePixelFormat(referenceHW, referenceVideo)
 	}

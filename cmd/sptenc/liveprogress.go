@@ -1165,21 +1165,22 @@ func liveConcat(ctx context.Context, workingDir, outputFile string, segments []s
 // it (software decode otherwise). An RGB source is converted to YUV with sourceRGBToYUV, as its
 // master was (see ffmpeg.VMAFComputeConfig.ReferenceRGBToYUV).
 func liveFinalVMAF(ctx context.Context, source, distorted string, videoStream *ffmpeg.FFProbeBinaryStream, totalFrames int,
-	sourceRGBToYUV ffmpeg.YUVMatrix, setup vmafSetup, debug bool, dec ffmpeg.HWDecoderConfig) (summary ffmpeg.VMAFSummary, err error) {
+	sourceRGBToYUV ffmpeg.YUVMatrix, setup vmafSetup, debug bool, dec ffmpeg.HWDecoderConfig, sourceInSoftware bool) (summary ffmpeg.VMAFSummary, err error) {
 	report, err := liveVMAF(ctx, ffmpeg.VMAFComputeConfig{
-		ReferencePath:     source,
-		ReferenceRGBToYUV: sourceRGBToYUV,
-		DistortedPath:     distorted,
-		InputFrameRate:    videoStream.RFrameRate,
-		NbFrames:          totalFrames,
-		ReportPath:        distorted + "_vmaf.json",
-		Model:             setup.model,
-		ModelCAMBI:        setup.modelCAMBI,
-		Measures:          setup.finalMeasures(),
-		HDRModel:          setup.hdr,
-		BandingPQ:         setup.bandingPQ,
-		Relabel:           setup.relabel,
-		HWDecoderConfig:   dec,
+		ReferencePath:       source,
+		ReferenceRGBToYUV:   sourceRGBToYUV,
+		DistortedPath:       distorted,
+		InputFrameRate:      videoStream.RFrameRate,
+		NbFrames:            totalFrames,
+		ReportPath:          distorted + "_vmaf.json",
+		Model:               setup.model,
+		ModelCAMBI:          setup.modelCAMBI,
+		Measures:            setup.finalMeasures(),
+		HDRModel:            setup.hdr,
+		BandingPQ:           setup.bandingPQ,
+		Relabel:             setup.relabel,
+		HWDecoderConfig:     dec,
+		ReferenceInSoftware: sourceInSoftware,
 	}, totalFrames, debug)
 	if err != nil {
 		return

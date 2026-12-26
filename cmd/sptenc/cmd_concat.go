@@ -61,9 +61,16 @@ var concatCommand = &cli.Command{
 		"the frame grid, or, where the timestamps are not snapped, more than 0.21 ms after its place among\n" +
 		"its other pictures, its pictures then off the frames of the others. Those limits keep a margin, so\n" +
 		"they also refuse some cuts made within about a millisecond of them that would merge right: cut such\n" +
-		"a file again, a little earlier or later, or with -ss after -i. Only what each file declares\n" +
-		"and the timestamps of its video packets are read, and the first frame of a PQ file: a file whose\n" +
-		"pictures do not match its declarations, and a property changing inside a file, are not detected.\n\n" +
+		"a file again, a little earlier or later, or with -ss after -i. So is a file holding other codec\n" +
+		"headers than the first one, what its container holds of its encoder's settings apart from its\n" +
+		"packets, as the same encoder run with other settings writes: the output holds the first file's, and\n" +
+		"decodes every packet with them. AV1, MPEG-2 and ProRes files may differ in them, and so may H.264\n" +
+		"and HEVC files when every keyframe of each carries its own parameter sets, or for H.264 is an IDR\n" +
+		"picture, HEVC files giving the lengths of their NAL units on as many bytes besides. Remuxed by\n" +
+		"mkvmerge, an HEVC file has its own at every keyframe. Only what each file declares, its codec\n" +
+		"headers and the timestamps of its video packets are read, the keyframes of H.264 and HEVC files\n" +
+		"whose headers differ, and the first frame of a PQ file: a file whose pictures do not match its\n" +
+		"declarations, and a property changing inside a file, are not detected.\n\n" +
 		"ORIGINAL FILE\n" +
 		"--" + originalFileFlagName + " is optional, and without it the difference is minimal: give it the file the\n" +
 		"segments were cut from if you want their timestamps exactly on its frames. Matroska stores the\n" +
@@ -347,6 +354,13 @@ var concatCommand = &cli.Command{
 			}
 			segmentsRates[i] = fileFrameRate
 		}
+		// The codec headers their containers hold apart from the packets, the output keeping the first
+		// file's (see codecHeadersRefusal)
+		if !ffmpeg.CodecHeadersInPackets(firstVideoStream.CodecName) {
+			if _, err = codecHeadersRefusal(ctx, segmentsPaths, firstVideoStream.CodecName, "file", "their merge", cmd.Bool(debugFlagName)); err != nil {
+				return
+			}
+		}
 		// The duration of every file, once the packets of the next one are known, and once where
 		// its video and the next one's start in their file is known (see concatVideoGaps)
 		filesFrames := concatFilesFrames(segmentsPackets)
@@ -578,8 +592,8 @@ var concatCommand = &cli.Command{
 //     given it keeps that message.
 //   - A frame rate that can not be read is refused, as a difference is: nothing can be said of
 //     the file's duration either.
-//   - Two files declaring the same properties can still hold parameter sets (SPS/PPS) that
-//     disagree, and nothing here would show it: no packet is read but the first frame of a PQ file.
+//   - Two files declaring the same properties can still hold codec headers that disagree: they are
+//     compared once every file passed this comparison (see codecHeadersRefusal).
 //   - A file holding more than one video stream is compared on its first that is not a cover,
 //     which is the one the output holds, the mapping taking the stream at its index (see
 //     ffmpeg.ConcatConfig.VideoStreamIndex): its other video streams, its covers included, are left

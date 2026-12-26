@@ -883,17 +883,22 @@ func TestConcatCompletesAndKeepsItsReport(t *testing.T) {
 		}
 	}
 	// one time base for both, as the concat requires (see TestConcatFrameRate): at their default
-	// ones, 1/60000 and 1/19001, the merge put 30 of its 60 packets on 0.484 s
+	// ones, 1/60000 and 1/19001, the merge put 30 of its 60 packets on 0.484 s. FFV1, whose codec
+	// headers hold no rate: the MPEG-4 Part 2 files of those rates hold other ones, and their merge
+	// can lose frames (see TestConcatCodecHeaders)
 	exact, _ := concatFileOf(t, ctx, dir, "exact.mp4", concatSourceOf(64, 64, "60000/1001"),
-		"-pix_fmt", "yuv420p", "-c:v", "mpeg4", "-video_track_timescale", "1140060000")
+		"-pix_fmt", "yuv420p", "-c:v", "ffv1", "-video_track_timescale", "1140060000")
 	rounded, _ := concatFileOf(t, ctx, dir, "rounded.mp4", concatSourceOf(64, 64, "19001/317"),
-		"-pix_fmt", "yuv420p", "-c:v", "mpeg4", "-video_track_timescale", "1140060000")
-	_, log, err = concatRun(t, concatDir(t, exact, rounded))
+		"-pix_fmt", "yuv420p", "-c:v", "ffv1", "-video_track_timescale", "1140060000")
+	merged, log, err := concatRun(t, concatDir(t, exact, rounded))
 	if err != nil {
 		t.Fatalf("the Matroska approximation against the exact rate: %s\n%s", err, log)
 	}
 	if want := "Video timestamps not snapped to a frame grid"; !strings.Contains(log, want) {
 		t.Errorf("expected %q in:\n%s", want, log)
+	}
+	if got, want := frameSums(t, ctx, merged), append(frameSums(t, ctx, exact), frameSums(t, ctx, rounded)...); !slices.Equal(got, want) {
+		t.Errorf("the merge does not decode to the %d frames of its files: %d frames", len(want), len(got))
 	}
 }
 

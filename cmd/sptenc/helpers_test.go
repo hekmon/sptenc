@@ -2321,7 +2321,8 @@ func TestPlanVMAFColors(t *testing.T) {
 // probeSegments is probePreSplitSegments as encode calls it: the first segment's first frame read
 // once (see readOnce).
 func probeSegments(ctx context.Context, segments []string) ([]time.Duration, bool, error) {
-	return probePreSplitSegments(ctx, segments, readOnce(firstFrameSideData(segments[0], false)), false)
+	durations, fullChroma, _, err := probePreSplitSegments(ctx, segments, readOnce(firstFrameSideData(segments[0], false)), false)
+	return durations, fullChroma, err
 }
 
 // TestPQFiles checks which pairs of transfers the vmaf command scores as PQ files, with the HDR model
@@ -3061,7 +3062,9 @@ func TestProbePreSplitSegmentsInterlaced(t *testing.T) {
 // rate than the first is refused here, before anything is encoded, where the search refused it only
 // after the first segment had been encoded three times. Two rates the same up to Matroska's
 // rounding are accepted (core.SameFrameRate): Matroska writes 60000/1001 as 19001/317, so the two
-// declarations only differ in a container that keeps the exact one, MP4 here.
+// declarations only differ in a container that keeps the exact one, MP4 here. FFV1 segments, whose
+// codec headers hold no rate: MPEG-4 Part 2 ones hold the unit their times are counted in, another
+// at each rate, and are refused for it (see TestConcatCodecHeaders).
 func TestProbePreSplitSegmentsFrameRate(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -3071,9 +3074,9 @@ func TestProbePreSplitSegmentsFrameRate(t *testing.T) {
 	}
 	at24, at24Again, at25 := seg("seg_01.mkv", "24/1"), seg("seg_02.mkv", "24/1"), seg("seg_03.mkv", "25/1")
 	exact := testSegmentDeclaring(t, ctx, dir, "seg_04.mp4", "testsrc2=size=64x64:rate=60000/1001:duration=0.5",
-		"-pix_fmt", "yuv420p", "-c:v", "mpeg4")
+		"-pix_fmt", "yuv420p", "-c:v", "ffv1")
 	rounded := testSegmentDeclaring(t, ctx, dir, "seg_05.mp4", "testsrc2=size=64x64:rate=19001/317:duration=0.5",
-		"-pix_fmt", "yuv420p", "-c:v", "mpeg4")
+		"-pix_fmt", "yuv420p", "-c:v", "ffv1")
 	for _, segments := range [][]string{{at24, at24Again}, {exact, rounded}} {
 		if _, _, err := probeSegments(ctx, segments); err != nil {
 			t.Errorf("%v: %s", segments, err)

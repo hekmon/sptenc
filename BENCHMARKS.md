@@ -685,6 +685,34 @@ The final VMAF and its tags, fidelity: control `SPTENC_VMAF_RESULT_MIN=92.063484
 
 What these runs do not settle: synthetic segments, one encoder, one machine, one run per case and build; the odd segment second, never first or last; 4:2:0 alone (4:2:2 and 4:4:0 not run); "read as declared" is the master build's scaler, a player's upsampling was not run.
 
+### Pre-split segments differing in their codec headers
+
+`encode` on the same kind of files (see [Files of a concat differing in their codec headers](#files-of-a-concat-differing-in-their-codec-headers)), before it compared them, run on 2026-12-26 on the same machine and build: `sptenc encode --encoder libx265 --original-file <original> <directory> <output>`, the default profile, three Matroska segments of 24 frames of a 320×192 `testsrc2` at 24 fps, the second one encoded with other options, each run from an empty cache.
+
+| The second segment | Before | Fidelity harmonic mean (minimum, median) tagged in the output |
+|---|---|---|
+| FFV1, HEVC, the same options | status 0 | 93.594795 (90.655994, 93.713623), 93.747174 (91.050794, 93.916669) |
+| HEVC, coding tree of 32 among 64 | status 0, no error line | **1.937994** (0, 93.008208) |
+| FFV1, another coder | status 0, no error line | **1.937848** (0, 92.835337) |
+| MPEG-4 Part 2, `-mpeg_quant` | status 0, no error line | 93.747206 (89.862225, 93.894722), against a reference whose second third is not the segment's pictures (36.73 dB on such a pair of files) |
+| FFV1, 16 slices among 4 | failed after the search: `frame count mismatch: source has 48 frames but encoded output has 72 frames` | no output |
+| HEVC, without wavefronts | the same | no output |
+| H.264, CAVLC and one reference | status 0 | 93.859572 (91.132149, 93.935217) |
+
+After: the five directories whose merge is wrong refused before anything is encoded, the others the same three figures. Limits: one source, one encoder, one run per directory and build.
+
+**With `hevc_nvenc`**, the segments decoded by NVDEC (an RTX 5090), directories of two segments, one run each, the merge of the segments decoded by NVDEC (before) and in software where their headers differ (after):
+
+| The two segments | Before | After |
+|---|---|---|
+| H.264, 1 reference frame and no B-frames, then 8 and 3 | failed after the search, at the frame count of the merge (ffmpeg's exit status 187, `No decoder surfaces left`) | status 0, fidelity harmonic mean 93.338072 |
+| AV1 of libsvtav1, then of libaom | status 0, 93.274987 | the same |
+| H.264 of one set of options (its merge still decoded by NVDEC) | status 0, 93.278148 | the same |
+| H.264, the second's last packet damaged (47 frames of 48) | status 0, 93.288139 | the same |
+| H.264, one encode with `intra-refresh=1` cut in two (24 and 13 frames alone, 48 in the merge) | failed after the search: `source has 48 frames but encoded output has 37 frames` | the same |
+
+The five with `libx265`, no hardware decoder: the first completes before too (93.442191), the last fails the same way.
+
 ## Pre-split segments holding their video at another index
 
 What `encode` did with a pre-split directory whose segments do not all hold their video stream at the same index among their streams, before it compared those indexes (see [Pre-segmented Input](MANUAL.md#pre-segmented-input-optional)); the properties they declare are in [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property). Run the night of 2026-12-07 into 2026-12-08.
@@ -958,7 +986,7 @@ The merge with the comparison removed exited 0 and wrote 33149 bytes. The shared
 What these runs do not settle:
 - Synthetic clips only: half a second of `testsrc2` at 320×192, three files per directory, one directory per case and one run per directory (the control twice), on one machine with one ffmpeg build. The index pair is two more files, merged three ways as above.
 - One encoder, libx265, everywhere but the codec case (libx264), the file holding audio alone (FLAC) and the two pairs above (FFV1). No hardware encoder, no AV1, no `.mp4` input, no directory of more than three files.
-- Only what each file **declares** was varied. A file whose pictures do not match its own declarations, and a property changing inside one file, were not produced, and neither was a case of two files agreeing on every declared property and disagreeing on their parameter sets.
+- Only what each file **declares** was varied. A file whose pictures do not match its own declarations, and a property changing inside one file, were not produced, and neither, in these runs, was a case of two files agreeing on every declared property and disagreeing on their parameter sets (see [Files of a concat differing in their codec headers](#files-of-a-concat-differing-in-their-codec-headers)).
 - The odd file sits second in twelve directories and first in three; none puts it last, and no directory breaks two properties at once.
 - Two runs of the control gave files of the same size, 37631 bytes, and two different SHA-256 sums, so no output here is compared by its bytes; the comparisons are of declarations, packets and pictures.
 - The index pair was merged by a build of the change with its comparison removed and by the command at `c558661`, not by any committed build in between.
@@ -988,6 +1016,59 @@ Locations along one axis, run with both builds on a 4:4:4 `testsrc2` clip of 320
 | `yuv440p` | left, center; top left, top; bottom left, bottom |
 
 4:2:2 is subsampled horizontally alone and 4:4:0 vertically alone, so a location tells only its place along that axis. The files at bottom left and bottom read back from Matroska as `unspecified`, Matroska's chroma siting having no bottom place; the four others as written.
+
+### Files of a concat differing in their codec headers
+
+Files declaring the same video but holding other codec headers, what a container holds of the encoder's settings apart from the packets (libavformat's extradata), through the `concat` command before it compared them. Run on 2026-12-26 on the AMD Ryzen 9 9950X3D under WSL2, with ffmpeg's master build of 2026-12 (`N-130592-g2f9b44c128-20261223`), everything in software.
+
+- **Files:** two of 36 frames, 320×192 at 24 fps, 8-bit 4:2:0 but for ProRes and DNxHR, one keyframe every 24 frames, `testsrc2` then `mandelbrot`, encoded with the same command but for the options of the case; Matroska, and MP4 where it takes the codec. Merged in both orders, `sptenc concat --tmp-dir <tmp> <directory> <output>`: 180 merges.
+- **Compared:** the MD5 of each frame of the output (`-f framemd5`) against those of the two files decoded alone. Right: the same 72 frames. Every merge ended with status 0, sptenc saying nothing.
+
+The 136 merges of files whose headers differ, 86 right and 50 wrong (the same outcome in Matroska and in MP4, and in all 180 with ffmpeg 9.0.2):
+
+| Codec | Wrong: what differs (frames right of 72, first order / second order) | Right: what differs |
+|---|---|---|
+| FFV1 (Matroska) | 4 or 16 slices (36 / 36); coder (36 / 36, two pairs); slice checksums or not (36 / 36); version 1 or 3 (36 / 36) | `-g` 1 or 24 |
+| HEVC, libx265 | preset ultrafast or slow (36 / 36); coding tree of 64 or 32 (36 / 36); SAO (36 / 36); weighted prediction (37 / 37); wavefronts (36 / 36); no B-frames then 4 (45) | CRF, QP, libx265's options written or not, preset medium or slow, level, 4 B-frames then none; coding tree of 64 or 32 with `repeat-headers=1` |
+| MPEG-4 Part 2 | `-mpeg_quant` (36 / 36); quarter-pel (40 / 40); ffmpeg's encoder or libxvid (36 / 36); no B-frames then 2 (37) | aspect ratio, 2 B-frames then none |
+| HuffYUV, FFVHuff (Matroska) | predictor (36 / 36); `-context` (36 / 36) | |
+| H.264, libx264 | | CRF, QP, references, CAVLC or CABAC, profile, B-frames, preset, level |
+| AV1, MPEG-2, VVC | | libsvtav1 with libaom or librav1e; matrix, `-maxrate`; QP |
+
+A wrong merge decoded to 36 to 42 frames on 36 to 75 error lines, or to its 72 frames with the second file's wrong, on 0 to 3 error lines: none for `-mpeg_quant`, quarter-pel, libxvid, the predictor and the B-frames, nor in one order for the slices, a coder pair, the coding tree and FFVHuff. The 44 merges of files holding the same headers were right: the same settings encoded twice, and other settings the headers do not hold (FFV1 `-context`, `-q:v` of MPEG-4, CRF of AV1 and VP9, a DNxHR profile, predictors of UtVideo and MagicYUV).
+
+**Why.** The output holds the first file's headers. ffmpeg's demuxer inserts `h264_mp4toannexb` for each H.264 file (`Auto-inserting h264_mp4toannexb bitstream filter`, twice in the verbose log; no such line for HEVC), which writes each file's parameter sets before its IDR pictures. Of the two MPEG-4 Part 2 files of [Files of a concat holding packets before their start](#files-of-a-concat-holding-packets-before-their-start) at 60000/1001 and 19001/317, the headers hold a `vop_time_increment_resolution` of 60000 and of 19001: the time of each picture is written on 16 bits in the first file and 15 in the second, whose picture headers are then read one bit off (`marker does not match f_code`, `ac-tex damaged`): two such files of 0.5 s of `testsrc2` at 320×192, 44 frames decoded of 60, 30 of them right. In the other order the 60 frames were right, without an error line.
+
+**Other cases**, each one directory:
+
+| Files | The merge |
+|---|---|
+| H.264, the second starting on a keyframe that is not an IDR picture (a cut of an open GOP with B-frames; of an intra refresh), other parameter sets | wrong, 36 right frames, 31 and 24 error lines |
+| H.264, a cut of an open GOP without B-frames, whose keyframes are IDR pictures, other parameter sets | right |
+| HEVC, coding tree of 64, then of 32 with its parameter sets in its packets | right; wrong in the other order, wrong with a third file like the first (72 of 108 frames right), and, played twice (`-stream_loop 1`), 108 of 144 |
+| HEVC, both with their parameter sets in their packets; H.264, AV1, MPEG-2 of other settings | right, and right played twice |
+| AV1, MPEG-2, VP9, H.264 and MPEG-4 files remuxed by mkvmerge | as before the remux |
+| ProRes, profiles HQ and LT, `prores_ks` and `prores_aw` (headers of 4 bytes, which differ) | right |
+| the same settings through ffmpeg 9.0.2 and its master build | right: FFV1 and libx264 hold the same headers, libx265 the same parameter sets, MPEG-4 Part 2 another version of libavcodec |
+| FFV1 encoded on 1 and on 16 threads; the segments of sptenc's `split` | the same headers |
+
+**After**, the same directories: the 50 wrong merges refused, and the wrong ones of the last table. Of the 86 right merges of files whose headers differ, 68 done and 18 refused: FFV1 of another `-g` (2), HEVC with B-frames then without (2) and of another level (4), MPEG-4 Part 2 of another aspect ratio (4) and with B-frames then without (2), VVC (4). The 44 others done. Refused though right too: of the last table, the HEVC pair whose first file has a coding tree of 64, and MPEG-4 Part 2 of the two builds; and the MPEG-4 Part 2 files at 19001/317 then 60000/1001. Reading the headers of a file takes one ffprobe start, 6 to 10 ms on a file of 48 frames (60 runs), 12 to 17 ms a file in whole runs of `concat` on the same machine busier; where parameter sets differ, listing the packets and reading the keyframes take one more start each, 7 to 11 and 7 to 13 ms (60 runs each).
+
+**After a seek.** Directories of two files of 48 frames, 320×192 at 24 fps, a keyframe every 12 frames, `testsrc2` then `mandelbrot`, the merge decoded whole and from every half second (`-ss` before `-i`, each on a keyframe but for libx264's default GOPs), against the files decoded alone; ffmpeg's master build, the first version of the rule reading the first keyframe of each file alone:
+
+| Files | The merge |
+|---|---|
+| H.264, open GOPs (`open-gop=1`), CRF 18 then 28, parameter sets out of band; Matroska, MP4, and remuxed by mkvmerge | **right whole, wrong after a seek**: from 3.0 s 0 right frames of 24, 73 error lines, from 3.5 s 0 of 12, 51 error lines, in the three alike. Refused since every keyframe is read |
+| the same with `repeat-headers=1`; with Blu-ray settings besides (`bluray-compat=1:slices=4:nal-hrd=vbr:aud=1`) | right everywhere |
+| H.264, libx264's default GOPs, CRF 18 then 28; keyframes every 12 frames in Matroska and in MP4 | right everywhere |
+| HEVC, coding tree of 64 then 32, wavefronts or not, no B-frames then 4, a `-maxrate` or not, each file remuxed by mkvmerge; `repeat-headers=1` | right everywhere |
+| HEVC, sets repeated, NAL unit lengths on 4 then 2 bytes | 48 frames decoded of 96. Refused since. H.264 so, in both orders: right everywhere |
+| MPEG-2 of two matrices, sequence headers taken out of the packets (`mkvmerge --engage use_codec_state_only`) | wrong, 48 right frames of 96, accepted |
+| HEVC, a `concat` of coding trees of 64 and 32 with their sets repeated, then a file of 64 without | wrong, 96 right frames of 144, accepted |
+
+**Refused though right**, seen on the merge ffmpeg's concat demuxer makes of them: libx265 at 60000/1001 and 19001/317 fps in one time base (both orders, 60 frames of 60), libx265 at CRF 20 without then with `-maxrate 2M`, `hevc_nvenc` at QP 20 then at 40 Mb/s, MPEG-4 Part 2 encoded on 1 then 4 threads and the reverse (96 of 96). `hevc_nvenc` at QP 20 then 30 holds the same parameter sets and is merged.
+
+Limits: synthetic clips, linux/amd64, but for those of `hevc_nvenc` software encoders; a header changing inside a file but for the one above, and `.mov` files (which `concat` does not take) were not run.
 
 ## Minimum picture sizes
 
@@ -1918,7 +1999,7 @@ The four rates: the same packets for the 1,416 merged, the same refusals for the
 
 **Packets without a timestamp.** Matroska gives no presentation timestamp to a block before 0: the segment muxer with `-reset_timestamps 1` on the open-GOP streams above leaves 1 to 3 such packets per file but the first (HEVC), 2 per file but the first two (H.264), and a stream copy of the H.264 clip with `-output_ts_offset -0.2 -avoid_negative_ts disabled` 5 of 144. `concat` of either before the change failed inside ffmpeg (`Can't write packet with unknown timestamp`, exit status 234) on the first such packet, having written 22 packets (27,727 bytes), 47 packets, and 596 bytes, which it left behind; the change refuses them before anything is written (`3 of the 26 video packets of seg_01.mkv have no presentation timestamp …`), and removes the output an ffmpeg that fails wrote where no file was before it started.
 
-**Time bases.** The concat demuxer gives the output stream the time base of the first file (`copy_stream_props`, libavformat/concatdec.c) and the later files their packets' numbers as they are. The H.264 clip's video copied into MP4 at 1/100000 (`-video_track_timescale 100000`) and at ffmpeg's default 1/16000, merged: the second file's 144 packets on 5.881 s, status 0. Two MP4 files at 60000/1001 and 19001/317, at their default time bases 1/60000 and 1/19001: 30 of 60 packets on 0.484 s; both written at 1/1140060000, the merge contiguous and the same packets before and after the change (45 of its 60 frames decoded, with `ac-tex damaged` errors, before the change as after it: two MPEG-4 Part 2 encodes at those rates, whose headers were not compared). A file of 2 s of the clip with its AAC audio (the master build writing it at 1/100000) then the rest of its video alone (1/1000): the second file's packets on 1.983 s, status 0. The change refuses each of these, naming both files and both time bases.
+**Time bases.** The concat demuxer gives the output stream the time base of the first file (`copy_stream_props`, libavformat/concatdec.c) and the later files their packets' numbers as they are. The H.264 clip's video copied into MP4 at 1/100000 (`-video_track_timescale 100000`) and at ffmpeg's default 1/16000, merged: the second file's 144 packets on 5.881 s, status 0. Two MP4 files at 60000/1001 and 19001/317, at their default time bases 1/60000 and 1/19001: 30 of 60 packets on 0.484 s; both written at 1/1140060000, the merge contiguous and the same packets before and after the change (45 of its 60 frames decoded, with `ac-tex damaged` errors, before the change as after it: two MPEG-4 Part 2 encodes at those rates, whose headers count the time of a picture in other units, see [Files of a concat differing in their codec headers](#files-of-a-concat-differing-in-their-codec-headers)). A file of 2 s of the clip with its AAC audio (the master build writing it at 1/100000) then the rest of its video alone (1/1000): the second file's packets on 1.983 s, status 0. The change refuses each of these, naming both files and both time bases.
 
 Files holding no such packet, whose videos start as long after their files, merged before and after the change, `ffmpeg -map 0 -c copy -f framemd5` diffed: the same packets for Matroska H.264 segments (144 packets), the same with AAC audio (108), MP4 segments whose edit list starts their B-frames at 0 (144), FFV1 segments (144), and the segment muxer's closed-GOP H.264 and HEVC segments in Matroska and H.264 in MP4, mkvmerge splits of the H.264 clip with its AAC audio, `split`'s FFV1 segments and the segment muxer's libsvtav1 segments (144 each).
 
