@@ -413,8 +413,10 @@ var concatCommand = &cli.Command{
 				)
 			}
 		}
-		// The concat demuxer places no file before the start of the first one (see
-		// concatPlacementRefusal)
+		// The concat demuxer places no file before the start of the first one: a file whose place is
+		// before it by the rounding of the timestamps alone is placed on it (see
+		// concatHeldDurations), and one further before is refused (see concatPlacementRefusal)
+		segmentsDurations = concatHeldDurations(segmentsStats, segmentsDurations, gaps)
 		if err = concatPlacementRefusal(segmentsPaths, segmentsStats, segmentsDurations, gaps); err != nil {
 			return
 		}
@@ -976,7 +978,8 @@ func concatAfterOrBefore(offset time.Duration) string {
 // ffprobe gives no start, holding its video alone, starts at its first packet's timestamp after the
 // 0 the demuxer takes for the start of its file (see ffmpeg.VideoPacketCount.VideoStartInFile):
 // segments of 1 or 2 packets cut without -reset_timestamps from a stream whose first file starts
-// 83 ms after 0 lead there.
+// 83 ms after 0 lead there. A sum below 0 by the rounding of the timestamps alone is brought to 0
+// before (see concatHeldDurations).
 func concatPlacementRefusal(paths []string, stats []ffmpeg.FFProbeStats, durations, gaps []time.Duration) error {
 	var placed time.Duration // where the demuxer places the next file, to the microsecond it reads
 	for i := range durations {
