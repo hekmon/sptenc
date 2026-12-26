@@ -30,14 +30,15 @@ The measurements behind the quality, banding, search time, file size and disk sp
 26. [Hardware decoding against the software decode](#hardware-decoding-against-the-software-decode)
 27. [Segment durations at the concat](#segment-durations-at-the-concat)
 28. [A source cut between two keyframes at the remux](#a-source-cut-between-two-keyframes-at-the-remux)
-29. [Files of a concat holding packets before their start](#files-of-a-concat-holding-packets-before-their-start)
-30. [A declared frame rate against the frames' own](#a-declared-frame-rate-against-the-frames-own)
-31. [CRF against constant QP](#crf-against-constant-qp)
-32. [A lossless HEVC master against FFV1](#a-lossless-hevc-master-against-ffv1)
-33. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
-34. [PQ sources and the HDR models](#pq-sources-and-the-hdr-models)
-35. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
-36. [Chroma locations](#chroma-locations)
+29. [The start of a file at the remux](#the-start-of-a-file-at-the-remux)
+30. [Files of a concat holding packets before their start](#files-of-a-concat-holding-packets-before-their-start)
+31. [A declared frame rate against the frames' own](#a-declared-frame-rate-against-the-frames-own)
+32. [CRF against constant QP](#crf-against-constant-qp)
+33. [A lossless HEVC master against FFV1](#a-lossless-hevc-master-against-ffv1)
+34. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
+35. [PQ sources and the HDR models](#pq-sources-and-the-hdr-models)
+36. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
+37. [Chroma locations](#chroma-locations)
 
 ## Setup
 
@@ -1932,6 +1933,34 @@ The variant's figures come from `encode` built from it, run on those clips on 20
 The other sources starting on a keyframe, `0560782` against the change, `ffmpeg -map 0 -c copy -f framemd5` diffed: the same packets for every one: the sources of the variant's check above, made again with the same commands (329 packets here for the two whose video starts 123 ms after its AC-3 audio and for the pre-split directory), the MPEG-2 source in MPEG-PS cut without `-copyinkf` (354), the H.264 and libx265 sources with open GOPs (427 each), the RGB one (427), the MP4 sources with a cover first and last (428 each), the CRA copy (403), and the `remux` command given the Matroska source whose video starts 123 ms after its AC-3 audio and a libx265 new video starting 333.67 ms after its own FLAC audio (329).
 
 What the read of the first frame costs: `-frames:v 1` on the frame counter's decode, three runs each, on 30 s of 1080p 10-bit HEVC (`libx265 -preset ultrafast`, a keyframe every 240 frames, AAC audio), and on that clip copied from 3 s with `-copyinkf`, its first frame 7.01 s after its first packet: 0.04 to 0.08 s and 0.07 to 0.10 s (`/usr/bin/time`, 103 to 104 MB and 150 to 157 MB of resident memory), where decoding the whole cut took 0.31 s. Those durations come from the clock of this machine, which runs skewed (see [Setup](#setup)): indicative.
+
+## The start of a file at the remux
+
+Where the `remux` command and `encode` place the video against the streams kept of an original that starts with a stream they leave out, before and with the second output holding that start: see "The remux maps the stream each file starts with" in AGENTS.md.
+
+- **Machine:** the first one of [Setup](#setup) (AMD Ryzen 9 9950X3D, Linux under WSL2), ffmpeg's master build `N-130592-g2f9b44c128-20261223` and 9.0.2 (`n9.0.2-22-g46d8f462ee-20261001`), on 2026-12-26.
+- **Content:** 3 s of `testsrc2` at 320x180 and 24000/1001 fps (H.264 with two B-frames, MPEG-2 in MPEG-PS and AVI, Theora in Ogg), AC-3 or MP2 audio (Vorbis in Ogg), one packet of DVB subtitles, teletext or raw bytes, each stream moved by `-itsoffset` and copied into the container. The new video: the 72 frames alone, H.264 in Matroska, from 0.
+- **Comparison:** the shift of each frame from the source's frames as decoded less the shift of each audio or subtitle stream (`ffprobe`), in milliseconds; every packet of the output (`-f framemd5`) against the output before.
+
+| Original | Late before, master build | With the change, master build | Before, 9.0.2 | With the change, 9.0.2 |
+|---|---|---|---|---|
+| Audio 0.5 s after the video, MPEG-TS and M2TS | +494.667 | −0.003 | +494.667 | −0.333 |
+| The same, MPEG-PS and VOB (MP2) | +489.978 | −0.002 | +489.978 | −0.022 |
+| The same, Ogg | −0.458 to +0.500 | −0.458 to +0.500 | +496.875 to +497.833 | −0.458 to +0.500 |
+| Two audio streams, 0.7 and 0.3 s after the video, MPEG-TS | +289.977 to +289.978 | −0.003 to −0.002 | +289.667 to +289.978 | −0.333 to −0.022 |
+| A data stream 0.3 s before the video, the audio 0.2 s after it, MPEG-TS | +494.667 | −0.003 | +494.667 | −0.333 |
+| Teletext 0.3 s before the video, the audio 0.2 s after it, MPEG-TS | +194.667 | −0.003 | +194.667 | −0.333 |
+| A stream of an unknown type among them, five stream types, MPEG-TS | failed, exit status 234 | −0.003 | failed, exit status 234 | −0.333 |
+
+The other originals gave the same packets before and after, with both builds: audio 0.5 s after the video in Matroska, MP4, MOV and AVI, the video 0.123 s after the audio in those, MPEG-TS, M2TS and MPEG-PS, subtitles first, between and last in MPEG-TS and Matroska, no audio, two audio streams one of which starts the file, an MPEG-TS and a Matroska file cut between two keyframes with their audio first, a MOV file with a timecode track and an MP4 file with its cover listed first, their audio 0.5 s after their video.
+
+`encode` with `libx265` at the default settings (master build): the MPEG-TS source, the MPEG-PS one, an MPEG-TS source cut between two keyframes and a pre-split directory given the MPEG-TS source as `--original-file` came out 494.667, 489.978, 160.667 and 494.667 ms late before, 0.003 ms at most from their source with the change; the MPEG-TS source whose audio starts first, and the Matroska and MP4 ones whose video does, the same packets.
+
+The other ways, on the same originals: `-copyts` with each file moved by its own start, and the second output without `-t 0`, placed them alike. On two copies of the MPEG-TS source joined byte for byte (timestamps going back 3 s), the 94 audio packets of the second half were written on one timestamp with `-copyts`, 3 s after the join without `-t 0`, and one after the other with `-t 0`.
+
+What the first output holds meanwhile: an MPEG-TS file of 300 s and 224 MB, 8 AC-3 tracks at 640 kb/s, a data stream listed before the video whose first packet comes at 290 s and to which ffprobe gives the start of the file: 277 MB of memory at the peak of `remux` with that stream on the second output (9.0.2: 274), 39 MB with the video (37).
+
+What the second output reads: a MOV file of ProRes and AC-3 whose video starts first, 65.7 MB: 60.4 MB read by an ffmpeg copying its audio (`rchar` of `/proc/<pid>/io`), 7.1 MB without it.
 
 ## Files of a concat holding packets before their start
 

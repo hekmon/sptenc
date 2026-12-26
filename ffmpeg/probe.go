@@ -116,6 +116,12 @@ func (stats *FFProbeStats) VideoTrackSkippingCovers() (videoStream *FFProbeBinar
 	return nil
 }
 
+// unknownType tells whether a stream is of no media type ffmpeg knows: ffprobe gives it no codec
+// type, or "unknown".
+func (stream *FFProbeBinaryStream) unknownType() bool {
+	return stream.CodecType == "" || stream.CodecType == "unknown"
+}
+
 // AudioTrack returns the first audio stream from the probe results, or nil if none is found.
 func (stats *FFProbeStats) AudioTrack() (audioStream *FFProbeBinaryStream) {
 	for _, stream := range stats.Streams {

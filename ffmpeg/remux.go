@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -54,9 +55,9 @@ type RemuxSwapVideoConfig struct {
 	OriginalColor func(property, value string)
 	// DataStreamsLeftOut, when set, is called before ffmpeg starts with the data streams of the
 	// original, which the remux leaves out (see RemuxSwapVideo, its stream mapping): the timecode
-	// track of a MOV or an MP4 file, a data stream of an MPEG-TS file. Not called for an original
-	// holding none, nor for one that could not be probed, whose data streams are left out all the
-	// same.
+	// track of a MOV or an MP4 file, a data stream of an MPEG-TS file, a stream of no type ffmpeg
+	// knows. Not called for an original holding none, nor for one that could not be probed, whose
+	// data streams are left out all the same.
 	DataStreamsLeftOut func(streams []*FFProbeBinaryStream)
 	// SubtitlesToSubRip and SubtitlesLeftOut, when set, are called before ffmpeg starts with the
 	// subtitle streams of the original whose codec Matroska can not hold, which the remux converts
@@ -203,14 +204,20 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 		}
 		videoOffset = RemuxVideoOffset(originalStats, newStats)
 	}
-	if originalErr == nil && config.DataStreamsLeftOut != nil {
+	// the streams of the original of no type ffmpeg knows, its data streams aside: see the stream mapping
+	var unknownMaps []string
+	if originalErr == nil {
 		var data []*FFProbeBinaryStream
 		for _, stream := range originalStats.Streams {
-			if stream.CodecType == "data" {
+			switch {
+			case stream.CodecType == "data":
 				data = append(data, stream)
+			case stream.unknownType():
+				data = append(data, stream)
+				unknownMaps = append(unknownMaps, "-map", "-0:"+strconv.Itoa(stream.Index))
 			}
 		}
-		if len(data) > 0 {
+		if len(data) > 0 && config.DataStreamsLeftOut != nil {
 			config.DataStreamsLeftOut(data)
 		}
 	}
@@ -231,6 +238,13 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	args := []string{
 		"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
 		strconv.FormatFloat(float64(StatsPeriod)/float64(time.Second), 'f', -1, 64),
+	}
+	var startArgs []string
+	if originalErr == nil && newErr == nil {
+		startArgs = remuxStartArgs(originalStats, newStats)
+	}
+	if len(unknownMaps) > 0 || slices.ContainsFunc(newStats.Streams, (*FFProbeBinaryStream).unknownType) {
+		args = append(args, "-copy_unknown") // for -map 0 and startArgs: see the stream mapping below
 	}
 	// Inputs
 	args = append(args, "-i", config.OriginalFile)
@@ -259,12 +273,20 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	// it wrote a packet (ffmpeg 9.0.2 and its master build of 2026-12, N-130592: "Only audio,
 	// video, and subtitles are supported for Matroska.", exit status 234 under encode), which
 	// encode reached after its whole search. The caller is told which (DataStreamsLeftOut).
+	// So are the streams of no type ffmpeg knows, each by its index: MPEG-TS streams whose stream
+	// type names no codec and whose bytes are recognised as none (the private sections and the data
+	// carousels of a broadcast among them), which -map 0 refuses before anything is written
+	// ("Cannot map stream #0:2 - unsupported type.", exit status 234) unless -copy_unknown lets
+	// it take them, and which -map -0:<index> then takes back. -ignore_unknown would leave them out
+	// too, but such a stream can be the one the file starts with (see remuxStartArgs), which must be
+	// mapped there.
 	args = append(args,
 		"-map", "1:V", // video from encoded merge
 		"-map", "0", // all streams from original...
 		"-map", "-0:v", // ...except its video streams, covers included (see above)
 		"-map", "-0:d", // ...and its data streams, which Matroska can not hold (see above)
 	)
+	args = append(args, unknownMaps...)  // ...nor its streams of no known type (see above)
 	args = append(args, subtitleMaps...) // ...and its subtitles no conversion keeps (see RemuxSubtitle)
 	//// codecs
 	args = append(args, "-c:v", "copy")
@@ -296,6 +318,8 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	args = append(args, config.Tags...)
 	//// end with output
 	args = append(args, config.OutputFilePath)
+	//// a second output, of nothing, where a file starts with a stream left out of the first
+	args = append(args, startArgs...)
 	// Prepare command
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Remux with: %s", getPrintableCMDLine(FFMPEGBinary, args)))
@@ -585,9 +609,9 @@ func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, t
 //
 //   - A file whose cover ffmpeg lists before its video: the gap is the video's, read past the
 //     covers (FFProbeStats.VideoTrackSkippingCovers), the stream the remux maps.
-//   - A source whose audio starts after its video needs nothing: its video starts with its file,
-//     and the audio keeps its own gap, both being timestamps of the original (measured: the
-//     output of such a source was right before the delay existed).
+//   - A source whose audio starts after its video needs no delay: its video starts with its file,
+//     and the audio keeps its own gap, both being timestamps of the original, once ffmpeg counts
+//     the file from its start, which it does not by itself for every container (see remuxStartArgs).
 //   - A file that does not tell where it starts or where its video does (ffprobe's N/A) can not be
 //     compared: no delay, as before.
 //   - A first frame that could not be read (ffmpeg failed, said by RemuxSwapVideo's RuntimeError)
@@ -613,6 +637,113 @@ func RemuxVideoOffset(original, newVideo FFProbeStats) time.Duration {
 		return 0
 	}
 	return originalGap - newGap
+}
+
+// remuxStartArgs returns the second output RemuxSwapVideo gives ffmpeg, one that writes nothing, for
+// ffmpeg to count both files from the start their probes give, the one RemuxVideoOffset counts from:
+// "-map <file>:<index> -c copy -t 0 -f null -" for the stream each file starts with, where the first
+// output holds none starting so. Nil where it holds one of each file, which leaves the command as it
+// is without it.
+//
+// # WHY A STREAM THE OUTPUT DOES NOT HOLD IS MAPPED
+//
+// ffmpeg takes the start of an input off its timestamps, and for the containers whose timestamps can
+// jump (MPEG-TS and MPEG-PS among them) moves that start first to the earliest of the streams mapped
+// ("Correcting start time of Input #0 by 494667 us", at -loglevel verbose). The remux maps the
+// original without its video: where that starts first, the audio and the subtitles came out early by
+// the gap to the earliest of them, and the video late against them by as much. 3 s of 320x180 at
+// 24000/1001 in MPEG-TS whose AC-3 audio starts 494.667 ms after its video: every frame 494.667 ms
+// late, from the remux command and from encode, status 0; 489.978 ms in MPEG-PS with MP2 audio, and
+// the gap to the first of the streams kept where a stream left out starts the file (a data stream,
+// or the video before teletext subtitles). With that stream mapped, 0.003 ms at most, the clocks'
+// rounding, with ffmpeg 9.0.2 and its master build of 2026-12 (N-130592) alike.
+//
+// The new video file is held the same way: its video alone is mapped, and an MPEG-TS file whose
+// audio starts first would have its video counted from the video, where its gap is counted from the
+// file.
+//
+// # WHY NOT THE GAP COUNTED FROM THE EARLIEST STREAM MAPPED
+//
+// It needs to know which containers ffmpeg does so for, which no probe says, and the list changes
+// with the build: 9.0.2 moves the start of an Ogg file, the master build does not. Mapping the stream
+// the file starts with needs no list: a file whose start is mapped is not moved, whatever its
+// container.
+//
+// # WHY NOT -copyts
+//
+// With -copyts and each file moved by its own start (-itsoffset), no start depends on what is mapped
+// either, and it gave the same placements on every file whose timestamps do not jump. But it turns off
+// ffmpeg's correction of the jumps: the audio of two MPEG-TS files joined byte for byte, which encode
+// takes, its second half going back to the start of the first, had that whole half written on one
+// timestamp, the last of the first one, where the correction puts it after it.
+//
+// # WHY AN OUTPUT OF 0 SECONDS
+//
+// -t 0 ends the output on its first packet, so the packets of the stream mapped here take no part in
+// that correction, which is shared by the streams of a file: on those joined files, the video read to
+// its end there moved the audio of the second half 3 s later still, the video's own jump added to
+// the audio's, where the frames of the encode follow one another.
+//
+// # WHY THE VIDEO BEFORE ANOTHER STREAM STARTING WITH THE FILE
+//
+// ffprobe gives the start of the file to a stream whose first packet it did not meet, or that has
+// none. Mapped here, such a stream (a data stream listed before the video) kept this output waiting
+// for its first packet, and the first one, interleaving without a limit, kept in memory the audio
+// read meanwhile: 277 MB for 217 MB of audio over 5 minutes, where the video, whose packets are
+// there from the start, takes 39 MB.
+//
+// # LIMITS
+//
+//   - Reading an MP4 or a MOV file whose video starts before every stream kept, ffmpeg reads its
+//     video too, which it skips when nothing maps it (60.4 MB of a 65.7 MB ProRes file, 7.1 MB
+//     without): no probe tells that the start of such a file needs no holding.
+//   - An audio stream of an MPEG-TS file silent for more than 10 s, its packets missing, comes out
+//     without that hole, as before: ffmpeg takes it for a jump of the timestamps (its
+//     -dts_delta_threshold), and closes it so reading the whole file too.
+func remuxStartArgs(original, newVideo FFProbeStats) (args []string) {
+	startStream := func(stats FFProbeStats, mapped func(*FFProbeBinaryStream) bool) *FFProbeBinaryStream {
+		var start *FFProbeBinaryStream
+		var anyMapped bool
+		for _, stream := range stats.Streams {
+			gap, known := stats.StreamStartInFile(stream)
+			atStart := known && gap <= time.Microsecond // the precision ffprobe prints both with
+			switch {
+			case mapped(stream):
+				if atStart {
+					return nil
+				}
+				anyMapped = true
+			case atStart && stream.Disposition.AttachedPic == 0 && (start == nil || start.CodecType != "video" && stream.CodecType == "video"):
+				start = stream
+			}
+		}
+		if !anyMapped {
+			return nil // nothing of the file to place
+		}
+		return start
+	}
+	for i, stream := range []*FFProbeBinaryStream{
+		startStream(original, func(stream *FFProbeBinaryStream) bool {
+			switch stream.CodecType {
+			case "video", "data":
+				return false
+			case "subtitle":
+				return RemuxSubtitle(stream) != RemuxSubtitleLeftOut
+			}
+			return !stream.unknownType()
+		}),
+		startStream(newVideo, func(stream *FFProbeBinaryStream) bool {
+			return stream.CodecType == "video" && stream.Disposition.AttachedPic == 0
+		}),
+	} {
+		if stream != nil {
+			args = append(args, "-map", fmt.Sprintf("%d:%d", i, stream.Index))
+		}
+	}
+	if args == nil {
+		return nil
+	}
+	return append(args, "-c", "copy", "-t", "0", "-f", "null", "-")
 }
 
 // remuxVideoDelayArgs returns the output options RemuxSwapVideo gives the video of the output to
