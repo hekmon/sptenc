@@ -128,8 +128,15 @@ type ExtractCoverConfig struct {
 // A run copying every cover failed on the one ffmpeg could not write, and lost the others with it:
 // one run per cover costs one start each (a file holds a few) and a failure that cover alone.
 //
-// Not a long run: 0.020 s for a cover of an 81 MB Matroska file (the file in the page cache), so
-// no priority is asked for, as for the other short calls of this package (GetStreamsInfos).
+// # WHY FROM THE LAST SECOND OF THE FILE
+//
+// ffmpeg hands the cover over when it opens the file, and again after a seek, then reads the file to its
+// end, every packet of it discarded: 346 s for a cover of 115 kB in a film of 49 GiB, where it takes
+// 0.06 s from the last second (-sseof), the same bytes, both builds. A limit on the output (-frames:v 1,
+// -t) does not stop it: it is looked at on the next packet, and a cover has one.
+//
+// Not a long run then, so no priority is asked for, as for the other short calls of this package
+// (GetStreamsInfos).
 func ExtractCover(ctx context.Context, config ExtractCoverConfig) (cover Cover, err error) {
 	if config.File == "" {
 		return cover, errors.New("input path cannot be empty")
@@ -139,7 +146,7 @@ func ExtractCover(ctx context.Context, config ExtractCoverConfig) (cover Cover, 
 	}
 	cover = config.Cover
 	cover.Path = filepath.Join(config.Dir, fmt.Sprintf("cover_%d", cover.StreamIndex))
-	args := []string{"-y", "-loglevel", "error", "-nostdin", "-i", config.File,
+	args := []string{"-y", "-loglevel", "error", "-nostdin", "-sseof", "-1", "-i", config.File,
 		"-map", fmt.Sprintf("0:%d", cover.StreamIndex),
 		"-c", "copy",
 		"-f", "image2pipe",

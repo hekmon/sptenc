@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -140,7 +141,11 @@ func TestExtractCover(t *testing.T) {
 		}
 		out := t.TempDir()
 		for i, want := range tc.bytes {
-			cover, err := ExtractCover(ctx, ExtractCoverConfig{File: tc.file, Cover: covers[i], Dir: out})
+			var command string
+			cover, err := ExtractCover(ctx, ExtractCoverConfig{File: tc.file, Cover: covers[i], Dir: out, Debug: func(msg string) { command = msg }})
+			if !strings.Contains(command, " -sseof -1 -i ") {
+				t.Errorf("%s: want the file read from its last second alone, got: %s", tc.file, command)
+			}
 			if err != nil {
 				t.Errorf("%s: cover %d: %s", filepath.Base(tc.file), i, err)
 				continue

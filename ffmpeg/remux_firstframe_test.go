@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"math/big"
 	"os"
 	"os/exec"
@@ -60,8 +61,9 @@ func TestFirstFrameTime(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := stats.VideoTrack().StartTime, strconv.FormatFloat(tc.start.Seconds(), 'f', 6, 64); got != want {
-			t.Fatalf("%s: want its video to start at %s s, got %s", filepath.Base(tc.path), want, got)
+		// On the clock of the file: 10 µs with ffmpeg's master build of 2026-12, the millisecond with 9.0.2.
+		if start, err := strconv.ParseFloat(stats.VideoTrack().StartTime, 64); err != nil || math.Abs(start-tc.start.Seconds()) > 0.0005 {
+			t.Fatalf("%s: want its video to start at %s, got %s", filepath.Base(tc.path), tc.start, stats.VideoTrack().StartTime)
 		}
 		var commands []string
 		pts, known, err := FirstFrameTime(ctx, CountFramesConfig{Path: tc.path, Debug: func(msg string) { commands = append(commands, msg) }})
@@ -513,5 +515,24 @@ func TestRemuxSwapVideoKeyframeUnread(t *testing.T) {
 		if !strings.HasPrefix(said[i], want[i]) || !strings.Contains(said[i], "no packet listed") {
 			t.Errorf("runtime error %d: want %q and ffprobe's error, got %q", i+1, want[i], said[i])
 		}
+	}
+}
+
+// TestFirstFrameTimeMostlyUndecodable: the first frame of an MPEG-TS file whose video starts 12 s
+// after its audio, on packets that decode to no frame: ffmpeg's probe not reaching that video, the
+// parameter sets come with its first keyframe and every packet before it is a decoding error, more
+// than the share of errors ffmpeg ends with status 69 over.
+func TestFirstFrameTimeMostlyUndecodable(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	clip, cut := testCutClip(t, ctx, dir)
+	late := filepath.Join(dir, "late.ts")
+	if output, err := exec.CommandContext(ctx, FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-stream_loop", "3", "-i", clip,
+		"-itsoffset", "12", "-i", cut, "-map", "1:v", "-map", "0:a", "-c", "copy", "-copyinkf", "-max_interleave_delta", "0", late).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %s\n%s", err, output)
+	}
+	pts, known, err := FirstFrameTime(ctx, CountFramesConfig{Path: late})
+	if err != nil || !known || pts < 12*time.Second {
+		t.Errorf("want the time of its first keyframe, got %s (%t, %v)", pts, known, err)
 	}
 }

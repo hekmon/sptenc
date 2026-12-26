@@ -277,6 +277,8 @@ func TestEncodePreSplitOriginalDeclaredRate(t *testing.T) {
 	ctx := context.Background()
 	work := t.TempDir()
 	const warning = "WARNING: the frames of the original file last 41.708ms on average (23.976 fps) while it declares a frame rate of 29579/1215 fps (41.076ms a frame): segments holding them at that rate end 75.194ms early"
+	// ffmpeg 9.0.2 writes the original on a clock of the millisecond, its master build of 2026-12 of 10 µs
+	const warningMilliseconds = "WARNING: the frames of the original file last 41.706ms on average (23.9774 fps) while it declares a frame rate of 29579/1215 fps (41.076ms a frame): segments holding them at that rate end 74.904ms early"
 	for _, tc := range []struct {
 		rate string
 		warn bool
@@ -299,7 +301,9 @@ func TestEncodePreSplitOriginalDeclaredRate(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode: %v\n%s", err, log)
 			}
-			if tc.warn {
+			if tc.warn && strings.Contains(log, warningMilliseconds) {
+				requireInLog(t, log, warningMilliseconds, searchStartLine, false)
+			} else if tc.warn {
 				requireInLog(t, log, warning, searchStartLine, false)
 			} else if strings.Contains(log, "while it declares a frame rate of") {
 				t.Errorf("want nothing said of the declared rate, got\n%s", log)

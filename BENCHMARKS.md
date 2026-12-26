@@ -31,14 +31,18 @@ The measurements behind the quality, banding, search time, file size and disk sp
 27. [Segment durations at the concat](#segment-durations-at-the-concat)
 28. [A source cut between two keyframes at the remux](#a-source-cut-between-two-keyframes-at-the-remux)
 29. [The start of a file at the remux](#the-start-of-a-file-at-the-remux)
-30. [Files of a concat holding packets before their start](#files-of-a-concat-holding-packets-before-their-start)
-31. [A declared frame rate against the frames' own](#a-declared-frame-rate-against-the-frames-own)
-32. [CRF against constant QP](#crf-against-constant-qp)
-33. [A lossless HEVC master against FFV1](#a-lossless-hevc-master-against-ffv1)
-34. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
-35. [PQ sources and the HDR models](#pq-sources-and-the-hdr-models)
-36. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
-37. [Chroma locations](#chroma-locations)
+30. [Audio Matroska can not hold](#audio-matroska-can-not-hold)
+31. [Audio starting late in its file](#audio-starting-late-in-its-file)
+32. [A video starting late in its file](#a-video-starting-late-in-its-file)
+33. [Memory of the remux](#memory-of-the-remux)
+34. [Files of a concat holding packets before their start](#files-of-a-concat-holding-packets-before-their-start)
+35. [A declared frame rate against the frames' own](#a-declared-frame-rate-against-the-frames-own)
+36. [CRF against constant QP](#crf-against-constant-qp)
+37. [A lossless HEVC master against FFV1](#a-lossless-hevc-master-against-ffv1)
+38. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
+39. [PQ sources and the HDR models](#pq-sources-and-the-hdr-models)
+40. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
+41. [Chroma locations](#chroma-locations)
 
 ## Setup
 
@@ -2046,6 +2050,7 @@ The peak of the largest process of `remux` (`/usr/bin/time`), same machine, file
 - **Order of the packets:** the furthest a packet is written after one of a later time was 0.125 s on every row, before and after, and 0.123 s in the file mkvmerge v82.0 writes of the same streams; 0.23 s at most on the late tracks.
 - **What is written:** the same packets, bytes and times in every row (`-f framemd5`), both builds.
 - **Time:** the film of 120 s 0.8 s before, 0.7 after; of 360 s, 2.1 s after.
+- **A real film:** 2 h 14 min, 49 GiB on a Windows drive read under WSL2: TrueHD, AC-3 and E-AC-3, six subtitle tracks of which two forced, a cover; the new video 640 pixels wide, 1 Mb/s, the output 6.7 GB. Master build, one run each. 10.3 GB before, 68 MB after, the same 10,350,265 packets, times, order, tags and chapters. 911 s before, 1414 after: the read before the remux took 494 s of them. In both, 346 s went to the extraction of the cover, which read the whole film and takes 0.06 s since it starts from its last second.
 
 Other ways, on a film of 120 s with fonts, 369 MB before: `-max_interleave_delta` at ffmpeg's 10 s and nothing else, 78 to 81 MB, the video written up to 110 s after the audio of its time, with 37 lines of `Starting new cluster due to timestamp`. On 120 s beside 131 MB of PCM audio, a subtitle at 1 s alone: 492 MB with no limit, 70, 147 and 263 MB with 10, 30 and 60 s, the video up to 108, 88 and 58 s behind.
 

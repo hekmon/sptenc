@@ -770,6 +770,27 @@ func TestConcatRefusesMP4CutInsideAPicture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if count.FirstShownKnown && count.FirstShown == 42*time.Millisecond && count.FirstShortenedKnown && count.FirstShortened == 0 {
+		// The mov demuxer of ffmpeg 9.0.2 hides the picture the edit list starts inside, where the one of
+		// its master build of 2026-12 shows the rest of it: the next one is then shown whole, and the
+		// merges are right.
+		for _, dir := range []string{concatDir(t, whole, cuts[0]), concatDir(t, cuts[0], whole)} {
+			output, log, err := concatRun(t, dir)
+			if err != nil {
+				t.Fatalf("%s\n%s", err, log)
+			}
+			pts, _ := concatVideoTimestamps(t, ctx, output)
+			if len(pts) != 288 {
+				t.Errorf("%d video packets in the merge, want the 288 of both files", len(pts))
+			}
+			for k := 1; k < len(pts); k++ {
+				if step := new(big.Rat).Sub(pts[k], pts[k-1]); step.Cmp(big.NewRat(41, 1000)) < 0 || step.Cmp(big.NewRat(42, 1000)) > 0 {
+					t.Errorf("frame %d comes %s s after the one before it, want 41 or 42 ms", k, step.FloatString(6))
+				}
+			}
+		}
+		return
+	}
 	if !count.FirstShownKnown || count.FirstShown != 17*time.Millisecond {
 		t.Fatalf("the cut was meant to show its first picture for 17 ms, got %+v: the case is not made", count)
 	}
@@ -873,6 +894,12 @@ func TestConcatRefusesACutOfOnePicture(t *testing.T) {
 	count, err := ffmpeg.CountVideoPackets(ctx, ffmpeg.CountVideoPacketsConfig{Path: cut})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if count.Packets == 10 && count.Discarded == 10 {
+		// The mov demuxer of ffmpeg 9.0.2 hides that picture too, the edit list starting inside it, and
+		// gives the ten hidden ones one timestamp: refused for it.
+		concatRefused(t, concatDir(t, whole, cut, whole), "seg_02.mp4 presents two of its pictures 0.000 ms apart")
+		return
 	}
 	if count.FirstShownKnown || count.Packets != 10 || count.BeforeStart != 9 || !count.FirstShortenedKnown || count.FirstShortened != 25*time.Millisecond {
 		t.Fatalf("the cut was meant to present one picture, 25 ms taken off it, after 9 packets its edit list hides, got %+v: the case is not made", count)

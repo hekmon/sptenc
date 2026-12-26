@@ -193,6 +193,10 @@ func TestHEVCParameterSets(t *testing.T) {
 		for _, nal := range annexBNALUnits(sets) {
 			got = append(got, NewNALUnit(nal))
 		}
+		// ffmpeg 9.0.2 writes the three twice, its master build of 2026-12 once.
+		if len(got) == 2*len(want) && slices.EqualFunc(got[len(want):], want, NALUnit.SameBytes) {
+			got = got[:len(want)]
+		}
 		if !slices.EqualFunc(got, want, NALUnit.SameBytes) {
 			t.Errorf("%s: want the VPS, SPS and PPS of the decoder configuration record, got %+v", filepath.Base(path), got)
 		}

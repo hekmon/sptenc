@@ -157,6 +157,12 @@ func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFram
 		// the timestamps of the file, not brought to 0 by its start time (see FrameTimestamp)
 		args = append(args, "-copyts")
 	}
+	if config.Frames > 0 {
+		// A stream cut between two keyframes starts on packets that decode to nothing: read for its
+		// first frame alone, they are most of what is decoded, and ffmpeg, which wrote that frame,
+		// then ends with status 69 (its error rate over two thirds).
+		args = append(args, "-max_error_rate", "1")
+	}
 	input := config.Path
 	if config.CopiedIntoMatroska {
 		// the stream copy of copyArgs, read from the standard input
