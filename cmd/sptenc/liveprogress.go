@@ -1199,16 +1199,18 @@ func liveFinalVMAF(ctx context.Context, source, distorted string, videoStream *f
 // is printed, which is the case of an encode of a file, whose encodes are made of the original
 // file itself. durationsFromRate gives the new video's packets the duration of a frame at its rate
 // on the output's clock, for the merged encodes of encode alone (see
-// ffmpeg.RemuxSwapVideoConfig.NewVideoDurationsFromRate).
-func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputFile string, encodeToFLAC bool, tags ffmpeg.FFMEGTags,
+// ffmpeg.RemuxSwapVideoConfig.NewVideoDurationsFromRate). The bar runs twice where the tracks of the
+// original are read first, its name telling which: that read goes to files in tmpDir.
+func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputFile, tmpDir string, encodeToFLAC bool, tags ffmpeg.FFMEGTags,
 	expectedDuration time.Duration, newVideoName string, durationsFromRate, debug bool) (err error) {
 	var currentStats ffmpeg.ProgressStats
+	step := "   Remuxing | "
 	remuxBar := liveprogress.AddBar(
 		liveprogress.WithTotal(uint64(expectedDuration)),
 		liveprogress.WithRunes(fileProgressRunes),
 		liveprogress.WithSameAutoSizeInternalPadding(true, false),
 		liveprogress.WithPrependDecorator(func(bar *liveprogress.Bar) string {
-			return "   Remuxing | "
+			return step
 		}),
 		liveprogress.WithPrependTimeElapsed(liveprogress.BaseStyle()),
 		liveprogress.WithAppendPercent(liveprogress.BaseStyle()),
@@ -1220,7 +1222,7 @@ func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputF
 	defer liveprogress.RemoveBar(remuxBar)
 	progress := func(stats ffmpeg.ProgressStats) {
 		currentStats = stats
-		remuxBar.CurrentSet(uint64(stats.Time))
+		remuxBar.CurrentSet(uint64(max(0, stats.Time)))
 	}
 	var originalColor func(property, value string)
 	if newVideoName != "" {
@@ -1234,6 +1236,7 @@ func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputF
 		NewVideoFile:   newVideoFile,
 		OutputFilePath: outputFile,
 		EncodeToFLAC:   encodeToFLAC,
+		TempDir:        tmpDir,
 		Tags:           tags,
 		Debug: func(s string) {
 			if debug {
@@ -1243,8 +1246,15 @@ func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputF
 		RuntimeError: func(err error) {
 			printRuntimeError(ctx, liveprogress.Bypass(), "", err)
 		},
-		FFMPEGStatsReport: progress,
-		OriginalColor:     originalColor,
+		FFMPEGStatsReport: func(stats ffmpeg.ProgressStats) {
+			step = "   Remuxing | "
+			progress(stats)
+		},
+		TracksStatsReport: func(stats ffmpeg.ProgressStats) {
+			step = "   Reading the tracks | "
+			progress(stats)
+		},
+		OriginalColor: originalColor,
 		DataStreamsLeftOut: func(streams []*ffmpeg.FFProbeBinaryStream) {
 			fmt.Fprintln(liveprogress.Bypass(), dataStreamsLeftOutLine(streams))
 		},

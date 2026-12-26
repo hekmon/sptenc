@@ -36,6 +36,8 @@ var remuxCommand = &cli.Command{
 		"with mkvpropedit, which is then required: each keeps the file name, MIME type and\n" +
 		"description the original declares (an MP4 cover declares none: it is named cover.jpg,\n" +
 		"cover.png or cover.bmp after its format). Those of the new video file are not copied.\n" +
+		"The subtitles and the attachments of the original are first copied into a directory of\n" +
+		"--tmp-dir, removed when the remux ends, for the remux to read each in step with the video.\n" +
 		"The covers are copied into a directory of --tmp-dir, removed once they are added and\n" +
 		"kept with --debug or when a cover was not added (not when the run is interrupted).\n" +
 		"An interrupted run leaves no output file.\n" +
@@ -56,7 +58,7 @@ var remuxCommand = &cli.Command{
 		&cli.StringFlag{
 			Name:     tmpDirFlagName,
 			Aliases:  []string{"t"},
-			Usage:    "Directory for temporary working files (the covers of the original file)",
+			Usage:    "Directory for temporary working files (the subtitles, attachments and covers of the original file)",
 			Value:    os.TempDir(),
 			OnlyOnce: true,
 			// no validateTmpDir: it refuses the paths libvmaf can not open on Windows (non ASCII),
@@ -219,7 +221,7 @@ var remuxCommand = &cli.Command{
 		// Remux, the output removed when the run is interrupted from here on
 		defer func() { removeInterruptedOutput(ctx, err, outputPath) }()
 		start := time.Now()
-		if err = liveRemuxSwapVideo(ctx, originalPath, newVideoPath, outputPath,
+		if err = liveRemuxSwapVideo(ctx, originalPath, newVideoPath, outputPath, cmd.String(tmpDirFlagName),
 			encodeToFlac, nil, origStats.Format.Duration, "the new video",
 			false, // any file: a declared rate does not prove a Matroska video constant, and clearing the durations could replace real ones
 			cmd.Bool(debugFlagName)); err != nil {

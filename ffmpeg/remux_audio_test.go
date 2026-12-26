@@ -79,6 +79,20 @@ func TestRemuxAudioArgs(t *testing.T) {
 	if got := (&remuxAudio{streams: plan.streams, late: plan.late}).codecs(true); len(got) < 2 || !slices.Equal(got[:2], []string{"-c:a:2", "copy"}) {
 		t.Errorf("a late AC-3 stream beside PCM encoded to FLAC: got %q, want it copied", got)
 	}
+	// placed by its input where the streams are read apart, those numbered after it; the maps keep the
+	// order of the original
+	apart := plan
+	apart.placed = true
+	apart.apart = []remuxApart{{args: []string{"-i", "text.mkv"}, streams: map[*FFProbeBinaryStream]string{text: "s:0"}}}
+	if got, want := apart.inputs("in.ts"), slices.Concat([]string{"-bsf:i:0x104", placedBSF(12500 * time.Millisecond)}, plan.inputs("in.ts"), []string{"-i", "text.mkv"}); !slices.Equal(got, want) {
+		t.Errorf("the inputs, the late stream placed by its own: got %q, want %q", got, want)
+	}
+	if got, want := apart.codecs(false), append(flacArgs("a:0"), "-c:a:2", "pcm_f32le"); !slices.Equal(got, want) {
+		t.Errorf("the codecs, the late stream placed by its input: got %q, want %q", got, want)
+	}
+	if got, want := apart.maps(), strings.Fields("-map 0:1 -map 3:s:0 -map 2:i:0x104 -map 0:7"); !slices.Equal(got, want) {
+		t.Errorf("the maps, the subtitles read apart: got %q, want %q", got, want)
+	}
 	var first []int
 	for _, stream := range plan.firstInput(FFProbeStats{}).Streams {
 		first = append(first, stream.Index)
@@ -94,6 +108,18 @@ func TestRemuxAudioArgs(t *testing.T) {
 	original := FFProbeStats{Format: &FFProbeFormat{StartTime: "1.4"}, Streams: []*FFProbeBinaryStream{lpcm, ac4}}
 	if got, want := remuxStartArgs(original, FFProbeStats{}, ac4), strings.Fields("-map 0:6 -c copy -t 0 -f null -"); !slices.Equal(got, want) {
 		t.Errorf("the start of a file starting with audio left out: got %q, want %q", got, want)
+	}
+	// nor do subtitles read apart, which hold it for the output themselves when no other stream starts
+	// so, unless they hold no packet
+	text.StartTime = "1.4"
+	original.Streams = []*FFProbeBinaryStream{lpcm, text}
+	started := remuxAudio{streams: original.Streams, apart: apart.apart}
+	if got, want := started.startArgs(original, FFProbeStats{}), strings.Fields("-map 0:3 -c copy -t 0 -f null -"); !slices.Equal(got, want) {
+		t.Errorf("the start of a file starting with subtitles read apart: got %q, want %q", got, want)
+	}
+	started.empty = []*FFProbeBinaryStream{text}
+	if got := started.startArgs(original, FFProbeStats{}); got != nil {
+		t.Errorf("the start of a file given by subtitles without a packet: got %q, want nothing", got)
 	}
 }
 

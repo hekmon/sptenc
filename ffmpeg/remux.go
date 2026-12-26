@@ -38,11 +38,17 @@ type RemuxSwapVideoConfig struct {
 	// lack or encode differently.
 	OutputFilePath string
 	EncodeToFLAC   bool
-	Tags           FFMEGTags // tags to add, can be nil
+	// TempDir is where the subtitles and the attachments of the original are written before the remux,
+	// in a directory of their own removed when it ends (see readApart); the system's when empty.
+	TempDir string
+	Tags    FFMEGTags // tags to add, can be nil
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // non fatal errors
 	FFMPEGStatsReport func(stats ProgressStats)
+	// TracksStatsReport is given the progress of the read of the original that comes before the remux
+	// (see readApart), for an original that needs one.
+	TracksStatsReport func(stats ProgressStats)
 	// OriginalColor, when set, is called before ffmpeg starts for each of the color range, the
 	// matrix, the transfer and the primaries the output takes from the original's video because the
 	// new video declares none (see RemuxColorRange, RemuxColorSpace, RemuxColorTransfer and
@@ -256,6 +262,17 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 			config.AudioLeftOut(audio.refused, audio.silent)
 		}
 	}
+	// The streams that would hold back the others, read apart. Not from an original that could not be
+	// probed, whose streams are not known.
+	var apart bool
+	if originalErr == nil {
+		var removeApart func()
+		apart, removeApart, err = audio.readApart(ctx, config, originalStats, videoOffset)
+		defer removeApart()
+		if err != nil {
+			return
+		}
+	}
 	// Prepare
 	args := []string{
 		"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
@@ -263,15 +280,23 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	}
 	var startArgs []string
 	if originalErr == nil && newErr == nil {
-		startArgs = remuxStartArgs(audio.firstInput(originalStats), newStats, audio.refused...)
+		startArgs = audio.startArgs(originalStats, newStats)
 	}
 	if len(unknownMaps) > 0 || slices.ContainsFunc(newStats.Streams, (*FFProbeBinaryStream).unknownType) {
 		args = append(args, "-copy_unknown") // for -map 0 and startArgs: see the stream mapping below
 	}
 	// Inputs
 	args = append(args, "-i", config.OriginalFile)
+	if seconds := videoOffset.Truncate(time.Second); apart && seconds != 0 {
+		// The whole seconds of the delay on the input, for ffmpeg to read the new video in step with
+		// the others: it does not see the delay the output is given. The rest is given there, the
+		// clock of an input not holding it (see RemuxVideoOffset, WHY THE DELAY IS ADDED IN
+		// MICROSECONDS).
+		args = append(args, "-bsf:V", wholeSecondsBSF(int64(seconds/time.Second)))
+		videoOffset -= seconds
+	}
 	args = append(args, "-i", config.NewVideoFile)
-	args = append(args, audio.inputs(config.OriginalFile)...) // the audio starting late: see planRemuxAudio
+	args = append(args, audio.inputs(config.OriginalFile)...) // the audio starting late (see planRemuxAudio), and the streams read apart (see readApart)
 	//// stream mapping: video from the encoded merge, everything else from the original
 	// The video of the new video file, not the pictures attached to it (1:V, not 1:v): ffmpeg reads
 	// a cover (an image attached to a Matroska file, the covr atom of an MP4 file) as a video
@@ -303,7 +328,7 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	// it take them, and which -map -0:<index> then takes back. -ignore_unknown would leave them out
 	// too, but such a stream can be the one the file starts with (see remuxStartArgs), which must be
 	// mapped there.
-	if len(audio.late) == 0 {
+	if len(audio.late)+len(audio.apart) == 0 {
 		args = append(args,
 			"-map", "1:V", // video from encoded merge
 			"-map", "0", // all streams from original...
@@ -319,7 +344,11 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	}
 	//// codecs
 	args = append(args, "-c:v", "copy")
-	args = append(args, subtitleCodecs...) // copied, but those converted to SubRip (see RemuxSubtitle)
+	if apart {
+		args = append(args, audio.subtitleArgs()...) // converted already (see readApart)
+	} else {
+		args = append(args, subtitleCodecs...) // copied, but those converted to SubRip (see RemuxSubtitle)
+	}
 	args = append(args, "-c:t", "copy")
 	// the video of the output alone, the new video's: the other streams are not moved
 	args = append(args, remuxVideoDelayArgs(videoOffset, config.NewVideoDurationsFromRate)...)
@@ -342,9 +371,11 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	if colorPrimaries != "" {
 		args = append(args, "-color_primaries:v:0", colorPrimaries)
 	}
-	args = append(args,
-		"-max_interleave_delta", "0", // avoid '[matroska] Starting new cluster due to timestamp'
-	)
+	if !apart {
+		// a stream holding back the others: every packet waits for one of each, in memory, to be written
+		// in its place (see readApart, WHY STREAMS ARE READ APART)
+		args = append(args, "-max_interleave_delta", "0")
+	}
 	args = append(args, config.Tags...)
 	//// end with output
 	args = append(args, config.OutputFilePath)

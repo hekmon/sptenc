@@ -820,7 +820,7 @@ var encodeCommand = &cli.Command{
 				}
 				remuxPath = unchecked
 			}
-			if err = liveRemuxSwapVideo(ctx, originalFile, newVideo, remuxPath, encodeToFlac, generateTags(),
+			if err = liveRemuxSwapVideo(ctx, originalFile, newVideo, remuxPath, workingDir, encodeToFlac, generateTags(),
 				totalDuration, newVideoName,
 				true, // the merged encodes, or the stream carrying their dynamic metadata muxed at their timestamps: constant frame rate, Matroska (see ffmpeg.RemuxSwapVideoConfig.NewVideoDurationsFromRate)
 				cmd.Bool(debugFlagName)); err != nil {

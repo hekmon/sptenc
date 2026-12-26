@@ -217,9 +217,10 @@ func TestRemuxSwapVideoStart(t *testing.T) {
 		{"M2TS, video first", file("late.m2ts", video+"@0", ac3+"@0.5"), "", true},
 		{"MPEG-PS, video first", file("late.mpg", video+"@0", mp2+"@0.5"), "", true},
 		{"MPEG-TS, two audio streams after the video", file("two.ts", video+"@0", ac3+"@0.7", mp2+"@0.3"), "", true},
-		// one packet is too few for ffmpeg to tell where its stream starts: it takes the file's start, as ffprobe
-		{"MPEG-TS, subtitles between the video and the audio", file("sub.ts", video+"@0", ac3+"@0.5", subtitles+"@0.2"), "", false},
-		{"MPEG-TS, subtitles first", file("subfirst.ts", video+"@1.6", ac3+"@1.9", subtitles+"@0"), "", false},
+		// one packet is too few for ffmpeg to tell where its stream starts: it takes the file's start, as
+		// ffprobe. The subtitles are read from a file of their own, which holds no start of the original
+		{"MPEG-TS, subtitles between the video and the audio", file("sub.ts", video+"@0", ac3+"@0.5", subtitles+"@0.2"), "", true},
+		{"MPEG-TS, subtitles first", file("subfirst.ts", video+"@1.6", ac3+"@1.9", subtitles+"@0"), "", true},
 		{"MPEG-TS, teletext first", file("text.ts", video+"@0.3", ac3+"@0.5", teletext+"@0"), "", true},
 		{"MPEG-TS, data first", file("data.ts", video+"@0.3", ac3+"@0.5", data+"@0"), "", true},
 		{"MPEG-TS, a stream of no known type first", unknown, "", true},

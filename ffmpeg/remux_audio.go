@@ -49,6 +49,9 @@ type remuxAudio struct {
 	refused   []*FFProbeBinaryStream // left out: neither copied nor decoded
 	silent    []*FFProbeBinaryStream // left out: no sound ffmpeg can read
 	streams   []*FFProbeBinaryStream // the streams of the original, those its first probe missed added
+	apart     []remuxApart           // the inputs of the streams read apart (see readApart)
+	placed    bool                   // the late streams are placed by their inputs, and not by the output
+	empty     []*FFProbeBinaryStream // those of them without a packet, attachments included
 }
 
 // remuxLateAudio is an audio stream of the original file whose first packet ffmpeg does not meet when
@@ -120,9 +123,6 @@ func (late remuxLateAudio) input(path string) []string {
 //
 //   - The timestamps of a late stream are taken as the file holds them: in files joined whose
 //     timestamps jump before it, it is placed by its own.
-//   - The remux reads a late stream as if it started with the file, and keeps in memory as much of it
-//     as it starts late: 144 MB at its peak for AC-3 at 640 kb/s starting 480 s after the video, 100 MB
-//     at 60 s, whatever the size of the file.
 //   - A late subtitle stream of an MPEG-PS file is still not seen.
 func planRemuxAudio(ctx context.Context, config RemuxSwapVideoConfig, stats FFProbeStats) (plan remuxAudio, err error) {
 	plan.streams = slices.Clone(stats.Streams)
@@ -413,20 +413,33 @@ func (plan *remuxAudio) muxerTakes(ctx context.Context, config RemuxSwapVideoCon
 	return err == nil, nil
 }
 
-// inputs returns the inputs of the late streams, to follow the ones ffmpeg is given.
+// inputs returns the inputs of the late streams, then those of the streams read apart, to follow the
+// ones ffmpeg is given.
 func (plan *remuxAudio) inputs(path string) (args []string) {
 	for _, late := range plan.late {
+		if plan.placed {
+			args = append(args, "-bsf:i:"+late.stream.ID, placedBSF(late.start))
+		}
 		args = append(args, late.input(path)...)
+	}
+	for _, input := range plan.apart {
+		args = append(args, input.args...)
 	}
 	return
 }
 
-// specifier returns what -map names a stream of the original by: its index in the first input, or for
-// a late one its id in its own input, the late ones numbered from firstLate.
+// specifier returns what -map names a stream of the original by: its index in the first input, for a
+// late one its id in its own input, the late ones numbered from firstLate, or its name in the input
+// readApart gave it, those numbered from there on.
 func (plan *remuxAudio) specifier(stream *FFProbeBinaryStream, firstLate int) string {
 	for i, late := range plan.late {
 		if late.stream == stream {
 			return fmt.Sprintf("%d:i:%s", firstLate+i, stream.ID)
+		}
+	}
+	for i, input := range plan.apart {
+		if name, holds := input.streams[stream]; holds {
+			return strconv.Itoa(firstLate+len(plan.late)+i) + ":" + name
 		}
 	}
 	return "0:" + strconv.Itoa(stream.Index)
@@ -457,8 +470,8 @@ func (plan *remuxAudio) leftOutMaps() (args []string) {
 }
 
 // maps returns the options mapping the streams of the original the output holds one by one, in their
-// order. Needed for a late stream, which comes from an input of its own: mapped after a -map 0, it would
-// be the last track of the output whatever its place in the original.
+// order. Needed for a stream that comes from another input than the first: mapped after a -map 0, it
+// would be the last track of the output whatever its place in the original.
 func (plan *remuxAudio) maps() (args []string) {
 	for _, stream := range plan.streams {
 		if remuxKeeps(stream) && plan.holds(stream) {
@@ -481,7 +494,10 @@ func flacArgs(specifier string) []string {
 //
 // A late stream is placed by its first packet, wherever ffmpeg puts it: at the time it has in the
 // file. An offset given to its input (-itsoffset) places it as well up to 10 s, the jump beyond which
-// ffmpeg takes a timestamp for a discontinuity and closes it.
+// ffmpeg takes a timestamp for a discontinuity and closes it. It is placed on its input where the
+// streams of the remux are read apart (see readApart): ffmpeg then reads it in step with the others,
+// where placed on the output it is read as if it started with the file, and kept in memory for as long
+// as it starts late.
 func (plan *remuxAudio) codecs(encodeToFLAC bool) (args []string) {
 	n := 0
 	for _, stream := range plan.streams {
@@ -504,10 +520,9 @@ func (plan *remuxAudio) codecs(encodeToFLAC bool) (args []string) {
 			if encodeToFLAC && !strings.HasPrefix(string(stream.CodecName), "pcm_") {
 				args = append(args, "-c:"+specifier, "copy") // the caller asked for its PCM, not knowing of this one
 			}
-			placed := func(timestamp string) string {
-				return fmt.Sprintf("'if(eq(%[1]s,NOPTS),NOPTS,%[1]s-START%[1]s+%[2]d/(1000000*TB))'", timestamp, late.start.Microseconds())
+			if !plan.placed {
+				args = append(args, "-bsf:"+specifier, placedBSF(late.start))
 			}
-			args = append(args, "-bsf:"+specifier, "setts=pts="+placed("PTS")+":dts="+placed("DTS"))
 		}
 	}
 	return

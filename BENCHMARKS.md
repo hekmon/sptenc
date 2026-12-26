@@ -2000,20 +2000,29 @@ Looking for the track, on MPEG-TS and MPEG-PS files of 2.3 and 2.2 GB at 90 Mb/s
 
 ## Memory of the remux
 
-The peak of the largest process of `remux` (`/usr/bin/time`), same machine, master build (9.0.2 within 3 MB on the runs repeated). New video: MPEG-2 at 20 Mb/s, 327 MB for 120 s and 655 MB for 240 s; the original: a video of its own and AC-3 at 640 kb/s, and the track named.
+The peak of the largest process of `remux` (`/usr/bin/time`), same machine, files in the page cache. New video: MPEG-2 at 20 Mb/s, 163 MB for 60 s, 327 for 120 s, 983 for 360 s. The original: a small video, the tracks named (PCM in 5.1 at 6.9 Mb/s, AC-3 at 640 kb/s, a subtitle line every 3 s). Before: every track read from the original, the muxer waiting for each without a limit. After: the tracks that would hold the others back read apart. Master build; 9.0.2, run at 60 s, within 3 MB, and at 480 s.
 
-| Original | 120 s | 240 s |
-|---|---|---|
-| Matroska, MPEG-TS, no other track | 34 to 36 MB | 34 to 36 MB |
-| A subtitle or an audio track starting 4 s before the end, Matroska and MP4 | 45 to 54 MB | 58 to 66 MB |
-| The same audio track, MPEG-TS and MPEG-PS | 36 to 45 MB | 37 to 47 MB |
-| An audio track ending at 4 s, Matroska and MPEG-TS | 362 to 364 MB | 703 to 707 MB |
-| An audio track without a packet, Matroska | 373 MB | 715 MB |
-| An audio track without a packet, MPEG-TS | 36 MB | 36 MB |
+| Original | Before, 60 s | Before, 120 s | After, 60 s | After, 120 s | After, 360 s |
+|---|---|---|---|---|---|
+| Matroska, AC-3 alone | 34 MB | 34 MB | 35 MB | 34 MB | 34 MB |
+| Film: PCM, AC-3, subtitles, forced ones ending at 40 s | 106 MB | 328 MB | 71 MB | 72 MB | 73 MB |
+| The same without forced subtitles, two fonts | 112 MB | 169 MB | 68 MB | 68 MB | 69 MB |
+| PCM, one subtitle 10 s before the end | 101 MB | 153 MB | 67 MB | 67 MB | 68 MB |
+| PCM, AC-3 ending at 4 s | 234 MB | 450 MB | 70 MB | 71 MB | 72 MB |
+| PCM, an audio track without a packet | 248 MB | 464 MB | 79 MB | 80 MB | 80 MB |
+| MP4: two AC-3, subtitles, forced ones | 92 MB | 268 MB | 64 MB | 65 MB | 66 MB |
+| MP4: two AC-3, one ending at 4 s | 192 MB | 363 MB | 64 MB | 65 MB | 65 MB |
+| MPEG-TS: two AC-3 | 36 MB | 36 MB | 36 MB | 36 MB | 36 MB |
+| MPEG-TS: two AC-3, one ending at 4 s | 193 MB | 364 MB | 65 MB | 65 MB | 67 MB |
 
-Unchanged by the search for late audio, but for the MPEG-TS and MPEG-PS files it makes remux. A track of an MPEG-TS file starting late, AC-3 at 640 kb/s to the end of 960 s: 35 MB from 0.5 s, 100 MB from 60 s, 118 from 240 s, 144 from 480 s.
+- **Longer:** the film of 480 s with two fonts, 1702 MB before and 84 after (1701 and 83 with 9.0.2); an MPEG-TS audio track starting at 240 s of 480, 119 and 95 MB, and 96 to 97 after for one starting at 240 s of 960 and of 1920 s, and at 960 s of 1920.
+- **Tracks starting late, 240 s:** a subtitle 255 MB before, 68 after; an audio track 242 and 55.
+- **Many tracks, 240 s:** 32 text subtitle tracks, 54 MB; four Blu-ray subtitle tracks of 29 MB each, 63 MB.
+- **Order of the packets:** the furthest a packet is written after one of a later time was 0.125 s on every row, before and after, and 0.123 s in the file mkvmerge v82.0 writes of the same streams; 0.23 s at most on the late tracks.
+- **What is written:** the same packets, bytes and times in every row (`-f framemd5`), both builds.
+- **Time:** the film of 120 s 0.8 s before, 0.7 after; of 360 s, 2.1 s after.
 
-On 120 s beside 131 MB of PCM audio, a subtitle at 1 s alone: 492 MB. With `-max_interleave_delta` at 10, 30 and 60 s in place of 0: 70, 147 and 263 MB, the video written up to 108, 88 and 58 s after the audio of its time. With that subtitle track read from an input of its own and 10 s: 73 MB, no packet more than 0.12 s behind; 74 MB for an audio track ending at 4 s read so.
+Other ways, on a film of 120 s with fonts, 369 MB before: `-max_interleave_delta` at ffmpeg's 10 s and nothing else, 78 to 81 MB, the video written up to 110 s after the audio of its time, with 37 lines of `Starting new cluster due to timestamp`. On 120 s beside 131 MB of PCM audio, a subtitle at 1 s alone: 492 MB with no limit, 70, 147 and 263 MB with 10, 30 and 60 s, the video up to 108, 88 and 58 s behind.
 
 ## Files of a concat holding packets before their start
 

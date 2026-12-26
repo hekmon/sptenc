@@ -141,3 +141,53 @@ func TestRemuxConvertsMovText(t *testing.T) {
 		t.Errorf("the output's subtitles hold\n%q (language %q)\nwant\n%q (language \"eng\")", cues, language, movTextCues)
 	}
 }
+
+// TestRemuxTracksInTmpDir runs the remux command and encode (libx265) for real on an MP4 source holding
+// a mov_text subtitle stream, with --debug: its tracks are read first, once, into a directory made
+// under --tmp-dir, in the working directory of the run for encode, which is not left there even though
+// --debug keeps that one; and the remux waits for no stream without a limit.
+func TestRemuxTracksInTmpDir(t *testing.T) {
+	encodeTools(t)
+	clip := cutsClip(t, 24, map[int]byte{12: 255})
+	source := movTextSource(t, clip)
+	for _, command := range []string{"remux", "encode"} {
+		t.Run(command, func(t *testing.T) {
+			work, temporary := t.TempDir(), t.TempDir()
+			args := []string{"--" + debugFlagName, command, "--" + tmpDirFlagName, temporary}
+			if command == "remux" {
+				args = append(args, source, clip)
+			} else {
+				args = append(args, "--"+encoderFlagName, string(ffmpeg.HEVCEncoderLibx265), "--"+statsCacheDirFlagName, filepath.Join(work, "cache"),
+					"--"+cacheProfileFlagName, "test", source)
+			}
+			log, err := runSptenc(t, []string{sptencBrightnessScorerEnv + "=1"}, append(args, filepath.Join(work, "output.mkv"))...)
+			if err != nil {
+				t.Fatalf("%s: %s\n%s", command, err, log)
+			}
+			var read, remux []string
+			for line := range strings.Lines(log) {
+				if strings.HasPrefix(line, "DEBUG: Read the tracks of the original apart with: ") {
+					read = append(read, line)
+				}
+				if strings.HasPrefix(line, "DEBUG: Remux with: ") {
+					remux = append(remux, line)
+				}
+			}
+			if len(read) != 1 || !strings.Contains(read[0], " "+temporary+string(filepath.Separator)) || !strings.Contains(read[0], "sptenc-remux-") {
+				t.Errorf("want the tracks read once into a directory of %s, got %q", temporary, read)
+			}
+			if len(remux) != 1 || strings.Contains(remux[0], "-max_interleave_delta") {
+				t.Errorf("want one remux, without -max_interleave_delta, got %q", remux)
+			}
+			err = filepath.WalkDir(temporary, func(path string, _ os.DirEntry, err error) error {
+				if strings.HasPrefix(filepath.Base(path), "sptenc-remux-") {
+					t.Errorf("%s is left", path)
+				}
+				return err
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}

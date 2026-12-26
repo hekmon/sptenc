@@ -21,6 +21,7 @@ const (
 	fakeFFmpegEnv       = "SPTENC_TEST_FAKE_FFMPEG"
 	fakeFFmpegPathEnv   = "SPTENC_TEST_FAKE_FFMPEG_PATH"
 	fakeFFmpegStderrEnv = "SPTENC_TEST_FAKE_FFMPEG_STDERR"
+	fakeFFmpegPeaksEnv  = "SPTENC_TEST_FAKE_FFMPEG_PEAKS"
 )
 
 // The fakes, the values of fakeFFmpegEnv.
@@ -75,6 +76,14 @@ const (
 	// on its standard error and exits with status 3 once that ffmpeg has ended with status 0: a copy
 	// failing after it wrote its whole stream, which the count read to its end.
 	fakeFFmpegCopyFails = "copy-fails"
+	// fakeFFmpegPeak runs the ffmpeg at the path given with its arguments, its standard streams and its
+	// exit status, and adds a line to the file of fakeFFmpegPeaksEnv: its largest resident memory, in kB
+	// (peakMemory).
+	fakeFFmpegPeak = "peak"
+	// fakeFFmpegTracksFail does the same without that line, but when its arguments are those of the read
+	// of the tracks of an original before its remux (their packet of silence), where it exits with
+	// status 3.
+	fakeFFmpegTracksFail = "tracks-fail"
 )
 
 // The files of fakeFFmpegPasses in its directory, and the frames it reports.
@@ -244,6 +253,29 @@ func runFakeFFmpeg(fake, path string, args []string) int {
 			return 3
 		}
 		return 0
+	case fakeFFmpegPeak, fakeFFmpegTracksFail:
+		if fake == fakeFFmpegTracksFail && slices.Contains(args, "anullsrc=r=8000:cl=mono:d=0.01") {
+			return 3
+		}
+		cmd := exec.Command(path, args...)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		err := cmd.Run()
+		if cmd.ProcessState == nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		if fake == fakeFFmpegPeak {
+			peaks, err := os.OpenFile(os.Getenv(fakeFFmpegPeaksEnv), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+			if err == nil {
+				_, err = fmt.Fprintln(peaks, peakMemory(cmd.ProcessState))
+				err = errors.Join(err, peaks.Close())
+			}
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
+		}
+		return cmd.ProcessState.ExitCode()
 	case fakeFFmpegPriority:
 		var priority processpriority.ProcessPriority
 		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
