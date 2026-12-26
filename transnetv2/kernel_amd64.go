@@ -5,16 +5,18 @@ package transnetv2
 import "golang.org/x/sys/cpu"
 
 // Neither AVX-512 nor AVX is on every CPU Go's amd64 port runs on: the AVX-512 kernel is used when
-// the CPU has AVX512F and AVX2 (every CPU with the first has the second), else the AVX kernel when
-// it has AVX, since every instruction of it is an AVX or general-purpose one (kernelAVX), else the
-// Go code, each feature counted only with the operating system saving its registers: cpu.X86.HasAVX
-// requires it of the vector registers by the very check cpu.X86.HasAVX2 requires, and
-// cpu.X86.HasAVX512F requires it of the opmask and ZMM registers besides. kernelName names the
-// kernel chosen, and AVX when none is, so that Kernel can say which kernel this CPU lacks: the one
-// a CPU without AVX would need first.
+// the CPU has AVX512F, since its instructions are AVX512F ones but for six VEX forms of plain AVX,
+// which every CPU with AVX512F has (kernelAVX512), else the AVX kernel when it has AVX, since every
+// instruction of it is an AVX or general-purpose one (kernelAVX), else the Go code, each feature
+// counted only with the operating system saving its registers: cpu.X86.HasAVX requires it of the
+// vector registers, and cpu.X86.HasAVX512F requires it of the opmask and ZMM registers besides.
+// AVX2 is not read: neither kernel uses an instruction of it (TestAVXKernelForms,
+// TestAVX512KernelForms), and every CPU with AVX512F has it anyway. kernelName names the kernel
+// chosen, and AVX when none is, so that Kernel can say which kernel this CPU lacks: the one a CPU
+// without AVX would need first.
 func init() {
 	switch {
-	case cpu.X86.HasAVX2 && cpu.X86.HasAVX512F:
+	case cpu.X86.HasAVX512F:
 		kernelAsm = kernelAVX512
 		kernelName = "AVX512"
 	case cpu.X86.HasAVX:
@@ -51,10 +53,11 @@ func kernelAVX(a, pb []float32, c [][]float32, k, j int)
 // fused multiply-add, no rounding override, no mask), into one accumulator starting at +0: the
 // operations of madd in kernelGo, on the same values in the same order, so the same bits. Its
 // vector instructions are AVX512F ones at 512 bits, but for the five VMOVUPS moving 16 bytes
-// through an X register and VZEROUPPER, VEX forms of plain AVX the dispatch permits, this kernel
-// being chosen on a CPU with AVX2 and AVX512F; the forms it may use are held by
+// through an X register and VZEROUPPER, VEX forms of plain AVX, which every CPU with AVX512F
+// has, this kernel being chosen on AVX512F alone; the forms it may use are held by
 // avx512KernelProblems, which refuses a mnemonic outside its lists, a mnemonic carrying a suffix,
-// a mask register, an encoded word and an X or Y register the kernel may not name there. It checks
+// a mask register, an encoded word, an X or Y register the kernel may not name there and the AVX2
+// forms of its mnemonics. It checks
 // no bound: a must hold len(c)/16 groups, pb k*4 floats and each row of c j+4 floats (kernel cuts
 // and checks them), and it reads and writes no float outside them.
 //

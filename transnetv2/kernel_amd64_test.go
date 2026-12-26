@@ -17,7 +17,7 @@ func init() {
 	if cpu.X86.HasAVX {
 		testedKernels = append(testedKernels, testedKernel{name: "kernelAVX", fn: kernelAVX, panels: 4, vectorPanels: 2})
 	}
-	if cpu.X86.HasAVX2 && cpu.X86.HasAVX512F {
+	if cpu.X86.HasAVX512F {
 		testedKernels = append(testedKernels, testedKernel{name: "kernelAVX512", fn: kernelAVX512, panels: 4, vectorPanels: 4})
 	}
 }
@@ -28,16 +28,19 @@ var withoutAVXTests = []string{"TestProbabilitiesSHA256", "TestProbabilitiesSHA2
 
 // TestWithoutAVX runs withoutAVXTests with go test in a process of its own whose GODEBUG holds
 // cpu.avx=off, cpu.avx2=off and cpu.avx512f=off, which golang.org/x/sys/cpu reads when it
-// initialises and which then reports none of the three: the init of kernel_amd64.go leaves kernelAsm
-// nil, the Go code computes every product, and each of the tests must pass, Kernel giving ("", "this
-// CPU has no AVX"). The three together, since the kernels are chosen on AVX512F with AVX2 and on
-// AVX: masking one of them leaves another kernel chosen, and this test is the one run of the Go code
-// on amd64. It is the CPU of the test with the features masked from the package, not a CPU lacking
-// them: the instructions the Go code runs are the same, which is what the bits depend on, and the
-// real run of the Go code is the build without kernels (TestFallback). The child is given the time
-// this test has left (childTimeout). Needs the go command in the PATH. Skips in short mode: that run
-// then leaves the Go code on amd64 unchecked with the vector features masked, its bits and Kernel's
-// answer for a CPU without AVX.
+// initialises and which then reports none of the three: the init of kernel_amd64.go leaves
+// kernelAsm nil, the Go code computes every product, and each of the tests must pass, Kernel giving
+// ("", "this CPU has no AVX"). AVX and AVX512F together, since the kernels are chosen on AVX512F
+// and on AVX: masking one of them leaves the other kernel chosen (cpu.avx=off alone leaves AVX512F
+// reported, golang.org/x/sys/cpu masking each feature on its own), and this test is the one run of
+// the Go code on amd64. AVX2 is masked with them though the init does not read it, so that the
+// features the package is shown are those of a CPU without AVX, which has no AVX2 either: left
+// reported, the masked CPU would have AVX2 without AVX, which no CPU has. It is the CPU of the test
+// with the features masked from the package, not a CPU lacking them: the instructions the Go code
+// runs are the same, which is what the bits depend on, and the real run of the Go code is the build
+// without kernels (TestFallback). The child is given the time this test has left (childTimeout).
+// Needs the go command in the PATH. Skips in short mode: that run then leaves the Go code on amd64
+// unchecked with the vector features masked, its bits and Kernel's answer for a CPU without AVX.
 func TestWithoutAVX(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short mode: the tests with AVX, AVX2 and AVX512F masked are not run; run without -short")
@@ -82,8 +85,8 @@ var withoutAVX512Tests = []string{"TestProbabilitiesSHA256", "TestProbabilitiesS
 // AVX512F, AVX and AVX2 left as they are: the init of kernel_amd64.go chooses kernelAVX, which
 // computes the products of the network, and each of the tests must pass, Kernel giving ("AVX", "")
 // and TestKernelEqualsGo testing kernelAVX and not kernelAVX512. It is the CPU of the test with
-// AVX512F masked from the package, not a CPU lacking it. Skips on a CPU without AVX2 and AVX512F,
-// where the tests of the package run the code it would choose already. The child is given the time
+// AVX512F masked from the package, not a CPU lacking it. Skips on a CPU without AVX512F, where the
+// tests of the package run the code it would choose already. The child is given the time
 // this test has left (childTimeout). Needs the go command in the PATH. Skips in short mode: that run
 // then leaves the AVX kernel unchecked on a CPU that has AVX-512, its bits, its results against
 // kernelGo and Kernel's answer.
@@ -91,8 +94,8 @@ func TestWithoutAVX512(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short mode: the tests with AVX-512 masked are not run; run without -short")
 	}
-	if !cpu.X86.HasAVX2 || !cpu.X86.HasAVX512F {
-		t.Skipf("this CPU has not both AVX2 and AVX512F (AVX2 %t, AVX512F %t): the tests of the package run what masking AVX512F would choose", cpu.X86.HasAVX2, cpu.X86.HasAVX512F)
+	if !cpu.X86.HasAVX512F {
+		t.Skip("this CPU has no AVX512F: the tests of the package run what masking AVX512F would choose")
 	}
 	goCmd, err := exec.LookPath("go")
 	if err != nil {
