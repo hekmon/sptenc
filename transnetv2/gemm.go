@@ -73,7 +73,7 @@ var kernelName string
 
 // Kernel tells which code computes the network's matrix products in this process, as kernel
 // dispatches them: the name of the assembly kernel when kernelAsm holds one (NEON on arm64; on amd64
-// AVX512 on a CPU that has AVX2 and AVX512F, AVX on one that has AVX without both of those), else
+// AVX512 on a CPU that has AVX512F, AVX on one that has AVX without AVX512F), else
 // the reason the Go code computes them alone: the CPU lacks the instructions of the kernel it would
 // need (an amd64 CPU without AVX), or the build holds no kernel for the architecture. Exactly one of
 // the two is not empty. All give the same bits; the Go code is slower (BENCHMARKS.md, TransNetV2's

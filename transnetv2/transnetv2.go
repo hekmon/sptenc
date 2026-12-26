@@ -34,9 +34,13 @@
 // detection in Go alone on an Apple M4 Max (CPU profile of BenchmarkDetect, BENCHMARKS.md,
 // TransNetV2's speed: the spatial convolutions 87%, the temporal ones 10%). Their whole groups of 4
 // panels are computed by kernelNEON (kernel_arm64.s) on arm64; on amd64 by kernelAVX512
-// (kernel_avx512_amd64.s) on a CPU that has AVX2 and AVX512F, else by kernelAVX (kernel_amd64.s) on
-// a CPU that has AVX, as golang.org/x/sys/cpu reports them; the rest, and every product on the
+// (kernel_avx512_amd64.s) on a CPU that has AVX512F, else by kernelAVX (kernel_amd64.s) on a CPU
+// that has AVX, as golang.org/x/sys/cpu reports them; the rest, and every product on the
 // architectures without a kernel and on an amd64 CPU without AVX, by kernelGo, their Go reference.
+// The gate of kernelAVX512 is AVX512F alone: its instructions are AVX512F ones at 512 bits but for
+// six VEX forms of plain AVX, which every CPU with AVX512F has, and none is an AVX2 one, which
+// TestAVX512KernelForms holds; it was AVX2 and AVX512F until 2026-12-26, AVX2 a leftover of the
+// time the AVX kernel was gated on it.
 // The gate of kernelAVX is AVX and not AVX2 because every instruction of it is an AVX or a
 // general-purpose one: every form it uses was classified against the Intel instruction set
 // reference (325383-057US), read through the instruction table of golang.org/x/arch, and
@@ -63,16 +67,17 @@
 // instruction in the disassembly or among the encoded ones, no instruction left undecoded on
 // amd64), TestAVX512KernelForms (the AVX-512 kernel written with listed AVX512F, AVX and
 // general-purpose instructions alone, its AVX-512 forms at 512 bits, without rounding override nor
-// mask, no X or Y register but the lane of a 512-bit form or a VEX form numbered below 16, the
-// refusals on literal texts), TestKernelReadingsShareTheirMechanics (both readings of an amd64
-// kernel's source refusing the mechanics they share), TestAVXKernelForms (the AVX kernel written
-// with listed AVX and general-purpose instructions alone, no operand naming a ZMM or a mask
-// register nor an X or Y register numbered 16 or above (EVEX, which needs AVX-512), no register
-// form of VBROADCASTSS, no macro and no jump leaving that text, the refusals on literal texts so
-// that they are checked on any architecture),
+// mask, no X or Y register but the lane of a 512-bit form or a VEX form numbered below 16, no VEX
+// form of AVX2, the refusals on literal texts), TestKernelReadingsShareTheirMechanics (both
+// readings of an amd64 kernel's source refusing the mechanics they share), TestAVXKernelForms (the
+// AVX kernel written with listed AVX and general-purpose instructions alone, no operand naming a
+// ZMM or a mask register nor an X or Y register numbered 16 or above (EVEX, which needs AVX-512),
+// no register form of VBROADCASTSS, no macro and no jump leaving that text, the refusals on
+// literal texts so that they are checked on any architecture),
 // TestKernelChosenOnce, TestKernelReported and TestKernelReportCases (what Kernel says, in both
 // builds), TestWithoutAVX (on amd64, the bits and what Kernel says with AVX, AVX2 and AVX512F
-// masked by GODEBUG, all three since masking one of them leaves another kernel chosen),
+// masked by GODEBUG: AVX and AVX512F since masking one of them leaves the other kernel chosen, AVX2
+// with them, unread by the dispatch, since a CPU without AVX has no AVX2 either),
 // TestWithoutAVX512 (on an amd64 CPU with AVX-512, the bits, what Kernel says and the AVX kernel
 // against kernelGo with AVX512F masked by GODEBUG=cpu.avx512f=off), and TestFallback, which runs
 // the tests of the bits, of the windows, of the weights and of the failures in the build tagged

@@ -104,9 +104,10 @@ var maskRegister = regexp.MustCompile(`(^|[^A-Za-z0-9_])K[0-7]($|[^A-Za-z0-9_])`
 // instruction (a leading c4 or c5) at the widths listed here, and each of the ten to an EVEX one (a
 // leading 62) at every width it has, VINSERTF64X4 and VEXTRACTF64X4 having none below 512 bits.
 // VPERMPS is the one of the eleven with no 128-bit form, VPERMPS X1, X2, X3 being "invalid
-// instruction", and its 256-bit VEX form is an AVX2 one, as is the register form of VBROADCASTSS,
-// where the memory form of that broadcast is AVX: both are allowed here, this kernel being chosen
-// on a CPU with AVX2 and AVX512F.
+// instruction", and its 256-bit VEX form is an AVX2 one, as is the register form of VBROADCASTSS
+// at either width, where the memory form of that broadcast is AVX: this map lists them as VEX
+// forms, which they are, and avx512AVX2Form refuses both, this kernel being chosen on AVX512F
+// alone.
 //
 // Why the widths matter: the feature an EVEX form needs follows its vector length (EVEX.L'L), so a
 // narrow EVEX form of an AVX512F instruction needs AVX512VL, which AVX512F does not imply. VMULPS
@@ -178,8 +179,8 @@ var (
 //
 // The five VMOVUPS of this kernel on X4 and X12 to X15 are the second condition: they assemble to
 // VEX instructions (VMOVUPS (R8)(DI*1), X4 is c4c178102438 and VMOVUPS X12, (R13)(SI*1) is
-// c4417811643500), plain AVX, which the dispatch permits, this kernel being chosen on a CPU with
-// AVX2 and AVX512F.
+// c4417811643500), plain AVX, which every CPU with AVX512F has, this kernel being chosen on AVX512F
+// alone.
 func avx512NarrowVectorRegister(mnemonic, operands string) (string, int) {
 	words := operandWord.FindAllString(operands, -1)
 	for _, word := range words {
@@ -205,6 +206,26 @@ func avx512NarrowVectorRegister(mnemonic, operands string) (string, int) {
 	return "", 0
 }
 
+// avx512AVX2Form tells whether a statement the register rule lets through is a VEX form of AVX2,
+// which the AVX-512 kernel may not hold: the dispatch chooses it on AVX512F alone, reading no AVX2.
+// Two of the forms avx512VEXRegisterWidths lists are AVX2 ones: VPERMPS at 256 bits
+// (VPERMPS Y1, Y2, Y3 is c4e26d16d9) and VBROADCASTSS reading a register into an X or a Y one
+// (VBROADCASTSS X1, Y2 is c4e27d18d1, VBROADCASTSS X1, X2 c4e27918d1), where the memory forms of
+// that broadcast are AVX (VBROADCASTSS (BX), Y2 is c4e27d1813, VBROADCASTSS (BX), X2 c4e2791813),
+// assembled with go tool asm, go1.27.4, GOOS=linux GOARCH=amd64. A statement naming a Z register is
+// a 512-bit form, AVX512F (VPERMPS Z1, Z2, Z3 is 62f26d4816d9, VBROADCASTSS X2, Z5 62f27d4818ea);
+// one naming an X or a Y register numbered 16 or above is EVEX and refused by the register rule
+// before this one is read.
+func avx512AVX2Form(mnemonic, operands string) bool {
+	for _, word := range operandWord.FindAllString(operands, -1) {
+		if m := vectorRegisterWord.FindStringSubmatch(word); m != nil && m[1] == "Z" {
+			return false
+		}
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(operands), ",")
+	return mnemonic == "VPERMPS" || mnemonic == "VBROADCASTSS" && vectorRegister.MatchString(strings.TrimSpace(first))
+}
+
 // avx512KernelProblems reads an assembly source and returns one line per form the AVX-512 kernel
 // may not use, each giving the line of source it was read on, and no line when every instruction is
 // one of the forms the kernel uses. It reads the text of function, from its TEXT line to the next
@@ -213,7 +234,8 @@ func avx512NarrowVectorRegister(mnemonic, operands string) (string, int) {
 // after the TEXT line's own is read too), a BYTE, WORD, LONG or QUAD directive (an encoded
 // instruction), a mnemonic carrying a suffix (no embedded rounding, no suppressed exceptions, no
 // zeroing), an X or Y register the kernel may not name, the form it makes needing AVX512VL and not
-// AVX512F alone (avx512NarrowVectorRegister), an operand naming an opmask register (K0 to K7, no
+// AVX512F alone (avx512NarrowVectorRegister), a VEX form of AVX2 (avx512AVX2Form: VPERMPS at 256
+// bits, VBROADCASTSS reading a register), an operand naming an opmask register (K0 to K7, no
 // merging), a jump whose target is not a label of that text, a RET carrying a target, which the
 // assembler turns into a jump to it, a mnemonic outside avx512Mnemonics and avx512OtherMnemonics,
 // and last an operand naming a symbol, which this kernel does nowhere: that refusal comes after the
@@ -316,6 +338,8 @@ func avx512KernelProblems(source, function string) []string {
 			problems = append(problems, fmt.Sprintf("%s: %s carries a suffix: %s", where, mnemonic, code))
 		case narrow != "":
 			problems = append(problems, fmt.Sprintf("%s: an operand naming %s, which makes this an EVEX instruction at %d bits, a form that needs AVX512VL and not AVX512F alone: %s", where, narrow, width, code))
+		case avx512AVX2Form(mnemonic, operands):
+			problems = append(problems, fmt.Sprintf("%s: the VEX form of %s, which needs AVX2 and not AVX512F alone: %s", where, mnemonic, code))
 		case maskRegister.MatchString(operands):
 			problems = append(problems, fmt.Sprintf("%s: a mask register operand: %s", where, code))
 		case strings.HasPrefix(mnemonic, "J") && !jumpTarget.MatchString(strings.TrimSpace(operands)):
@@ -341,9 +365,10 @@ func avx512KernelProblems(source, function string) []string {
 
 // TestAVX512KernelForms: the AVX-512 kernel uses the instructions of AVX512F listed in
 // avx512Mnemonics, general-purpose ones, jumps, VZEROUPPER and RET, in the widths AVX512F alone
-// gives them, so that a CPU with AVX2 and AVX512F runs it, and avx512KernelProblems refuses every
-// other form. Each refusal is a case of its own on a literal source, so that the check itself is
-// tested wherever the tests run, amd64 or not, and the last case is the text of
+// gives them and the VEX forms of plain AVX, so that a CPU with AVX512F runs it, the dispatch
+// reading nothing else, and avx512KernelProblems refuses every other form, the AVX2 forms of its
+// mnemonics included. Each refusal is a case of its own on a literal source, so that the check
+// itself is tested wherever the tests run, amd64 or not, and the last case is the text of
 // kernel_avx512_amd64.s, which must give no problem; every feature of avx512Mnemonics is AVX512F.
 // A form is a mnemonic with the kind and the width of its operands: the widths are refused by the
 // operands (an X or Y register whose form needs AVX512VL, a mask register), the rest by the lists.
@@ -359,11 +384,13 @@ func avx512KernelProblems(source, function string) []string {
 // another form before another function's text and at the end of the source, past a label, a blank
 // line and a comment, and a text holding no instruction. The cases of the narrow registers hold the
 // two conditions under which the kernel may name one (a lane of a 512-bit form, a VEX form at that
-// width below register 16) and the forms neither condition covers, two of which the reading
-// refuses with a reason that is not theirs: MOVQ X0, AX is a legacy SSE2 form and VPERMPS X1, X2,
-// X3 no form the assembler takes at all, each reported as an EVEX form needing AVX512VL
-// (avx512KernelProblems, where this is written), so what each case holds is the problem reported
-// and not a claim about the form.
+// width below register 16), the forms neither condition covers, and the VEX forms of AVX2 the
+// second condition lets through (VPERMPS at 256 bits, VBROADCASTSS reading a register into an X or
+// a Y one) beside the AVX memory forms of that broadcast and the 512-bit form of that permute,
+// which pass. Two of the forms neither condition covers the reading refuses with a reason that is
+// not theirs: MOVQ X0, AX is a legacy SSE2 form and VPERMPS X1, X2, X3 no form the assembler takes
+// at all, each reported as an EVEX form needing AVX512VL (avx512KernelProblems, where this is
+// written), so what each case holds is the problem reported and not a claim about the form.
 func TestAVX512KernelForms(t *testing.T) {
 	for mnemonic, feature := range avx512Mnemonics {
 		if feature != "AVX512F" {
@@ -418,7 +445,15 @@ store:
 			[]string{"line 2: an operand naming Y16, which makes this an EVEX instruction at 256 bits, a form that needs AVX512VL and not AVX512F alone: VADDPS Y1, Y2, Y16"}},
 		{"an X register numbered 16 or above", header + "\tVMOVUPS (R8), X16\n\tRET\n",
 			[]string{"line 2: an operand naming X16, which makes this an EVEX instruction at 128 bits, a form that needs AVX512VL and not AVX512F alone: VMOVUPS (R8), X16"}},
-		{"a Y register of an instruction whose VEX form is 256-bit alone", header + "\tVPERMPS Y1, Y2, Y3\n\tRET\n", nil},
+		{"a Y register of an instruction whose VEX form is 256-bit alone and AVX2", header + "\tVPERMPS Y1, Y2, Y3\n\tRET\n",
+			[]string{"line 2: the VEX form of VPERMPS, which needs AVX2 and not AVX512F alone: VPERMPS Y1, Y2, Y3"}},
+		{"the register form of a broadcast into a Y register", header + "\tVBROADCASTSS X1, Y2\n\tRET\n",
+			[]string{"line 2: the VEX form of VBROADCASTSS, which needs AVX2 and not AVX512F alone: VBROADCASTSS X1, Y2"}},
+		{"the register form of a broadcast into an X register", header + "\tVBROADCASTSS X1, X2\n\tRET\n",
+			[]string{"line 2: the VEX form of VBROADCASTSS, which needs AVX2 and not AVX512F alone: VBROADCASTSS X1, X2"}},
+		{"the memory form of a broadcast into a Y register", header + "\tVBROADCASTSS (BX), Y2\n\tRET\n", nil},
+		{"the memory form of a broadcast into an X register", header + "\tVBROADCASTSS 4(BX)(DI*1), X2\n\tRET\n", nil},
+		{"a permute at 512 bits", header + "\tVPERMPS Z1, Z2, Z3\n\tRET\n", nil},
 		{"an X register of an instruction whose VEX form is 256-bit alone", header + "\tVPERMPS X1, X2, X3\n\tRET\n",
 			[]string{"line 2: an operand naming X1, which makes this an EVEX instruction at 128 bits, a form that needs AVX512VL and not AVX512F alone: VPERMPS X1, X2, X3"}},
 		{"a general-purpose instruction naming a vector register", header + "\tMOVQ X0, AX\n\tRET\n",

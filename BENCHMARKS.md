@@ -1133,7 +1133,7 @@ Before the per-shot runs above, the episode of [Setup](#setup) was compared by s
 
 ## TransNetV2's speed
 
-The network's matrix products run in NEON assembly on arm64, in AVX-512 assembly on amd64 CPUs with AVX2 and AVX512F, in AVX assembly on amd64 CPUs that have AVX without both of those, and in Go elsewhere (see [TransNetV2](MANUAL.md#transnetv2)). What that changes was measured on an Apple M4 Max for the NEON kernel and on the AMD Ryzen 9 9950X3D of [Setup](#setup) for the AVX and the AVX-512 kernels, and what the fused multiply-adds they do not use would have given was measured on both. The sections below name that second kernel the AVX2 kernel, as it was named when they were measured: it was chosen on AVX2 until 2026-12-07, when the gate became AVX without one instruction of it changing, so its figures here are the AVX kernel's.
+The network's matrix products run in NEON assembly on arm64, in AVX-512 assembly on amd64 CPUs with AVX512F, in AVX assembly on amd64 CPUs that have AVX without AVX512F, and in Go elsewhere (see [TransNetV2](MANUAL.md#transnetv2)). What that changes was measured on an Apple M4 Max for the NEON kernel and on the AMD Ryzen 9 9950X3D of [Setup](#setup) for the AVX and the AVX-512 kernels, and what the fused multiply-adds they do not use would have given was measured on both. The sections below name that second kernel the AVX2 kernel, as it was named when they were measured: it was chosen on AVX2 until 2026-12-07, when the gate became AVX without one instruction of it changing, so its figures here are the AVX kernel's.
 
 ### NEON, Apple M4 Max
 
