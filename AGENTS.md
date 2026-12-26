@@ -412,6 +412,38 @@ What else:
 
 Limits: a stream ffmpeg fails to decode while converting it was not run, nor its effect on the remux; the codecs of the list are those of 9.0.2's table, so a codec a later muxer writes is converted or left out until the list follows; closed captions carried inside the video stream (A/53, not a track of their own) are no subtitle stream and are not handled here.
 
+### The remux converts the audio Matroska can not hold, and looks for the audio starting late (decided 2026-12-26, pending the owner's confirmation)
+
+Two kinds of audio failed the remux after the whole search, exit status 234, with ffmpeg's master build of 2026-12 (N-130592) and 9.0.2 alike: a codec its Matroska muxer refuses (`No wav codec tag found for codec pcm_bluray`, the LPCM of a Blu-ray's M2TS), and an MPEG-TS audio stream without a packet, or whose first one comes 9 s after the video or later (`sample rate not set`). In MPEG-PS such a late stream was missing from the output with status 0. `ffmpeg.planRemuxAudio` (`ffmpeg/remux_audio.go`) decides for each audio stream of the original, at the remux:
+- **Copied**, as before, when the muxer takes it.
+- **Converted without loss** when it does not and ffmpeg decodes it (`losslessAudioEncoder`): to FLAC for integers of 16 to 24 bits, to little-endian PCM (unsigned for 8 bits) for floats and integers of 8, 32 and 64 bits, which FLAC does not hold. The same samples, rate, channels, delay and holes (BENCHMARKS.md, Audio Matroska can not hold). FLAC and not PCM where both hold the samples: Matroska declares how many channels a PCM track has, not which, and a 3.0 or a 5.1(side) came back without its layout; it is also what `encode` makes of PCM already, `pcm_bluray` and `pcm_dvd` counting as PCM there since (`AllAudioTracksPCM`).
+- **Left out**, with a warning, when ffmpeg has no decoder for it either (AC-4 and MPEG-H 3D Audio in MP4, a codec it does not know). `encode` says it before the search too, of a file and of an `--original-file` (`warnAudioRefused`), while stopping the run loses nothing. Not refused: the output can hold everything else, and the original still holds that track.
+- **Left out**, with a line, when it holds no packet ffmpeg can read a parameter from: looked for through the whole file first.
+
+One line names the streams of each kind, by index, codec, language and title, as for the subtitles.
+
+The muxer is asked, not a list: `-map` of every audio stream, `-c copy -t 0 -f matroska -y` into the null device, 12 ms, then each stream alone only where it refuses. A list of what it takes would convert the codecs it misses, one of what it refuses would fail the remux on them, and the muxer takes most codecs of a WAV file besides its own. Not into a pipe: the AAC of an MPEG-TS file gives its parameters with its first packet, which the muxer takes only of a file it can come back in (refused into a pipe, taken into `/dev/null`, and into `NUL` by an ffmpeg 9.1 for Windows).
+
+A late stream (`findLate`): ffprobe, `GetStreamsInfos` with it, sees what the remux sees, a rate of 0 in MPEG-TS and no stream in MPEG-PS, so an MPEG-TS file with an audio stream of no rate, and every MPEG-PS file, is probed again whole (`GetStreamsInfosConfig.WholeFile`: `-fflags nobuffer`, 35 MB of memory and 0.8 to 1 s for 2.3 GB in the page cache). The stream found is read from an input of its own, opened at its first packet (`-skip_initial_bytes`, its offset by ffprobe, or by a reader of MPEG-PS packets written here, ffprobe listing none of a stream it did not know at the opening), mapped by its id at its place among the others, and placed at its time in the file by `setts`.
+
+Rejected:
+- A longer probe of the original by the remux itself: 2.3 GB of memory for a stream starting 200 s into a file of 90 Mb/s, and a lone audio stream 12 s late came out at 0, a jump of the timestamps to ffmpeg.
+- `-itsoffset` on the late input: closed as such a jump too beyond 10 s.
+- Refusing before the search a source holding such audio.
+
+Limits:
+- The remux reads a late stream as if it started with the file, and keeps as much of it as it starts late: 144 MB at the peak for AC-3 at 640 kb/s starting 480 s in, whatever the size of the file.
+- Every MPEG-PS original is read once more, whole, before the remux.
+- As before this change, ffmpeg's muxer holds the output until every stream has a packet to give (`-max_interleave_delta 0`): an audio or a subtitle stream that ends early keeps in memory all that follows it (706 MB for 655 MB of new video), as does a Matroska audio track without a packet; a track of a Matroska or an MP4 file that starts late keeps the audio before it (BENCHMARKS.md, Memory of the remux). A finite delta alone writes the audio 100 s ahead of the video.
+- An audio stream is placed by its own timestamps: after a jump of them between files joined, where they say. A late subtitle stream of an MPEG-PS file is still not seen, and an MPEG-TS video starting that late is placed as if it started with the file by `remux` (`encode` can not take it).
+- Reading the late input, ffmpeg can print an error or two of the decoder of another MP2 stream it starts in the middle of (`Header missing`): nothing is lost.
+- A codec that is not lossless keeps what its decoder gives (`evrc`, `adpcm_ima_qt`, `nellymoser`), in a larger track. What a track declares beside its samples (dynamic range, downmix) was not compared.
+- An MPEG-PS file given to `remux` as the new video can hold pictures without a presentation timestamp (MPEG-1 or MPEG-2 with B-frames beside audio), which the muxer refuses: the command fails at once (`Can't write packet with unknown timestamp`). `-fflags +genpts` gives MPEG-2 its timestamps back and wrote two pictures of an MPEG-1 one on one timestamp, status 0: not taken.
+
+Tests, with both builds: `ffmpeg.TestLosslessAudioEncoder` and `ffmpeg.TestRemuxAudioArgs` (literal streams), `ffmpeg.TestRemuxSwapVideoConvertsAudio` (seven codecs, a hole), `ffmpeg.TestRemuxSwapVideoAudioLeftOut` (sample entries rewritten to AC-4 and to an unknown one), `ffmpeg.TestRemuxSwapVideoLateAudio` (MPEG-TS, M2TS, MPEG-PS: order, place, samples), `TestEncodeConvertsBlurayAudio`, `TestEncodePreSplitAudioOfTheOriginal`, `TestRemuxAudio`, `TestAudioLines`, `TestAllAudioTracksPCM`. Seen failing with the plan not made, and with each of its pieces removed.
+
+**Implication:** a new audio codec needs nothing here. Do not probe a file longer on the remux's own input, nor give the late streams an offset there.
+
 ### Every command names the streams it reads
 
 ffmpeg picks the streams of an output given no `-map`: the video it ranks first (a stream flagged as the default one comes before the first one), and an audio stream whenever the output takes one, which the null output does. Three commands were left to it: two decoded an audio stream to throw it away, and the third took the layout of its output's streams from its first input:

@@ -66,6 +66,14 @@ type RemuxSwapVideoConfig struct {
 	// are then all copied.
 	SubtitlesToSubRip func(streams []*FFProbeBinaryStream)
 	SubtitlesLeftOut  func(streams []*FFProbeBinaryStream)
+	// AudioConverted, when set, is called before ffmpeg starts with the audio streams of the original
+	// whose codec Matroska can not hold, which the remux converts without loss. AudioLeftOut is called
+	// with those it leaves out: refused, of a codec ffmpeg can not decode either, and silent, holding
+	// no sound ffmpeg can read, an MPEG-TS stream without a packet for one (see planRemuxAudio). Not
+	// called for an original holding none, nor for one that could not be probed, whose audio is then
+	// all copied.
+	AudioConverted func(converted []RemuxAudioConversion)
+	AudioLeftOut   func(refused, silent []*FFProbeBinaryStream)
 	// NewVideoDurationsFromRate gives every packet of the new video the duration of a frame at its
 	// frame rate on the output's own clock, in place of the duration it was read with (see
 	// remuxVideoDelayArgs, WHY THE DURATIONS ARE CLEARED). For a new video of a constant frame rate
@@ -85,7 +93,9 @@ type RemuxSwapVideoConfig struct {
 // whose codec Matroska can not hold are converted to SubRip or left out (see
 // RemuxSubtitle). If EncodeToFLAC is
 // true, audio is re-encoded to FLAC with maximum compression; otherwise it is
-// copied as-is. The new video starts where the original's did against those
+// copied as-is, but for the streams whose codec Matroska can not hold, converted
+// without loss or left out, and those holding no sound (see planRemuxAudio). The
+// new video starts where the original's did against those
 // streams, the first frame of each read for it where its first packet is not a
 // keyframe, its first packet giving the start otherwise (see RemuxVideoOffset).
 // When ffmpeg fails, the output it left is removed.
@@ -234,6 +244,18 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	} else {
 		subtitleMaps, subtitleCodecs, _, _ = remuxSubtitleArgs(nil)
 	}
+	var audio remuxAudio
+	if originalErr == nil {
+		if audio, err = planRemuxAudio(ctx, config, originalStats); err != nil {
+			return
+		}
+		if len(audio.converted) > 0 && config.AudioConverted != nil {
+			config.AudioConverted(audio.converted)
+		}
+		if len(audio.refused)+len(audio.silent) > 0 && config.AudioLeftOut != nil {
+			config.AudioLeftOut(audio.refused, audio.silent)
+		}
+	}
 	// Prepare
 	args := []string{
 		"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
@@ -241,7 +263,7 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	}
 	var startArgs []string
 	if originalErr == nil && newErr == nil {
-		startArgs = remuxStartArgs(originalStats, newStats)
+		startArgs = remuxStartArgs(audio.firstInput(originalStats), newStats, audio.refused...)
 	}
 	if len(unknownMaps) > 0 || slices.ContainsFunc(newStats.Streams, (*FFProbeBinaryStream).unknownType) {
 		args = append(args, "-copy_unknown") // for -map 0 and startArgs: see the stream mapping below
@@ -249,6 +271,7 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	// Inputs
 	args = append(args, "-i", config.OriginalFile)
 	args = append(args, "-i", config.NewVideoFile)
+	args = append(args, audio.inputs(config.OriginalFile)...) // the audio starting late: see planRemuxAudio
 	//// stream mapping: video from the encoded merge, everything else from the original
 	// The video of the new video file, not the pictures attached to it (1:V, not 1:v): ffmpeg reads
 	// a cover (an image attached to a Matroska file, the covr atom of an MP4 file) as a video
@@ -280,14 +303,20 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	// it take them, and which -map -0:<index> then takes back. -ignore_unknown would leave them out
 	// too, but such a stream can be the one the file starts with (see remuxStartArgs), which must be
 	// mapped there.
-	args = append(args,
-		"-map", "1:V", // video from encoded merge
-		"-map", "0", // all streams from original...
-		"-map", "-0:v", // ...except its video streams, covers included (see above)
-		"-map", "-0:d", // ...and its data streams, which Matroska can not hold (see above)
-	)
-	args = append(args, unknownMaps...)  // ...nor its streams of no known type (see above)
-	args = append(args, subtitleMaps...) // ...and its subtitles no conversion keeps (see RemuxSubtitle)
+	if len(audio.late) == 0 {
+		args = append(args,
+			"-map", "1:V", // video from encoded merge
+			"-map", "0", // all streams from original...
+			"-map", "-0:v", // ...except its video streams, covers included (see above)
+			"-map", "-0:d", // ...and its data streams, which Matroska can not hold (see above)
+		)
+		args = append(args, unknownMaps...)         // ...nor its streams of no known type (see above)
+		args = append(args, subtitleMaps...)        // ...and its subtitles no conversion keeps (see RemuxSubtitle)
+		args = append(args, audio.leftOutMaps()...) // ...and its audio neither copied nor converted (see planRemuxAudio)
+	} else {
+		args = append(args, "-map", "1:V")
+		args = append(args, audio.maps()...) // the same streams, one by one
+	}
 	//// codecs
 	args = append(args, "-c:v", "copy")
 	args = append(args, subtitleCodecs...) // copied, but those converted to SubRip (see RemuxSubtitle)
@@ -295,10 +324,11 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 	// the video of the output alone, the new video's: the other streams are not moved
 	args = append(args, remuxVideoDelayArgs(videoOffset, config.NewVideoDurationsFromRate)...)
 	if config.EncodeToFLAC {
-		args = append(args, "-c:a", "flac", "-compression_level", strconv.Itoa(FLACCompressionMax), "-exact_rice_parameters", strconv.Itoa(FLACExactRiceParams))
+		args = append(args, flacArgs("a")...)
 	} else {
 		args = append(args, "-c:a", "copy")
 	}
+	args = append(args, audio.codecs(config.EncodeToFLAC)...) // but for those converted, and those starting late
 	//// container-level options (muxer behavior, metadata, color signaling)
 	if colorRange != "" {
 		args = append(args, "-color_range:v:0", colorRange)
@@ -639,6 +669,18 @@ func RemuxVideoOffset(original, newVideo FFProbeStats) time.Duration {
 	return originalGap - newGap
 }
 
+// remuxKeeps tells whether the output holds a stream of the original, going by its type and by its
+// codec, that of its audio aside (see planRemuxAudio).
+func remuxKeeps(stream *FFProbeBinaryStream) bool {
+	switch stream.CodecType {
+	case "video", "data":
+		return false
+	case "subtitle":
+		return RemuxSubtitle(stream) != RemuxSubtitleLeftOut
+	}
+	return !stream.unknownType()
+}
+
 // remuxStartArgs returns the second output RemuxSwapVideo gives ffmpeg, one that writes nothing, for
 // ffmpeg to count both files from the start their probes give, the one RemuxVideoOffset counts from:
 // "-map <file>:<index> -c copy -t 0 -f null -" for the stream each file starts with, where the first
@@ -700,7 +742,9 @@ func RemuxVideoOffset(original, newVideo FFProbeStats) time.Duration {
 //   - An audio stream of an MPEG-TS file silent for more than 10 s, its packets missing, comes out
 //     without that hole, as before: ffmpeg takes it for a jump of the timestamps (its
 //     -dts_delta_threshold), and closes it so reading the whole file too.
-func remuxStartArgs(original, newVideo FFProbeStats) (args []string) {
+//
+// audioLeftOut are the audio streams of the original the output does not hold.
+func remuxStartArgs(original, newVideo FFProbeStats, audioLeftOut ...*FFProbeBinaryStream) (args []string) {
 	startStream := func(stats FFProbeStats, mapped func(*FFProbeBinaryStream) bool) *FFProbeBinaryStream {
 		var start *FFProbeBinaryStream
 		var anyMapped bool
@@ -724,13 +768,7 @@ func remuxStartArgs(original, newVideo FFProbeStats) (args []string) {
 	}
 	for i, stream := range []*FFProbeBinaryStream{
 		startStream(original, func(stream *FFProbeBinaryStream) bool {
-			switch stream.CodecType {
-			case "video", "data":
-				return false
-			case "subtitle":
-				return RemuxSubtitle(stream) != RemuxSubtitleLeftOut
-			}
-			return !stream.unknownType()
+			return remuxKeeps(stream) && !slices.Contains(audioLeftOut, stream)
 		}),
 		startStream(newVideo, func(stream *FFProbeBinaryStream) bool {
 			return stream.CodecType == "video" && stream.Disposition.AttachedPic == 0

@@ -21,6 +21,11 @@ type GetStreamsInfosConfig struct {
 	// CountPackets reads every packet of the file to fill NbReadPackets on each stream
 	// (no decoding, the whole file is read).
 	CountPackets bool
+	// WholeFile looks for the streams and their parameters through the whole file, where ffprobe
+	// stops after 5 MB or some seconds: reading it whole when a stream never gives them, and always
+	// for an MPEG-PS file, which does not say how many it holds. The packets read are not kept in
+	// memory (-fflags nobuffer), so it does not go with CountPackets.
+	WholeFile bool
 	// Reporting
 	Debug        func(msg string)
 	RuntimeError func(err error) // non fatal errors
@@ -37,6 +42,10 @@ func GetStreamsInfos(ctx context.Context, config GetStreamsInfosConfig) (stats F
 	args := []string{"-loglevel", "error", "-print_format", "json", "-show_format", "-show_streams"}
 	if config.CountPackets {
 		args = append(args, "-count_packets")
+	}
+	if config.WholeFile {
+		// 1 TB and 1000 hours: beyond any file
+		args = append(args, "-fflags", "nobuffer", "-probesize", "1T", "-analyzeduration", "3600000M")
 	}
 	args = append(args, config.Path)
 	// Prepare command
@@ -290,8 +299,10 @@ const (
 	FormatQuickTime FormatName = "mov,mp4,m4a,3gp,3g2,mj2" // LongName: QuickTime / MOV
 	FormatAVI       FormatName = "avi"                     // LongName: AVI (Audio Video Interleaved)
 	// Audio
-	CodecAudioPCM    CodecName = "pcm_s16le" // LongName: PCM signed 16-bit little-endian
-	CodecAudioPCM24b CodecName = "pcm_s24le" // LongName: PCM signed 24-bit little-endian
+	CodecAudioPCM       CodecName = "pcm_s16le"  // LongName: PCM signed 16-bit little-endian
+	CodecAudioPCM24b    CodecName = "pcm_s24le"  // LongName: PCM signed 24-bit little-endian
+	CodecAudioPCMBluray CodecName = "pcm_bluray" // LongName: PCM signed 16|20|24-bit big-endian for Blu-ray media
+	CodecAudioPCMDVD    CodecName = "pcm_dvd"    // LongName: PCM signed 16|20|24-bit big-endian for DVD-Video media
 	// Video
 	CodecVideoMPEG1  CodecName = "mpeg1video"
 	CodecVideoMPEG2  CodecName = "mpeg2video"
@@ -309,6 +320,7 @@ const (
 // FFProbeBinaryStream holds metadata for a single stream within a media file.
 type FFProbeBinaryStream struct {
 	Index              int       `json:"index"`
+	ID                 string    `json:"id,omitempty"` // of the stream in its container, MPEG-TS, MPEG-PS and MP4 among them: "0x101"
 	CodecName          CodecName `json:"codec_name"`
 	CodecLongName      string    `json:"codec_long_name"`
 	Profile            string    `json:"profile,omitempty"`
@@ -361,6 +373,7 @@ type FFProbeBinaryStream struct {
 	Channels               int                            `json:"channels,omitempty"`
 	ChannelLayout          string                         `json:"channel_layout,omitempty"`
 	BitsPerSample          int                            `json:"bits_per_sample,omitempty"`
+	BitsPerRawSample       string                         `json:"bits_per_raw_sample,omitempty"` // of the samples themselves, 24 for 24 bits decoded into 32
 	DmixMode               string                         `json:"dmix_mode,omitempty"`
 	LtrtCmixlev            string                         `json:"ltrt_cmixlev,omitempty"`
 	LtrtSurmixlev          string                         `json:"ltrt_surmixlev,omitempty"`

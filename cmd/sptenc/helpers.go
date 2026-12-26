@@ -1937,14 +1937,32 @@ func hasAudioTracks(stats ffmpeg.FFProbeStats) bool {
 	return false
 }
 
+// warnAudioRefused says which audio streams of the file the output takes its audio from the remux will
+// leave out, Matroska not holding their codec and ffmpeg not decoding it (see ffmpeg.RemuxAudioRefused):
+// before the search, while stopping the run loses nothing. A warning and not a refusal: the output can
+// hold everything else, and the file still holds them. The error is a cancellation alone.
+func warnAudioRefused(ctx context.Context, w io.Writer, path string, stats ffmpeg.FFProbeStats, debug bool) error {
+	var debugFunc func(string)
+	if debug {
+		debugFunc = func(msg string) { fmt.Fprintf(w, "DEBUG: %s\n", msg) }
+	}
+	refused, err := ffmpeg.RemuxAudioRefused(ctx, path, stats, debugFunc)
+	if err == nil && len(refused) > 0 {
+		fmt.Fprintln(w, audioRefusedLine(refused, true))
+	}
+	return err
+}
+
 // AllAudioTracksPCM returns true if there is at least one audio stream in the given stats and
-// all of them are PCM encoded. A file without any audio is not "all PCM": there is nothing to
-// compress to FLAC, and saying otherwise to the user is misleading.
+// all of them are PCM encoded, that of a Blu-ray and of a DVD included. A file without any audio is
+// not "all PCM": there is nothing to compress to FLAC, and saying otherwise to the user is misleading.
 func AllAudioTracksPCM(stats ffmpeg.FFProbeStats) bool {
 	var audioTracks int
 	for _, stream := range stats.Streams {
 		if stream.CodecType == "audio" {
-			if stream.CodecName != ffmpeg.CodecAudioPCM && stream.CodecName != ffmpeg.CodecAudioPCM24b {
+			switch stream.CodecName {
+			case ffmpeg.CodecAudioPCM, ffmpeg.CodecAudioPCM24b, ffmpeg.CodecAudioPCMBluray, ffmpeg.CodecAudioPCMDVD:
+			default:
 				return false
 			}
 			audioTracks++

@@ -1254,6 +1254,17 @@ func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputF
 		SubtitlesLeftOut: func(streams []*ffmpeg.FFProbeBinaryStream) {
 			fmt.Fprintln(liveprogress.Bypass(), subtitlesLeftOutLine(streams))
 		},
+		AudioConverted: func(converted []ffmpeg.RemuxAudioConversion) {
+			fmt.Fprintln(liveprogress.Bypass(), audioConvertedLine(converted))
+		},
+		AudioLeftOut: func(refused, silent []*ffmpeg.FFProbeBinaryStream) {
+			if len(refused) > 0 {
+				fmt.Fprintln(liveprogress.Bypass(), audioRefusedLine(refused, false))
+			}
+			if len(silent) > 0 {
+				fmt.Fprintln(liveprogress.Bypass(), audioSilentLine(silent))
+			}
+		},
 		NewVideoDurationsFromRate: durationsFromRate,
 	})
 }
@@ -1292,6 +1303,47 @@ func subtitlesLeftOutLine(streams []*ffmpeg.FFProbeBinaryStream) string {
 	}
 	return "\tLeft out of the output, Matroska not holding " + what + ": the original file's " +
 		describeStreams("subtitle stream", streams, "language", "title")
+}
+
+// audioConvertedLine is the line saying which audio streams of the original file the remux converts
+// without loss, Matroska not holding their codec (see ffmpeg.RemuxAudioConversion): each described as
+// subtitlesToSubRipLine describes a subtitle stream, with what it is converted to. Printed before
+// ffmpeg runs.
+func audioConvertedLine(converted []ffmpeg.RemuxAudioConversion) string {
+	described := make([]string, len(converted))
+	for i, conversion := range converted {
+		described[i] = strings.TrimPrefix(describeStreams("audio stream", []*ffmpeg.FFProbeBinaryStream{conversion.Stream}, "language", "title"), "audio stream ") +
+			" to " + conversion.Encoder
+	}
+	what, kind := "its codec", "audio stream "
+	if len(converted) > 1 {
+		what, kind = "their codecs", "audio streams "
+	}
+	return "\tConverted without loss, Matroska not holding " + what + ": the original file's " + kind + strings.Join(described, ", ")
+}
+
+// audioRefusedLine is the line saying which audio streams of the original file the remux leaves out,
+// Matroska not holding their codec and ffmpeg not decoding it (see ffmpeg.RemuxAudioRefused). A
+// warning: the output lacks a sound the original has. planned for the line said before the search (see
+// warnAudioRefused).
+func audioRefusedLine(streams []*ffmpeg.FFProbeBinaryStream, planned bool) string {
+	when := "left"
+	if planned {
+		when = "to be left"
+	}
+	what := "its codec and ffmpeg not decoding it"
+	if len(streams) > 1 {
+		what = "their codecs and ffmpeg not decoding them"
+	}
+	return "WARNING: " + when + " out of the output, Matroska not holding " + what + ": the original file's " +
+		describeStreams("audio stream", streams, "language", "title")
+}
+
+// audioSilentLine is the line saying which audio streams of the original file the remux leaves out,
+// holding no sound ffmpeg can read: declared by the file, without a packet for one.
+func audioSilentLine(streams []*ffmpeg.FFProbeBinaryStream) string {
+	return "\tLeft out of the output, holding no sound: the original file's " +
+		describeStreams("audio stream", streams, "language", "title")
 }
 
 // describeStreams names the streams given, of the kind given ("data stream", in the plural for

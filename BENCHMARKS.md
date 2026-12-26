@@ -1962,6 +1962,59 @@ What the first output holds meanwhile: an MPEG-TS file of 300 s and 224 MB, 8 AC
 
 What the second output reads: a MOV file of ProRes and AC-3 whose video starts first, 65.7 MB: 60.4 MB read by an ffmpeg copying its audio (`rchar` of `/proc/<pid>/io`), 7.1 MB without it.
 
+## Audio Matroska can not hold
+
+What ffmpeg's Matroska muxer refuses to copy, and what the conversion of the remux keeps of it: see "The remux converts the audio Matroska can not hold, and looks for the audio starting late" in AGENTS.md.
+
+- **Machine:** the first one of [Setup](#setup) (AMD Ryzen 9 9950X3D, Linux under WSL2), ffmpeg's master build `N-130592-g2f9b44c128-20261223` and 9.0.2 (`n9.0.2-22-g46d8f462ee-20261001`), on 2026-12-26.
+- **Content:** synthetic audio ffmpeg encodes, in MOV, MP4, MPEG-TS, M2TS, MPEG-PS, AVI, MXF, NUT, WTV, ASF and FLV files beside a video (FLV in part); and a MOV file whose PCM sample entry was rewritten to 78 other names, for the codecs ffmpeg does not write.
+- **Comparison:** the exit status of a stream copy into Matroska; the MD5 of the samples decoded from the source and from the converted track.
+
+| Codec | Container | Copied into Matroska | Converted to | Same samples |
+|---|---|---|---|---|
+| `pcm_bluray`, 16 and 24 bits, mono to 7.1, 48 to 192 kHz | M2TS | refused | FLAC | yes |
+| `pcm_dvd`, 16 and 24 bits, mono to 5.1, 48 and 96 kHz | MPEG-PS | refused | FLAC | yes |
+| `s302m`, 16 and 24 bits, 2 to 8 channels | MPEG-TS | refused | FLAC | yes |
+| `pcm_f32be`, `pcm_f64be` | MOV, MP4 | refused | little-endian PCM | yes |
+| `pcm_s8` | MOV | refused | `pcm_u8` | yes |
+| `adpcm_ima_qt`, `evrc`, `nellymoser` | MOV, FLV | refused | what their decoder gives | not compared |
+| `ac4`, `mpegh_3d_audio`, `smv`, codecs ffmpeg does not know | MOV | refused | no decoder: left out | |
+
+Refused the same way by both builds (`No wav codec tag found`), as are the planar, the unsigned and the 64-bit big-endian PCM of a NUT file. In AVI, MXF, WTV, ASF and FLV nothing else was refused by both; 9.0.2 names no codec for the Opus of an AVI, a WTV or an ASF file, and refuses it. Copied by both, among others: AC-3, E-AC-3, DTS, TrueHD, AAC, MP1, MP2, MP3, Opus, AMR, Speex, mu-law and A-law, PCM of 16, 24 and 32 bits in both byte orders.
+
+FLAC kept the channel layout of every `pcm_bluray` and `pcm_dvd` track (3.0, 4.0, quad(side), 5.0(side), 5.1(side), 7.0, 7.1); as little-endian PCM in Matroska none was declared. A track starting 0.5 s after the video with a hole of 1 s kept both, as FLAC and as PCM.
+
+## Audio starting late in its file
+
+- **Machine and builds:** as above, files in the page cache.
+- **Content:** MPEG-TS and MPEG-PS files of 20 s, MPEG-2 or H.264 video, whose AC-3, MP2 or AAC track starts 3 to 15 s in.
+
+| First packet of the track | MPEG-TS, before | MPEG-PS, before | With the change |
+|---|---|---|---|
+| 3 and 6 s after the video | right | not run | right (MPEG-TS) |
+| 9 and 12 s | failed, exit status 234 | missing, status 0 (12 s) | within 0.4 ms of its place |
+
+Also right: two late tracks, a late track listed before another, alone in its file, in a file cut in the middle of a group of pictures, one whose timestamps wrap or start at 1000 s, and two files joined.
+
+Looking for the track, on MPEG-TS and MPEG-PS files of 2.3 and 2.2 GB at 90 Mb/s, both builds: 1.95 and 3.79 s and 2.3 GB of memory with a longer probe, 0.79 to 0.98 s and 33 to 35 MB with `-fflags nobuffer` beside it. The remux of the MPEG-TS one, its track starting at 200 s: 4.7 s with the master build, run first, 1.4 s with 9.0.2, 85 MB.
+
+## Memory of the remux
+
+The peak of the largest process of `remux` (`/usr/bin/time`), same machine, master build (9.0.2 within 3 MB on the runs repeated). New video: MPEG-2 at 20 Mb/s, 327 MB for 120 s and 655 MB for 240 s; the original: a video of its own and AC-3 at 640 kb/s, and the track named.
+
+| Original | 120 s | 240 s |
+|---|---|---|
+| Matroska, MPEG-TS, no other track | 34 to 36 MB | 34 to 36 MB |
+| A subtitle or an audio track starting 4 s before the end, Matroska and MP4 | 45 to 54 MB | 58 to 66 MB |
+| The same audio track, MPEG-TS and MPEG-PS | 36 to 45 MB | 37 to 47 MB |
+| An audio track ending at 4 s, Matroska and MPEG-TS | 362 to 364 MB | 703 to 707 MB |
+| An audio track without a packet, Matroska | 373 MB | 715 MB |
+| An audio track without a packet, MPEG-TS | 36 MB | 36 MB |
+
+Unchanged by the search for late audio, but for the MPEG-TS and MPEG-PS files it makes remux. A track of an MPEG-TS file starting late, AC-3 at 640 kb/s to the end of 960 s: 35 MB from 0.5 s, 100 MB from 60 s, 118 from 240 s, 144 from 480 s.
+
+On 120 s beside 131 MB of PCM audio, a subtitle at 1 s alone: 492 MB. With `-max_interleave_delta` at 10, 30 and 60 s in place of 0: 70, 147 and 263 MB, the video written up to 108, 88 and 58 s after the audio of its time. With that subtitle track read from an input of its own and 10 s: 73 MB, no packet more than 0.12 s behind; 74 MB for an audio track ending at 4 s read so.
+
 ## Files of a concat holding packets before their start
 
 What the `concat` command gives files holding video packets presented before the start of their video (`start_pts` of their video stream: the first packet's presentation timestamp in decode order in Matroska, the start of the edit list in MP4), or whose videos start at different gaps after their files, when each file is given the frames of its packets (`0560782`'s code), when those packets are counted in the file before ("leading pictures counted"), and when each file's duration also holds the gap of its video after its file less the next file's ("with the gaps", the change): see "The concat list states every segment's duration, and the concat snaps the timestamps" and "The concat command refuses files that do not declare the same video, and writes their video alone" in AGENTS.md.

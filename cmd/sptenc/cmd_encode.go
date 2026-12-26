@@ -421,6 +421,9 @@ var encodeCommand = &cli.Command{
 			}
 			printDolbyVisionPlan(bypass, sourceName, hdr)
 			printHDR10PlusPlan(bypass, hdr)
+			if err = warnAudioRefused(ctx, bypass, inputPath, sourceStats, cmd.Bool(debugFlagName)); err != nil {
+				return
+			}
 			// Detect scenes on the original file to take advantage of hw decoding
 			threshold := cmd.Float64(thresholdFlagName)
 			fmt.Fprintf(bypass, "Detecting scenes with threshold at %s...\n", pipeline.FormatSceneThreshold(threshold))
@@ -566,6 +569,11 @@ var encodeCommand = &cli.Command{
 			}
 			if warning := hdr.dynamicMetadataWarning(segmentsName); warning != "" {
 				fmt.Fprintln(bypass, warning)
+			}
+		}
+		if inputInfos.IsDir() {
+			if err = warnAudioRefused(ctx, bypass, cmd.String(originalFileFlagName), originalStats, cmd.Bool(debugFlagName)); err != nil {
+				return
 			}
 		}
 		// The dynamic metadata of the original file of a directory of PQ segments, which the
