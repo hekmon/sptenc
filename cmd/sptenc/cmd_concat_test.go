@@ -159,7 +159,7 @@ func TestConcatSnapFrameRate(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			paths := []string{"/segments/a.mkv", "/segments/b.mkv", "/segments/c.mkv"}[:len(tt.stats)]
-			frameRate, whyNot := concatSnapFrameRate(paths, tt.stats, tt.original)
+			frameRate, whyNot := concatSnapFrameRate(paths, tt.stats, nil, tt.original)
 			if frameRate != tt.wantFrameRate {
 				t.Errorf("frame rate %q, want %q (reason: %q)", frameRate, tt.wantFrameRate, whyNot)
 			}

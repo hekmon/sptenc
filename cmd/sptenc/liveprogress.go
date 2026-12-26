@@ -523,6 +523,10 @@ func liveConcatDuration(ctx context.Context, workingDir, outputFile string, segm
 		VideoOnly:        true,
 		VideoStreamIndex: videoStreamIndex,
 		FrameRate:        frameRate,
+		// The output is the user's path, not the working directory --debug keeps: a failed merge
+		// leaves nothing there, the command refusing an existing output on the next run (see
+		// ffmpeg.Concat, WHAT A FAILED MERGE LEAVES)
+		KeepFailedOutput: false,
 		Debug: func(s string) {
 			if debug {
 				fmt.Fprintf(liveprogress.Bypass(), "DEBUG: %s\n", s)
@@ -556,12 +560,6 @@ func firstFrameSideData(path string, debug bool) func(context.Context) (ffmpeg.F
 			},
 		})
 	}
-}
-
-// countStreamsPackets is getStreamsInfos with the packets of every stream counted (the whole
-// file is read, nothing is decoded).
-func countStreamsPackets(ctx context.Context, path string, debug bool) (stats ffmpeg.FFProbeStats, err error) {
-	return probeStreams(ctx, path, true, debug)
 }
 
 func probeStreams(ctx context.Context, path string, countPackets, debug bool) (stats ffmpeg.FFProbeStats, err error) {
@@ -1142,6 +1140,11 @@ func liveConcat(ctx context.Context, workingDir, outputFile string, segments []s
 		VideoOnly:        videoOnly,
 		VideoStreamIndex: videoStreamIndex,
 		FrameRate:        frameRate,
+		// The merges of encode are written in its working directory, which is left for inspection
+		// when the run fails but by an interruption, and with --debug, and removed whole otherwise:
+		// what a failed ffmpeg wrote there is what to inspect, and the next run writes into a
+		// directory of its own
+		KeepFailedOutput: true,
 		Debug: func(s string) {
 			if debug {
 				fmt.Fprintf(liveprogress.Bypass(), "DEBUG: %s\n", s)

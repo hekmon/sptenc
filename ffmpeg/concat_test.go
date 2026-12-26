@@ -2,7 +2,9 @@ package ffmpeg
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"math/big"
 	"os"
@@ -85,8 +87,45 @@ func TestGenerateConcatList_DurationsMismatch(t *testing.T) {
 	if _, err := GenerateConcatList(tmpDir, files, []time.Duration{time.Second}); err == nil {
 		t.Error("expected an error with fewer durations than files")
 	}
-	if _, err := GenerateConcatList(tmpDir, files, []time.Duration{time.Second, -time.Second}); err == nil {
-		t.Error("expected an error with a negative duration")
+}
+
+// TestGenerateConcatListNegativeDurations: a negative duration is written as long as the sum of the
+// durations up to it, as written to the microsecond, stays at or above 0, the concat demuxer's rule;
+// a list one of whose sums is below 0, the first duration's or the last's included, is refused (seen
+// failing with every negative duration refused, and with the sums not checked).
+func TestGenerateConcatListNegativeDurations(t *testing.T) {
+	tmpDir := t.TempDir()
+	files := []string{filepath.Join(tmpDir, "a.mkv"), filepath.Join(tmpDir, "b.mkv"), filepath.Join(tmpDir, "c.mkv")}
+	for _, tc := range []struct {
+		name      string
+		durations []time.Duration
+		written   string
+	}{
+		{"back to 0", []time.Duration{time.Second, -time.Second, time.Second}, "duration -1.000000\n"},
+		{"rounded to 0", []time.Duration{time.Second, -1000000400 * time.Nanosecond, time.Second}, "duration -1.000000\n"},
+		{"below 0", []time.Duration{time.Second, -1000001 * time.Microsecond, time.Second}, ""},
+		{"first", []time.Duration{-time.Microsecond, time.Second, time.Second}, ""},
+		{"last", []time.Duration{time.Second, time.Second, -2000001 * time.Microsecond}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listPath, err := GenerateConcatList(tmpDir, files, tc.durations)
+			if tc.written == "" {
+				if err == nil || !strings.Contains(err.Error(), "which the concat demuxer refuses") {
+					t.Errorf("want the list refused, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			content, err := os.ReadFile(string(listPath))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(content), tc.written) {
+				t.Errorf("want %q in:\n%s", tc.written, content)
+			}
+		})
 	}
 }
 
@@ -578,6 +617,63 @@ func TestConcatSnap(t *testing.T) {
 			got, want := videoAfterAudio(output), videoAfterAudio(tc.files[0])
 			if difference := new(big.Rat).Sub(got, want); new(big.Rat).Abs(difference).Cmp(big.NewRat(1, 1000)) >= 0 {
 				t.Errorf("the video comes %s ms after the audio, %s ms in the segments", asMilliseconds(got), asMilliseconds(want))
+			}
+		})
+	}
+}
+
+// TestConcatRemovesWhatItLeft: a merge whose ffmpeg fails removes the output it left, which is no
+// output (a merge refused by the Matroska muxer on a packet without a timestamp left 596 bytes), and
+// returns ffmpeg's failure. The stand-in ffmpeg writes such a file and exits with status 234.
+func TestConcatRemovesWhatItLeft(t *testing.T) {
+	dir := t.TempDir()
+	output := filepath.Join(dir, "output.mkv")
+	useFakeFFmpeg(t, fakeFFmpegPartial, "")
+	err := Concat(context.Background(), ConcatConfig{ConcatListPath: ConcatListPath(filepath.Join(dir, "list.ffconcat")),
+		OutputPath: output, VideoOnly: true})
+	if err == nil || !strings.Contains(err.Error(), "exit status 234") {
+		t.Errorf("want the failure of ffmpeg, exit status 234, got %v", err)
+	}
+	if _, statErr := os.Stat(output); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("want the output ffmpeg left removed, got %v", statErr)
+	}
+}
+
+// TestConcatKeepsWhatIsNotItsOwn: a merge whose ffmpeg fails leaves a file that was at its output's
+// path before it started, ffmpeg failing before writing (the stand-in exits with status 234 writing
+// nothing) or writing over it (292 bytes), and with KeepFailedOutput what its ffmpeg wrote (seen
+// failing with every failure removing the output).
+func TestConcatKeepsWhatIsNotItsOwn(t *testing.T) {
+	for _, tc := range []struct {
+		name, fake string
+		before     bool
+		keep       bool
+		wantSize   int64
+	}{
+		{"there before, ffmpeg writing nothing", fakeFFmpegFail, true, false, 5},
+		{"there before, ffmpeg writing over it", fakeFFmpegPartial, true, false, 292},
+		{"kept", fakeFFmpegPartial, false, true, 292},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			output := filepath.Join(dir, "output.mkv")
+			if tc.before {
+				if err := os.WriteFile(output, []byte("mine\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			useFakeFFmpeg(t, tc.fake, "")
+			err := Concat(context.Background(), ConcatConfig{ConcatListPath: ConcatListPath(filepath.Join(dir, "list.ffconcat")),
+				OutputPath: output, VideoOnly: true, KeepFailedOutput: tc.keep})
+			if err == nil || !strings.Contains(err.Error(), "exit status 234") {
+				t.Errorf("want the failure of ffmpeg, exit status 234, got %v", err)
+			}
+			info, statErr := os.Stat(output)
+			if statErr != nil {
+				t.Fatalf("want the file at the output's path kept, got %v", statErr)
+			}
+			if info.Size() != tc.wantSize {
+				t.Errorf("the file at the output's path holds %d bytes, want %d", info.Size(), tc.wantSize)
 			}
 		})
 	}

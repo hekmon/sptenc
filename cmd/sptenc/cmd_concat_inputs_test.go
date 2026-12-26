@@ -347,7 +347,9 @@ func TestConcatColorRange(t *testing.T) {
 	dir := t.TempDir()
 	limitedPath, limited := concatYUV420P(t, ctx, dir, "seg_01.mkv")
 	fullPath, full := concatYUV420P(t, ctx, dir, "seg_02.mkv", "-color_range", "pc")
-	noRangePath, noRange := concatFile(t, ctx, dir, "seg_03.mp4", "-pix_fmt", "yuv420p", "-c:v", "mpeg4")
+	// the MP4 file counts its timestamps in Matroska's 1/1000, which the concat requires of files
+	// merged together (see concatSameDeclarations, WHY THE TIME BASE IS COMPARED)
+	noRangePath, noRange := concatFile(t, ctx, dir, "seg_03.mp4", "-pix_fmt", "yuv420p", "-c:v", "mpeg4", "-video_track_timescale", "1000")
 	fullMPEG4Path, fullMPEG4 := concatFile(t, ctx, dir, "seg_04.mkv", "-color_range", "pc", "-pix_fmt", "yuv420p", "-c:v", "mpeg4")
 	limitedMPEG4Path, limitedMPEG4 := concatFile(t, ctx, dir, "seg_05.mkv", "-pix_fmt", "yuv420p", "-c:v", "mpeg4")
 	if limited.ColorRange != "tv" || full.ColorRange != "pc" || noRange.ColorRange != "" ||
@@ -609,11 +611,13 @@ func TestConcatFrameRate(t *testing.T) {
 	at25Path, at25 := concatFileOf(t, ctx, dir, "seg_02.mkv", concatSourceOf(64, 64, "25/1"),
 		"-pix_fmt", "yuv420p", "-c:v", "ffv1")
 	// Matroska writes 60000/1001 as 19001/317, so the two declarations only differ in a container
-	// that keeps the exact one, MP4 here
+	// that keeps the exact one, MP4 here, both counting their timestamps in one time base, which
+	// the concat requires (see concatSameDeclarations, WHY THE TIME BASE IS COMPARED), and in
+	// which both rates give whole frame durations: 1/1140060000, 60000 × 19001
 	exactPath, exact := concatFileOf(t, ctx, dir, "seg_03.mp4", concatSourceOf(64, 64, "60000/1001"),
-		"-pix_fmt", "yuv420p", "-c:v", "mpeg4")
+		"-pix_fmt", "yuv420p", "-c:v", "mpeg4", "-video_track_timescale", "1140060000")
 	roundedPath, rounded := concatFileOf(t, ctx, dir, "seg_04.mp4", concatSourceOf(64, 64, "19001/317"),
-		"-pix_fmt", "yuv420p", "-c:v", "mpeg4")
+		"-pix_fmt", "yuv420p", "-c:v", "mpeg4", "-video_track_timescale", "1140060000")
 	if at24.RFrameRate != "24/1" || at25.RFrameRate != "25/1" || exact.RFrameRate != "60000/1001" || rounded.RFrameRate != "19001/317" {
 		t.Fatalf("the files declare %q, %q, %q and %q, want 24/1, 25/1, 60000/1001 and 19001/317",
 			at24.RFrameRate, at25.RFrameRate, exact.RFrameRate, rounded.RFrameRate)
@@ -878,10 +882,12 @@ func TestConcatCompletesAndKeepsItsReport(t *testing.T) {
 			t.Errorf("%v: want %q, got %v\n%s", tc.args, tc.refusal, err, log)
 		}
 	}
+	// one time base for both, as the concat requires (see TestConcatFrameRate): at their default
+	// ones, 1/60000 and 1/19001, the merge put 30 of its 60 packets on 0.484 s
 	exact, _ := concatFileOf(t, ctx, dir, "exact.mp4", concatSourceOf(64, 64, "60000/1001"),
-		"-pix_fmt", "yuv420p", "-c:v", "mpeg4")
+		"-pix_fmt", "yuv420p", "-c:v", "mpeg4", "-video_track_timescale", "1140060000")
 	rounded, _ := concatFileOf(t, ctx, dir, "rounded.mp4", concatSourceOf(64, 64, "19001/317"),
-		"-pix_fmt", "yuv420p", "-c:v", "mpeg4")
+		"-pix_fmt", "yuv420p", "-c:v", "mpeg4", "-video_track_timescale", "1140060000")
 	_, log, err = concatRun(t, concatDir(t, exact, rounded))
 	if err != nil {
 		t.Fatalf("the Matroska approximation against the exact rate: %s\n%s", err, log)

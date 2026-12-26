@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -53,7 +55,11 @@ type ConcatListPath string
 //
 // The duration of the last file only affects the total duration reported for the list, not
 // any offset. Durations are written in seconds with 6 decimals, the microsecond precision
-// the demuxer parses them with.
+// the demuxer parses them with. A duration may be negative, the next file then placed before
+// the end of this one (the concat command gives such durations: see its concatVideoGaps), but
+// the demuxer refuses a list where the sum of the durations of the files before one, or of all
+// of them, is below 0 (concat_read_header, libavformat/concatdec.c of 9.0.2): such a list is
+// refused here, before ffmpeg reads it.
 func GenerateConcatList(dir string, files []string, durations []time.Duration) (scriptPath ConcatListPath, err error) {
 	if len(files) == 0 {
 		err = fmt.Errorf("no files to concatenate")
@@ -77,7 +83,10 @@ func GenerateConcatList(dir string, files []string, durations []time.Duration) (
 		return
 	}
 	// Write files' path
-	var absPath string
+	var (
+		absPath string
+		placed  int64 // where the demuxer places the next file, in microseconds
+	)
 	for i, file := range files {
 		// Relative paths are resolved by ffmpeg against the list file directory, not
 		// the current working directory: always write absolute paths.
@@ -94,11 +103,19 @@ func GenerateConcatList(dir string, files []string, durations []time.Duration) (
 			return
 		}
 		if durations != nil {
-			if durations[i] < 0 {
-				err = fmt.Errorf("negative duration %s for %q", durations[i], file)
+			// written to the microsecond, as the demuxer reads it, and summed so
+			written := strconv.FormatFloat(durations[i].Seconds(), 'f', 6, 64)
+			var seconds float64
+			if seconds, err = strconv.ParseFloat(written, 64); err != nil {
+				err = fmt.Errorf("failed to read back the duration %s written for %q: %w", written, file, err)
 				return
 			}
-			if _, err = fmt.Fprintf(script, "duration %s\n", strconv.FormatFloat(durations[i].Seconds(), 'f', 6, 64)); err != nil {
+			if placed += int64(math.Round(seconds * 1e6)); placed < 0 {
+				err = fmt.Errorf("the duration %s of %q brings the durations of the list to %s s before the start of its first file, which the concat demuxer refuses",
+					written, file, strconv.FormatFloat(float64(-placed)/1e6, 'f', 6, 64))
+				return
+			}
+			if _, err = fmt.Fprintf(script, "duration %s\n", written); err != nil {
 				err = fmt.Errorf("failed to write the duration: %w", err)
 				return
 			}
@@ -141,6 +158,9 @@ type ConcatConfig struct {
 	// for what the files must have in common). Empty, they are copied as the demuxer computes
 	// them.
 	FrameRate string
+	// KeepFailedOutput keeps what ffmpeg wrote at OutputPath when it fails, which Concat removes
+	// otherwise (see Concat, WHAT A FAILED MERGE LEAVES).
+	KeepFailedOutput bool
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // non fatal errors
@@ -149,7 +169,20 @@ type ConcatConfig struct {
 
 // Concat runs ffmpeg to concatenate segments using the provided config. When config.FrameRate
 // is given, the video timestamps of the output are snapped to its frame grid (see
-// frameGridSnap).
+// frameGridSnap). When ffmpeg fails, the output it left is removed, unless the file was at
+// OutputPath before ffmpeg started or KeepFailedOutput is set.
+//
+// # WHAT A FAILED MERGE LEAVES
+//
+// What a failed ffmpeg left at OutputPath is no output: a merge refused by the Matroska muxer on a
+// packet without a timestamp left 596 and 27,727 bytes, which the concat command, refusing an
+// existing output, refused to write over on the next run. It is removed, as RemuxSwapVideo removes
+// its own, but only where it is this run's: a file at OutputPath before ffmpeg started is never
+// removed, whether ffmpeg failed before opening its output or wrote over it with -y, so that a call
+// given a list ffmpeg can not read does not cost its caller a file it never wrote. A caller writing
+// into a directory kept for inspection when the run fails sets KeepFailedOutput: what ffmpeg wrote
+// before failing is what there is to inspect there, and blocks nothing, the next run writing into a
+// directory of its own.
 //
 // # WHY THE TIMESTAMPS ARE SNAPPED
 //
@@ -212,6 +245,10 @@ func Concat(ctx context.Context, config ConcatConfig) (err error) {
 		config.Debug(fmt.Sprintf("Concat segments with: %s", getPrintableCMDLine(FFMPEGBinary, args)))
 	}
 	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
+	// Whether the output is this run's to remove if ffmpeg fails (see WHAT A FAILED MERGE LEAVES):
+	// anything at its path before the start but its absence keeps it
+	_, statErr := os.Lstat(config.OutputPath)
+	removeOnFailure := !config.KeepFailedOutput && errors.Is(statErr, fs.ErrNotExist)
 	// Prepare output handling
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -246,6 +283,12 @@ func Concat(ctx context.Context, config ConcatConfig) (err error) {
 	<-stderrDone
 	if err = cmd.Wait(); err != nil {
 		err = fmt.Errorf("error during %s execution: %w\n%s", FFMPEGBinary, err, getPrintableCMDLine(FFMPEGBinary, args))
+		// What ffmpeg left is no output (see WHAT A FAILED MERGE LEAVES)
+		if removeOnFailure {
+			if removeErr := os.Remove(config.OutputPath); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+				err = errors.Join(err, fmt.Errorf("failed to remove the output ffmpeg left: %w", removeErr))
+			}
+		}
 		return
 	}
 	return
