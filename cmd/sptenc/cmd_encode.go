@@ -694,7 +694,8 @@ var encodeCommand = &cli.Command{
 		start = time.Now()
 		var sourceFrames, encodedFrames int
 		if inputInfos.IsDir() {
-			// merged FFV1 segments: no hardware decoder for this codec, the count falls back by itself
+			// The merge of the segments, or of their masters: decoded as sourceDecoder says, in software
+			// anyway for the codecs no hardware decoder takes, as the masters' FFV1
 			sourceFrames, err = liveCountNbFrames(ctx, vmafSource, cmd.Bool(debugFlagName), sourceDecoder)
 			if err != nil {
 				err = fmt.Errorf("could not count frames in source for verification: %w", err)

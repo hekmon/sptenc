@@ -3,12 +3,16 @@ package ffmpeg
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/hekmon/sptenc/childprocess"
 )
 
 // testHEVCClip makes, in dir, a Matroska file of 12 frames of libx265 at 64x64, for the probes of
@@ -110,4 +114,83 @@ func TestReadPacketMetadataReadError(t *testing.T) {
 			t.Errorf("want ffmpeg's own failure, its status and its standard error, got: %v", err)
 		}
 	})
+}
+
+// TestWaitReader: the error reported of an ffmpeg whose reader stops on an error of its own, the end
+// of the process and the kill put in each order. The kill is made before Wait in every case, and
+// once the process has ended by itself where it does: an ffmpeg that ended with status 0 before it
+// (its Wait then returning the context's error, which was reported in place of the read error) and
+// one killed while it runs give the read error, one that failed before the kill its own failure. An
+// ffmpeg read to its end gives its own end.
+func TestWaitReader(t *testing.T) {
+	errRead := errors.New("the reader's own error")
+	output := filepath.Join(t.TempDir(), "output")
+	if err := os.WriteFile(output, []byte("the output"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, fake string
+		read       error
+		wantRead   bool
+		wantWait   string // the end of waitErr, "" for none
+	}{
+		{"ended before the kill", fakeFFmpegOutput, errRead, true, ""},
+		{"killed", fakeFFmpegOutputHold, errRead, true, ""},
+		{"failed before the kill", fakeFFmpegOutputFail, errRead, false, "exit status 3"},
+		{"read to its end", fakeFFmpegOutput, nil, false, ""},
+		{"failed", fakeFFmpegOutputFail, nil, false, "exit status 3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useFakeFFmpeg(t, tc.fake, output)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cmd := childprocess.CommandContext(ctx, FFMPEGBinary)
+			kill, killed := cmd.Cancel, make(chan struct{})
+			cmd.Cancel = func() error {
+				defer close(killed)
+				return kill()
+			}
+			pipe, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.fake == fakeFFmpegOutputHold {
+				_, err = io.ReadFull(pipe, make([]byte, len("the output")))
+			} else {
+				_, err = io.Copy(io.Discard, pipe) // its end: the process is ending, its status set
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			readErr, waitErr := waitReader(cmd, func() { cancel(); <-killed }, tc.read)
+			if (readErr == errRead) != tc.wantRead || (readErr != nil) != tc.wantRead {
+				t.Errorf("read error: want it returned %t, got %v", tc.wantRead, readErr)
+			}
+			if (waitErr == nil) != (tc.wantWait == "") || waitErr != nil && waitErr.Error() != tc.wantWait {
+				t.Errorf("end of ffmpeg: want %q, got %v", tc.wantWait, waitErr)
+			}
+		})
+	}
+}
+
+// TestRunPipedCancelled: the cancellation of the caller is what runPiped returns, the reader failing
+// with an error of its own because of it, on an ffmpeg still running and on one that ended.
+func TestRunPipedCancelled(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "output")
+	if err := os.WriteFile(output, []byte("the output"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, fake := range []string{fakeFFmpegOutput, fakeFFmpegOutputHold, fakeFFmpegOutputFail} {
+		useFakeFFmpeg(t, fake, output)
+		ctx, cancel := context.WithCancel(t.Context())
+		if err := runPiped(ctx, nil, nil, func(io.Reader) error {
+			cancel()
+			return errors.New("the reader's own error")
+		}); err != context.Canceled {
+			t.Errorf("%s: want the cancellation, got %v", fake, err)
+		}
+	}
 }

@@ -184,16 +184,11 @@ func runPiped(ctx context.Context, args []string, runtimeError func(err error), 
 	if err := processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && runtimeError != nil {
 		runtimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
 	}
-	readErr := read(bufio.NewReaderSize(pipe, 1<<20))
-	if readErr != nil {
-		cancel()
-	}
-	waitErr := cmd.Wait()
+	readErr, waitErr := waitReader(cmd, cancel, read(bufio.NewReaderSize(pipe, 1<<20)))
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()
-	case readErr != nil && (waitErr == nil || endedByKill(cmd.ProcessState)):
-		// ffmpeg ended by the kill the read error asked for: that error says why (see endedByKill)
+	case readErr != nil:
 		return readErr
 	case waitErr != nil:
 		return fmt.Errorf("error during %s execution: %w\n%s\n%s", FFMPEGBinary, waitErr, stderr.String(), getPrintableCMDLine(FFMPEGBinary, args))

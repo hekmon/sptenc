@@ -197,14 +197,9 @@ func ReadPacketMetadata(ctx context.Context, config PacketMetadataConfig) (packe
 		if err := processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
 			config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
 		}
-		readErr := teeAndRead(pipe, config.Tee, teeErrs, reader)
-		if readErr != nil {
-			kill()
-		}
-		waitErr := cmd.Wait()
+		readErr, waitErr := waitReader(cmd, kill, teeAndRead(pipe, config.Tee, teeErrs, reader))
 		switch {
-		case readErr != nil && (waitErr == nil || endedByKill(cmd.ProcessState)):
-			// ffmpeg ended by the kill the read error asked for: that error says why (see endedByKill)
+		case readErr != nil:
 			return readErr
 		case waitErr != nil:
 			return fmt.Errorf("error during %s execution: %w\n%s\n%s", FFMPEGBinary, waitErr, stderr.String(), getPrintableCMDLine(FFMPEGBinary, args))

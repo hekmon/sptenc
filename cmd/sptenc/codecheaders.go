@@ -31,7 +31,8 @@ import (
 //
 // Rejected:
 //   - Every byte of the headers, which refuses the files libx265 encoded at another CRF or QP, or by
-//     another of its builds, and H.264 files of other settings: all merge right.
+//     another of its builds, and H.264 files of other settings: all merge into the right pictures (on
+//     their time or refused by concat, see concatReorderRefusal).
 //   - Decoding each file whose headers differ alone and after the first one, and comparing the
 //     pictures, which would refuse exactly the merges that come out wrong: two decodes of every such
 //     file, for a command that decodes none.

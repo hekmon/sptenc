@@ -43,9 +43,10 @@ type CodecHeadersConfig struct {
 //     the decoder either.
 //   - HEVC and MPEG-4 Part 2 without B-frames, then with: the frames in another order. The other way
 //     round, right.
-//   - H.264 with other parameter sets: right. The demuxer passes H.264 through h264_mp4toannexb
-//     (auto_convert), file by file, which writes each file's own before its IDR pictures. A file
-//     starting on a keyframe that is not an IDR picture (open GOP, intra refresh) gets none: wrong.
+//   - H.264 with other parameter sets: the right pictures. The demuxer passes H.264 through
+//     h264_mp4toannexb (auto_convert), file by file, which writes each file's own before its IDR
+//     pictures. A file starting on a keyframe that is not an IDR picture (open GOP, intra refresh)
+//     gets none: wrong.
 //   - AV1, MPEG-2 and ProRes: right, their keyframes carrying what decodes them (see
 //     CodecHeadersInPackets).
 //

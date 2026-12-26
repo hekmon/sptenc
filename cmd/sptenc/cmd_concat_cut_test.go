@@ -549,7 +549,7 @@ func TestFailedMergeLeftWhereItIsInspected(t *testing.T) {
 // have to place before the start of the first one, a picture missing, an MP4 file presenting two
 // pictures less than half a frame apart, one whose edit list hides packets after its last picture,
 // one whose edit list holds several edits, an MP4 file whose edit list starts inside its first
-// picture; and other codec headers.
+// picture; other codec headers; and more reordered pictures than the first file.
 func TestConcatHelpNamesItsRefusals(t *testing.T) {
 	help := strings.Join(strings.Fields(concatCommand.Description), " ")
 	for _, refusal := range []string{
@@ -563,6 +563,7 @@ func TestConcatHelpNamesItsRefusals(t *testing.T) {
 		"an MP4 file whose edit list holds several edits",
 		"an MP4 file whose edit list starts inside its first picture",
 		"a file holding other codec headers than the first one",
+		"a Matroska file declaring two reordered pictures more than the first one",
 	} {
 		if !strings.Contains(help, refusal) {
 			t.Errorf("the help of concat does not say %q", refusal)

@@ -1022,7 +1022,7 @@ Locations along one axis, run with both builds on a 4:4:4 `testsrc2` clip of 320
 Files declaring the same video but holding other codec headers, what a container holds of the encoder's settings apart from the packets (libavformat's extradata), through the `concat` command before it compared them. Run on 2026-12-26 on the AMD Ryzen 9 9950X3D under WSL2, with ffmpeg's master build of 2026-12 (`N-130592-g2f9b44c128-20261223`), everything in software.
 
 - **Files:** two of 36 frames, 320×192 at 24 fps, 8-bit 4:2:0 but for ProRes and DNxHR, one keyframe every 24 frames, `testsrc2` then `mandelbrot`, encoded with the same command but for the options of the case; Matroska, and MP4 where it takes the codec. Merged in both orders, `sptenc concat --tmp-dir <tmp> <directory> <output>`: 180 merges.
-- **Compared:** the MD5 of each frame of the output (`-f framemd5`) against those of the two files decoded alone. Right: the same 72 frames. Every merge ended with status 0, sptenc saying nothing.
+- **Compared:** the MD5 of each frame of the output (`-f framemd5`) against those of the two files decoded alone, not their timestamps. Right: the same 72 frames. Every merge ended with status 0, sptenc saying nothing.
 
 The 136 merges of files whose headers differ, 86 right and 50 wrong (the same outcome in Matroska and in MP4, and in all 180 with ffmpeg 9.0.2):
 
@@ -1052,7 +1052,7 @@ A wrong merge decoded to 36 to 42 frames on 36 to 75 error lines, or to its 72 f
 | the same settings through ffmpeg 9.0.2 and its master build | right: FFV1 and libx264 hold the same headers, libx265 the same parameter sets, MPEG-4 Part 2 another version of libavcodec |
 | FFV1 encoded on 1 and on 16 threads; the segments of sptenc's `split` | the same headers |
 
-**After**, the same directories: the 50 wrong merges refused, and the wrong ones of the last table. Of the 86 right merges of files whose headers differ, 68 done and 18 refused: FFV1 of another `-g` (2), HEVC with B-frames then without (2) and of another level (4), MPEG-4 Part 2 of another aspect ratio (4) and with B-frames then without (2), VVC (4). The 44 others done. Refused though right too: of the last table, the HEVC pair whose first file has a coding tree of 64, and MPEG-4 Part 2 of the two builds; and the MPEG-4 Part 2 files at 19001/317 then 60000/1001. Reading the headers of a file takes one ffprobe start, 6 to 10 ms on a file of 48 frames (60 runs), 12 to 17 ms a file in whole runs of `concat` on the same machine busier; where parameter sets differ, listing the packets and reading the keyframes take one more start each, 7 to 11 and 7 to 13 ms (60 runs each).
+**After**, the same directories: the 50 wrong merges refused, and the wrong ones of the last table. Of the 86 right merges of files whose headers differ, 68 done and 18 refused: FFV1 of another `-g` (2), HEVC with B-frames then without (2) and of another level (4), MPEG-4 Part 2 of another aspect ratio (4) and with B-frames then without (2), VVC (4). The 44 others done. Two of the 68 have the right pictures and some of them off their time, H.264 without B-frames then with, in Matroska (`-bf` 0 then 3, preset ultrafast then slow), and are refused since for what they declare ([Files of a concat declaring other reordered pictures](#files-of-a-concat-declaring-other-reordered-pictures)): 66 done, the outcome of the 178 other merges unchanged. Refused though right too: of the last table, the HEVC pair whose first file has a coding tree of 64, and MPEG-4 Part 2 of the two builds; and the MPEG-4 Part 2 files at 19001/317 then 60000/1001. Reading the headers of a file takes one ffprobe start, 6 to 10 ms on a file of 48 frames (60 runs), 12 to 17 ms a file in whole runs of `concat` on the same machine busier; where parameter sets differ, listing the packets and reading the keyframes take one more start each, 7 to 11 and 7 to 13 ms (60 runs each).
 
 **After a seek.** Directories of two files of 48 frames, 320×192 at 24 fps, a keyframe every 12 frames, `testsrc2` then `mandelbrot`, the merge decoded whole and from every half second (`-ss` before `-i`, each on a keyframe but for libx264's default GOPs), against the files decoded alone; ffmpeg's master build, the first version of the rule reading the first keyframe of each file alone:
 
@@ -1061,7 +1061,7 @@ A wrong merge decoded to 36 to 42 frames on 36 to 75 error lines, or to its 72 f
 | H.264, open GOPs (`open-gop=1`), CRF 18 then 28, parameter sets out of band; Matroska, MP4, and remuxed by mkvmerge | **right whole, wrong after a seek**: from 3.0 s 0 right frames of 24, 73 error lines, from 3.5 s 0 of 12, 51 error lines, in the three alike. Refused since every keyframe is read |
 | the same with `repeat-headers=1`; with Blu-ray settings besides (`bluray-compat=1:slices=4:nal-hrd=vbr:aud=1`) | right everywhere |
 | H.264, libx264's default GOPs, CRF 18 then 28; keyframes every 12 frames in Matroska and in MP4 | right everywhere |
-| HEVC, coding tree of 64 then 32, wavefronts or not, no B-frames then 4, a `-maxrate` or not, each file remuxed by mkvmerge; `repeat-headers=1` | right everywhere |
+| HEVC, coding tree of 64 then 32, wavefronts or not, no B-frames then 4 (the pictures; refused since in Matroska, for their time), a `-maxrate` or not, each file remuxed by mkvmerge; `repeat-headers=1` | right everywhere |
 | HEVC, sets repeated, NAL unit lengths on 4 then 2 bytes | 48 frames decoded of 96. Refused since. H.264 so, in both orders: right everywhere |
 | MPEG-2 of two matrices, sequence headers taken out of the packets (`mkvmerge --engage use_codec_state_only`) | wrong, 48 right frames of 96, accepted |
 | HEVC, a `concat` of coding trees of 64 and 32 with their sets repeated, then a file of 64 without | wrong, 96 right frames of 144, accepted |
@@ -1069,6 +1069,39 @@ A wrong merge decoded to 36 to 42 frames on 36 to 75 error lines, or to its 72 f
 **Refused though right**, seen on the merge ffmpeg's concat demuxer makes of them: libx265 at 60000/1001 and 19001/317 fps in one time base (both orders, 60 frames of 60), libx265 at CRF 20 without then with `-maxrate 2M`, `hevc_nvenc` at QP 20 then at 40 Mb/s, MPEG-4 Part 2 encoded on 1 then 4 threads and the reverse (96 of 96). `hevc_nvenc` at QP 20 then 30 holds the same parameter sets and is merged.
 
 Limits: synthetic clips, linux/amd64, but for those of `hevc_nvenc` software encoders; a header changing inside a file but for the one above, and `.mov` files (which `concat` does not take) were not run.
+
+### Files of a concat declaring other reordered pictures
+
+Files whose decoder holds back another number of pictures to put them in order (ffprobe's `has_b_frames`), through the `concat` command before it compared it. Run on 2026-12-26 on the AMD Ryzen 9 9950X3D under WSL2, with ffmpeg's master build of 2026-12 (`N-130592-g2f9b44c128-20261223`), an RTX 5090 for the NVENC encoders.
+
+- **Files:** 320×192 at 24000/1001, 48 frames unless a row says otherwise, a keyframe every 24 frames, `testsrc2` then `mandelbrot` unless a row says otherwise. Declaring 0: no B-frames (`-bf 0`, `bframes=0`, libx264's `ultrafast`). 1: B-frames not used as references (`b-pyramid=none`). 2: B-frames used as references, the default of libx264, libx265 and NVENC here. HEVC files repeat their parameter sets, or were remuxed by mkvmerge.
+- **Compared:** the timestamp of each picture of the merge with its place at 24000/1001, to 1.5 ms, and the MD5 of each frame with those of the files decoded alone. Every merge below ended with status 0, sptenc saying nothing, and held the right pictures in their order, but for the leading pictures of the open GOPs, below.
+
+| Files, in Matroska | Pictures off their time |
+|---|---|
+| H.264, 0 then 2 (`mandelbrot`, `testsrc2`, a grey picture); 0, 0, 2; 0, 2, 0; 0 of one frame then 2; `h264_nvenc` | 3 |
+| H.264, 0 then 2 of 5 frames, of 3 frames | 3, 1 |
+| HEVC, 0 then 2 (`testsrc2`; a grey picture; `mandelbrot` with `b-adapt=0`); each remuxed by mkvmerge (`testsrc2`, grey) | 3, 4, 4; 3, 4 |
+| HEVC, 0 then 2 (`mandelbrot`, whose second packet is its second picture) | 0 |
+| H.264, 0 then 2 of 1 frame, of 2 frames, of noise, coded without a B-frame | 0 |
+| H.264 and HEVC, 0 then 1, 1 then 2; H.264, 2 then 0, 2 then 1, 2, 0, 2 and 1, 2, 1 | 0 |
+| H.264, a second file starting on the leading pictures of an open GOP: 0 then 1, 0 then 2, 1 then 2 | 3, 3, 1 |
+| the same, 1 then 1, 2 then 2 | 0 |
+| H.264, HEVC and `h264_nvenc`, 0 then 2, every file stream-copied into MP4 | 0 |
+
+ffmpeg 9.0.2 gave the same outcome on the 25 directories run with it, H.264, HEVC and MPEG-2 (which declares 1 with B-frames and without). The leading pictures of the open GOPs decode after another file against its pictures, whatever is declared: 47 or 48 frames the same of the 69 the two files decode to alone.
+
+**What a wrong merge plays as.** H.264 0 then 2 and HEVC 0 then 2: four pictures at 2.169 s, and decoded at a constant frame rate (`-fps_mode cfr`) 98 frames for 96, one picture dropped and three repeated; 2 then 0, the 96 frames. The muxer says `Non-monotonic DTS; previous: 2169, current: 2127; changing to 2169`, which the command does not show.
+
+**What one encoder declares.** 19 settings (libx264: the default, `-bf 0`, `ultrafast`, `veryslow`, `stillimage`, `b-pyramid=none`; libx265: the default, `bframes=0`; `h264_nvenc`: 6; `hevc_nvenc`: 4; libopenh264), each on ten files of 1, 2, 3, 13, 24, 48 and 60 frames, stills and noise among them, in Matroska and in MP4: one value per setting, whatever the file holds. None of their directories is refused.
+
+**After**, the same directories: the H.264 and HEVC ones declaring 0 then 2, and those starting on leading pictures and declaring one more, refused, the right ones of the table among them; the others merged as before.
+
+**The copies into MP4.** Files of 1 to 60 frames in Matroska, each stream-copied into MP4, declared another frame rate than theirs at up to 14 frames at 24000/1001 (24/1, 145/6), 8 at 24, 14 at 30000/1001, 18 at 30 and 16 at 60000/1001 fps, at no length at 25 and 50 (60 files per rate): `concat` refuses those for their frame rate. Longer ones merged right at 24000/1001, 24, 25 and 50 fps.
+
+**`encode`** on pre-split directories of the H.264 and HEVC files declaring 0 then 2, in Matroska, with `libx265` and `hevc_nvenc`: status 0, the 96 frames of each output on their time, the QPs and the scores of the final VMAF those of the same packets in MP4, the pictures the segments' in their order (34.27 dB of PSNR for the worst frame). Counting the merge of the segments printed 4 `non monotonically increasing dts` lines, none in MP4.
+
+Limits: synthetic clips of one size, one machine; `hevc_nvenc`'s files were encoded for what they declare, and not merged.
 
 ## Minimum picture sizes
 

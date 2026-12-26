@@ -67,10 +67,14 @@ var concatCommand = &cli.Command{
 		"decodes every packet with them. AV1, MPEG-2 and ProRes files may differ in them, and so may H.264\n" +
 		"and HEVC files when every keyframe of each carries its own parameter sets, or for H.264 is an IDR\n" +
 		"picture, HEVC files giving the lengths of their NAL units on as many bytes besides. Remuxed by\n" +
-		"mkvmerge, an HEVC file has its own at every keyframe. Only what each file declares, its codec\n" +
-		"headers and the timestamps of its video packets are read, the keyframes of H.264 and HEVC files\n" +
-		"whose headers differ, and the first frame of a PQ file: a file whose pictures do not match its\n" +
-		"declarations, and a property changing inside a file, are not detected.\n\n" +
+		"mkvmerge, an HEVC file has its own at every keyframe. So is a Matroska file declaring two reordered\n" +
+		"pictures more than the first one (ffprobe's has_b_frames), as a file encoded with B-frames does\n" +
+		"after one without: Matroska holds no decoding timestamps, and its first pictures would share one\n" +
+		"timestamp. Those files merge once stream-copied into MP4, but for those under some 20 frames,\n" +
+		"whose copy can declare another frame rate. Only what each file declares, its codec headers and the\n" +
+		"timestamps of its video packets are read, the keyframes of H.264 and HEVC files whose headers\n" +
+		"differ, and the first frame of a PQ file: a file whose pictures do not match its declarations, and\n" +
+		"a property changing inside a file, are not detected.\n\n" +
 		"ORIGINAL FILE\n" +
 		"--" + originalFileFlagName + " is optional, and without it the difference is minimal: give it the file the\n" +
 		"segments were cut from if you want their timestamps exactly on its frames. Matroska stores the\n" +
@@ -358,6 +362,14 @@ var concatCommand = &cli.Command{
 		// file's (see codecHeadersRefusal)
 		if !ffmpeg.CodecHeadersInPackets(firstVideoStream.CodecName) {
 			if _, err = codecHeadersRefusal(ctx, segmentsPaths, firstVideoStream.CodecName, "file", "their merge", cmd.Bool(debugFlagName)); err != nil {
+				return
+			}
+		}
+		// How far each file's decoder puts its pictures back in order, after the headers: an HEVC file
+		// refused for them is told to go through mkvmerge first (see concatReorderRefusal)
+		for i, path := range segmentsPaths[1:] {
+			if err = concatReorderRefusal(path, segmentsPaths[0], segmentsStats[i+1].VideoTrackSkippingCovers().HasBFrames,
+				firstVideoStream.HasBFrames, segmentsPackets[i+1]); err != nil {
 				return
 			}
 		}
@@ -1040,6 +1052,60 @@ func concatNoTimestampRefusal(path string, noTimestamp, packets int) error {
 func concatCutFileRefusal(path string) error {
 	return fmt.Errorf("%s does not start its video on a keyframe (a stream copy cut between two keyframes starts on packets that decode against pictures before the cut): copied after another file, its first packets would be decoded against that file's pictures, so only the first file may start so",
 		shellescape.Quote(filepath.Base(path)))
+}
+
+// concatReorderRefusal returns why the merge would misplace the first pictures of a file after the
+// first, nil when it would not: read by another demuxer than the mov one, it declares that its
+// decoder holds back two pictures or more beyond what the first file declares (ffprobe's
+// has_b_frames: 0 without B-frames, 1 with, 2 with B-frames used as references), or one when it
+// holds packets presented before its start.
+//
+// # WHY A REFUSAL
+//
+// Matroska holds no decoding timestamps. The demuxer of each file computes them from the
+// presentation ones, none for as many first packets as its stream declares, and the concat demuxer
+// gives those packets some, for the number the first file declares. After a file without B-frames,
+// the second packet of a file with them, the picture its B-frames are predicted from, is given its
+// presentation time, later than the pictures that follow it: the muxer moves the decoding times of
+// those up to it, and then their presentation times. Two files of 48 frames at 24000/1001, H.264 or
+// HEVC, -bf 0 then B-frames used as references: status 0, every picture right and in order, 3 or 4
+// of them off their time, sharing one timestamp (2.169 s four times), and a decode at a constant
+// frame rate dropping one and repeating others (BENCHMARKS.md, Files of a concat declaring other
+// reordered pictures).
+//
+// # WHY TWO, AND WHY WHAT IS DECLARED
+//
+// 0 then 1 and 1 then 2 merged right, as did the reverse of each: the one packet left without a time
+// is the keyframe, whose presentation time is the first of its file, or the reordering of the first
+// file covers the second packet. With leading pictures, before the keyframe, both came out wrong. Files
+// of one encoder and one set of options declare the same whatever they hold, one frame, a still
+// picture or noise coded without a B-frame (libx264, libx265, h264_nvenc, hevc_nvenc, libopenh264):
+// none is refused. Files of others are, though those whose second packet is their second picture merge
+// right (no B-frame used, or none in the first pictures): telling them would be a rule on the pictures
+// one encoder chose, for files whose settings differ anyway.
+//
+// encode refuses nothing for it: it takes the pictures of a pre-split directory's merge by their
+// order, and its outputs had every picture on its time.
+//
+// # WHAT IT SAYS TO DO
+//
+// MP4 holds the decoding timestamps: each file stream-copied into MP4, the same pairs merged right.
+// Of 18 frames or fewer it may declare another frame rate there, MP4's timestamps coming from
+// Matroska's milliseconds (24/1 for 14 frames at 24000/1001, up to 18 frames at 30 fps, none at 25 and
+// 50), and is refused for it: such files are to be encoded again.
+//
+// Rejected: writing other decoding timestamps in the snap of the merge (see ffmpeg.Concat) instead of
+// refusing: every merge changed, encode's too, for files encoded with different settings.
+func concatReorderRefusal(path, firstPath string, reordered, firstReordered int, packets ffmpeg.VideoPacketCount) error {
+	allowed := firstReordered + 1
+	if packets.BeforeStart > 0 {
+		allowed = firstReordered
+	}
+	if packets.MovDemuxer || reordered <= allowed {
+		return nil
+	}
+	return fmt.Errorf("%s declares has_b_frames=%d, the pictures its decoder waits for to put them in order, where %s declares %d, as a file encoded with B-frames does after one encoded without: Matroska holds no decoding timestamps, and the concat, computing those of its first pictures from what the first file declares, would give several of them one presentation timestamp; stream-copy every file into MP4, which holds them (ffmpeg -i in.mkv -map 0:V:0 -c copy out.mp4; under some 20 frames such a copy can declare another frame rate, and be refused for it), or encode the files again with one encoder and one set of options",
+		shellescape.Quote(filepath.Base(path)), reordered, shellescape.Quote(filepath.Base(firstPath)), firstReordered)
 }
 
 // concatEditListSnapMargin is how much longer than half a frame the first picture of an MP4 file
