@@ -2,11 +2,14 @@ package ffmpeg
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"math/big"
+	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +30,13 @@ type CountFramesConfig struct {
 	// file holds them (-copyts, see FrameTimestamp), the progress then counted from the start of
 	// the file (ProgressStats.Time with the file's start time added)
 	Timestamps bool
+	// CopiedIntoMatroska counts the frames of the video stream-copied into Matroska first: a first
+	// ffmpeg copies it (-map 0:V:0 -c copy -f matroska) into a pipe the counting ffmpeg reads, so
+	// that what is decoded is what a stream-copy merge of the file into Matroska holds of it (see
+	// WHY A COUNT OF THE STREAM COPY). Timestamps can not be asked for with it: they would be those
+	// of the copy. Nor can Frames: the count would stop reading once it has them, and the copy,
+	// still writing into the pipe, would fail on it.
+	CopiedIntoMatroska bool
 	// Frames, when above 0, stops the decode once that many frames are decoded (-frames:v): the
 	// count is then at most Frames, and the durations and timestamps those of the frames decoded.
 	// FirstFrameTime reads the first frame so.
@@ -69,10 +79,37 @@ type ReadFrames struct {
 // No caller can do anything with a video stream without frames, and this is how a file ffmpeg
 // can not read properly looks like. Every reason for it can not be known in advance: better to
 // stop here, before any encoding, whatever the reason is.
+//
+// # WHY A COUNT OF THE STREAM COPY
+//
+// A file decoded as it is and the same file stream-copied into Matroska can decode to different
+// frames, and a stream-copy merge holds the second. The mov demuxer flags the packets an MP4 edit
+// list hides as discarded (AV_PKT_FLAG_DISCARD, libavformat/mov.c of 9.0.2), the decoder drops
+// their frames (libavcodec/decode.c), and Matroska keeps no such flag, so its decoder gives them:
+// an MP4 cut by an input seek (ffmpeg -ss 0.4 -i clip -c copy) from closed-GOP H.264 decodes to 17
+// frames, and to 26 stream-copied into Matroska. The mov demuxer's -ignore_editlist 1 gives those
+// packets too, but it also reads the samples such a cut can hold before the keyframe its edit list
+// starts from, which no demuxer reading the edit list gives, a stream copy included: an MP4 cut so
+// on the CRA picture of open-GOP HEVC (-ss 1.001 into 4 s of libx265) lists 74 packets, 96 with its
+// edit list ignored, and decodes to 72 frames as it is, to 72 stream-copied into Matroska, to 72
+// merged by ffmpeg's concat demuxer into Matroska, the very pictures each time, and to 96 with its
+// edit list ignored. On 17 MP4 cuts of closed-GOP H.264, open-GOP H.264 and open-GOP HEVC by input
+// seeks at 0.2 to 1.2 s (ffmpeg's master build of 2026-12, N-130592), the stream copy into Matroska
+// decoded to the count and the pictures (MD5 of the decoded frames) of the merge of the file alone
+// by the concat demuxer, a stream copy into Matroska as ffmpeg.Concat writes it. The copy is piped
+// into the count, so that nothing is written.
 func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFrames, err error) {
 	// Validate inputs
 	if config.Path == "" {
 		err = errors.New("input path cannot be empty")
+		return
+	}
+	if config.CopiedIntoMatroska && config.Timestamps {
+		err = errors.New("the timestamps of the frames can not be read from a stream copy into Matroska")
+		return
+	}
+	if config.CopiedIntoMatroska && config.Frames > 0 {
+		err = errors.New("a count stopped after some frames can not read a stream copy into Matroska: the copy would fail writing the rest")
 		return
 	}
 	// Ignore the hardware decoders incompatible with the input codec
@@ -119,8 +156,14 @@ func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFram
 		// the timestamps of the file, not brought to 0 by its start time (see FrameTimestamp)
 		args = append(args, "-copyts")
 	}
+	input := config.Path
+	if config.CopiedIntoMatroska {
+		// the stream copy of copyArgs, read from the standard input
+		input = "pipe:0"
+		args = append(args, "-f", "matroska")
+	}
 	args = append(args,
-		"-i", config.Path,
+		"-i", input,
 		"-map", "0:V:0", // only the first video stream that is not a cover is decoded
 		"-vf", strings.Join([]string{
 			// express the timestamps in microseconds whatever the container time base: the
@@ -147,6 +190,14 @@ func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFram
 		// encodes number such frames by their index (see frameIndexTimestamps).
 		"-f", "null", "-",
 	)
+	var copyArgs []string
+	if config.CopiedIntoMatroska {
+		copyArgs = []string{
+			"-hide_banner", "-loglevel", "error", "-nostdin",
+			"-i", config.Path,
+			"-map", "0:V:0", "-c", "copy", "-f", "matroska", "pipe:1",
+		}
+	}
 	// Prepare command
 	if config.Debug != nil {
 		action := "Count frames"
@@ -156,9 +207,28 @@ func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFram
 		case config.Frames > 1:
 			action = fmt.Sprintf("Read the first %d frames", config.Frames)
 		}
-		config.Debug(fmt.Sprintf("%s with: %s", action, getPrintableCMDLine(FFMPEGBinary, args)))
+		cmdLine := getPrintableCMDLine(FFMPEGBinary, args)
+		if copyArgs != nil {
+			action += " of the stream copy into Matroska"
+			cmdLine = getPrintableCMDLine(FFMPEGBinary, copyArgs) + " | " + cmdLine
+		}
+		config.Debug(fmt.Sprintf("%s with: %s", action, cmdLine))
 	}
 	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
+	var (
+		copied       *streamCopy
+		countStarted bool
+	)
+	if copyArgs != nil {
+		if copied, err = startStreamCopy(ctx, cmd, copyArgs, config.RuntimeError); err != nil {
+			return
+		}
+		defer func() {
+			if !countStarted {
+				copied.abort()
+			}
+		}()
+	}
 	// Prepare output handling: stdout for progress, stderr for the frames timestamps
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -174,6 +244,10 @@ func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFram
 	if err = cmd.Start(); err != nil {
 		err = fmt.Errorf("error starting %s: %w\n%s", FFMPEGBinary, err, getPrintableCMDLine(FFMPEGBinary, args))
 		return
+	}
+	countStarted = true
+	if copied != nil {
+		copied.countStarted()
 	}
 	// Start monitoring goroutines (after cmd.Start to avoid goroutine leak on error)
 	progressDone := make(chan struct{})
@@ -202,8 +276,23 @@ func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFram
 	}
 	<-progressDone
 	<-logsDone
-	if err = cmd.Wait(); err != nil {
+	err = cmd.Wait()
+	var copyErr error
+	if copied != nil {
+		copyErr = copied.wait()
+	}
+	switch {
+	case err != nil && copyErr != nil:
+		// the count failed, and the copy writing to it with it, or the count read what a failed copy
+		// wrote: both are told
+		err = fmt.Errorf("error during %s execution: %w\n%s\n%w", FFMPEGBinary, err, getPrintableCMDLine(FFMPEGBinary, args), copyErr)
+		return
+	case err != nil:
 		err = fmt.Errorf("error during %s execution: %w\n%s", FFMPEGBinary, err, getPrintableCMDLine(FFMPEGBinary, args))
+		return
+	case copyErr != nil:
+		// the count read the stream the copy wrote before it failed: not the file's
+		err = copyErr
 		return
 	}
 	if frames.Nb <= 0 {
@@ -212,6 +301,62 @@ func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFram
 		return
 	}
 	return
+}
+
+// streamCopy is the ffmpeg copying the video of a file into Matroska for CountFrames, its output the
+// standard input of the counting ffmpeg (see CountFramesConfig.CopiedIntoMatroska).
+type streamCopy struct {
+	cmd    *exec.Cmd
+	args   []string
+	stderr bytes.Buffer
+	reader *os.File // the reading end of the pipe, held until the count has started
+}
+
+// startStreamCopy starts the ffmpeg of copyArgs writing into a pipe that count, not started yet,
+// reads as its standard input, at ProcessPriority as every long run of the package.
+func startStreamCopy(ctx context.Context, count *exec.Cmd, copyArgs []string, runtimeError func(error)) (copied *streamCopy, err error) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		err = fmt.Errorf("error creating the pipe of the stream copy: %w", err)
+		return
+	}
+	copied = &streamCopy{cmd: childprocess.CommandContext(ctx, FFMPEGBinary, copyArgs...), args: copyArgs, reader: reader}
+	copied.cmd.Stdout = writer
+	copied.cmd.Stderr = &copied.stderr
+	err = copied.cmd.Start()
+	// the copy holds its own end now: the count sees the end of the stream once the copy closes it
+	writer.Close()
+	if err != nil {
+		reader.Close()
+		err = fmt.Errorf("error starting %s: %w\n%s", FFMPEGBinary, err, getPrintableCMDLine(FFMPEGBinary, copyArgs))
+		return nil, err
+	}
+	count.Stdin = reader
+	if err := processpriority.Set(copied.cmd.Process.Pid, ProcessPriority); err != nil && runtimeError != nil {
+		runtimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+	}
+	return copied, nil
+}
+
+// countStarted closes the reading end of the pipe the count started with holds its own of.
+func (copied *streamCopy) countStarted() {
+	copied.reader.Close()
+}
+
+// abort ends a copy whose count did not start, and waits for it.
+func (copied *streamCopy) abort() {
+	copied.reader.Close()
+	_ = copied.cmd.Process.Kill()
+	_ = copied.cmd.Wait()
+}
+
+// wait waits for the copy to end, and returns its failure with what it wrote on its standard error.
+func (copied *streamCopy) wait() error {
+	if err := copied.cmd.Wait(); err != nil {
+		return fmt.Errorf("error during the stream copy of %s into Matroska: %w\n%s%s", FFMPEGBinary, err, copied.stderr.String(),
+			getPrintableCMDLine(FFMPEGBinary, copied.args))
+	}
+	return nil
 }
 
 const (

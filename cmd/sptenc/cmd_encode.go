@@ -505,7 +505,9 @@ var encodeCommand = &cli.Command{
 			// directory whose segments do not go together: RGB pictures among YUV ones or the
 			// reverse, a segment holding no video stream, an interlaced one, and a segment
 			// declaring another codec, picture size, pixel format, color range, matrix,
-			// primaries, transfer, HDR metadata (PQ segments) or frame rate than the first (see
+			// primaries, transfer, HDR metadata (PQ segments) or frame rate than the first, and,
+			// where their merge is the reference of the final VMAF, a segment whose video packets
+			// that merge would not decode to what the segment decodes to alone (see
 			// probePreSplitSegments)
 			fmt.Fprintln(bypass, "Calculating total duration of segments...")
 			var fullChroma bool

@@ -1217,14 +1217,20 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // picture size, its pixel format, its color range, matrix, primaries and transfer, the HDR metadata
 // of a directory of PQ segments (see segmentHDRMetadata), and its frame rate, which the search
 // compares again with the original file's. None of them may hold no video stream at all, or be
-// interlaced.
+// interlaced. Where the merge of the segments is the reference of the final VMAF (a directory of
+// YUV segments none of which holds full chroma pictures), their video packets must also all have a
+// presentation timestamp, but the first segment's before its first keyframe, every segment after the
+// first start its video on a keyframe and decode alone to a frame per video packet, and the first
+// decode alone to what it decodes to stream-copied into Matroska where its MP4 edit list hides
+// packets (see segmentsPacketsRefusal).
 //
 // The comparisons are one chain, so that a directory breaking two rules is refused on the first of
 // them: per segment, no video stream, the index of its video stream, the kind of pictures (RGB or
 // YUV), the codec, the picture size, the pixel format, the color range, the matrix, the primaries,
 // the transfer, the mastering display, the content light level, Dolby Vision and HDR10+ (a
 // directory of PQ segments), and the frame rate, the scan type being read of every segment, the
-// first one included. A comparison needing a value the first segment does not declare is off, as the codec's
+// first one included; then, once every segment declares what the first one declares, the video
+// packets of each segment in turn. A comparison needing a value the first segment does not declare is off, as the codec's
 // and the picture size's have always been: a first segment holding no video stream at all is refused
 // by checkSourceVideo, which runs after this, and the index comparison, which sits before the case
 // switching the others off, carries that guard itself.
@@ -1395,6 +1401,113 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // tags from the first segment's alone. A record whose base layer is no HDR10 picture
 // (compatibility 0) is refused on every segment as checkHDRSource refuses it on the first (see
 // segmentHDRMetadata).
+//
+// # WHY THE VIDEO PACKETS ARE READ, WHERE THE SEGMENTS ARE MERGED
+//
+// The search encodes and counts each segment alone, but the reference of the final VMAF is the
+// stream-copy merge of the segments (see ffmpeg.ConcatConfig), whose decoder carries its pictures
+// from one segment into the next. A segment cut by a stream copy on the keyframes of an open GOP
+// holds leading pictures, presented before its keyframe and predicted from the pictures before the
+// cut: alone the decoder drops them, in the merge it decodes them against the segment before. So
+// the merge holds more frames than the encodes, and the run failed after its whole search. Measured
+// with libx265, ffmpeg's master build of 2026-12 (N-130592), on directories of six segments of 1 s
+// cut from one synthetic 6 s clip of 144 frames at 24000/1001 (BENCHMARKS.md, Pre-split segments
+// that do not decode alone to what their merge holds):
+//   - HEVC with open GOPs, cut by ffmpeg's segment muxer (in Matroska, and by mkvmerge's --split):
+//     29 encodes, then "source has 144 frames but encoded output has 133 frames"; with
+//     -reset_timestamps 1, Matroska gives no presentation timestamp to those leading pictures, being
+//     before 0, and the merge failed in ffmpeg's muxer ("Can't write packet with unknown timestamp",
+//     exit status 234) after 29 encodes, a first segment holding such packets alone failing so after
+//     21; in MP4 the run was refused at once as of a variable frame rate.
+//   - H.264 with open GOPs (libx264, open-gop=1), in Matroska, MP4 and mkvmerge's splits: 29
+//     encodes, then 144 against 136 frames.
+//   - H.264 cut between two keyframes (-break_non_keyframes 1): every segment after the first
+//     starting on packets that decode against pictures before the cut, 20 encodes, then 144 against
+//     102 frames.
+//   - An MP4 segment whose edit list hides the packets before its start (an input seek): 11 encodes,
+//     then 50 against 41 frames; the first segment so, 32 encodes, then 146 against 137 frames, the
+//     decoder dropping alone the packets an edit list hides (it drops the frames of the packets
+//     flagged discarded: libavcodec/decode.c of 9.0.2) and the merge, a stream copy into Matroska,
+//     which has no edit list, decoding them.
+//   - An MP4 segment whose edit list ends before its media, as one rewritten to trim a file at its
+//     end without re-encoding it: the mov demuxer reads the packets after its end up to the next
+//     keyframe (and one more where the pictures are reordered) and flags them discarded, after its
+//     last picture. Three MP4 segments of 2 s of closed-GOP H.264 without B-frames at 24 fps, the
+//     second cut with -t 3 and its edit list ended at 2 s (49 packets, 1 hidden): 12 encodes, then
+//     145 against 144 frames; the segment muxer's MP4 segments of the clip above, the second
+//     replaced by a cut of 48 frames of H.264 with two B-frames whose edit list ends after 24 (49
+//     packets, 25 hidden): 30 encodes, then 169 against 144. Placed first, such a segment was
+//     refused by the count of its stream copy below, and with that count removed it too failed
+//     after 12 encodes on 145 against 144: the merge decodes those packets wherever they are.
+//
+// So the packets of each segment are listed (ffmpeg.CountVideoPackets) and the directory refused
+// before anything is written: a video packet without a presentation timestamp, the muxer of the
+// merge refusing it whatever its place, on any segment but before the first segment's first
+// keyframe (VideoPacketCount.NoTimestampFromKeyframe), which the merge's stream copy, starting on a
+// keyframe, leaves out; a segment holding packets an MP4 edit list hides after its last picture
+// (VideoPacketCount.DiscardedAfterEnd), the first included, without decoding it, as the concat
+// command refuses such a file; a segment after the first whose video does not start on a keyframe;
+// a segment after the first holding packets presented before the start of its video
+// (VideoPacketCount.BeforeStart), decoded alone to tell whether those packets give frames (they do
+// in a segment whose leading pictures decode without the pictures before the cut, which was not
+// met: libx265's radl option wrote none) and refused when it does not decode to a frame per packet;
+// and a first segment holding packets an MP4 edit list hides before its first picture
+// (VideoPacketCount.Discarded, those after its last picture refused before), decoded alone and
+// stream-copied into Matroska, which is what the merge holds of it, and refused when the
+// two counts differ (see ffmpeg.CountFramesConfig.CopiedIntoMatroska). Not with its edit list
+// ignored (-ignore_editlist 1), which also gives the samples an MP4 can hold before the keyframe its
+// edit list starts from, which the merge, reading the edit list, never gives: an MP4 cut by an input
+// seek on the CRA picture of open-GOP HEVC, -ss 1.001 into 4 s of libx265, lists 74 packets, 2 of
+// them hidden, and decodes to 72 frames alone, stream-copied into Matroska and merged by the concat
+// demuxer, and to 96 with its edit list ignored; followed by a closed-GOP segment of 48 frames, its
+// directory completes, and a count with the edit list ignored refused it before the search. The first segment is decoded first in the merge too, which starts on its first
+// keyframe, so its packets before that keyframe and the leading pictures of that keyframe are lost
+// in both, and are not refused: two directories whose first segment alone held such packets
+// completed, as before, and so does a directory whose first segment is cut between two keyframes
+// with -reset_timestamps 1, two of its packets before its keyframe without a timestamp (frames 9 to
+// 47 of the clip, closed-GOP H.264), with the output video packets and final VMAF it had before
+// these checks. Hence no frame per packet asked of the first segment: an
+// MP4 cut by an input seek on the CRA picture of open-GOP HEVC, its edit list hiding the leading
+// pictures of that picture alone, decoded alone to 24 frames of its 27 packets and to 24
+// stream-copied into Matroska, and a merge of it with the segments after it (ffmpeg's concat demuxer, a stream
+// copy into Matroska) held the pictures of each decoded alone, frame for frame (that directory
+// itself is refused as of a variable frame rate, its average rate counting the hidden packets). The
+// timestamps and the keyframe are read from the list, and a segment is decoded only where the list
+// can not clear it, which no closed-GOP segment was (segments cut on the keyframes of closed GOPs, in
+// Matroska and MP4, with and without -reset_timestamps 1, by mkvmerge's --split, and the FFV1
+// segments of sptenc's split, every packet of which is a keyframe: none was decoded, and every one
+// of those directories completed with the same output video packets and final VMAF as before).
+//
+// Where masters are written (RGB segments, or a directory holding a full chroma one: see
+// writeSegmentsMasters), the merge takes the masters, each written from its segment decoded alone:
+// three directories of 4:4:4 segments, open-GOP HEVC with and without -reset_timestamps 1 and H.264
+// cut between keyframes, completed (RGB segments read in the code, not run), their frames lost
+// against the original file said before the search by the comparison with it (see
+// checkSegmentsFrames), which warns and does not refuse. Their packets are not read: refusing them
+// would refuse directories that complete.
+//
+// Rejected:
+//   - Refusing segments counting their video in different time bases, as concat does: the merge of
+//     the segments is read for its pictures alone, and the encodes are merged on their own grid.
+//     Three MP4 directories whose first or third segment counted at 1/100000, 1/90000 or 1/1000
+//     among segments at 1/24000 completed with the very output video packets and final VMAF of the
+//     directory of one time base; their merge held the 144 pictures of the segments in order, its
+//     timestamps off one grid (109, 96 and 25 steps of the sorted timestamps that are not 41 or 42
+//     ms), which the frame count of that merge prints as error lines.
+//   - Placing the videos of that merge by the gap of each segment's video in its file, as concat
+//     does: segments each holding their AAC audio gave a merge of the same pictures in order and
+//     the same final VMAF as the same segments without audio (93.345207).
+//   - The NAL unit types of the pictures (RASL) to tell the leading pictures: the decoder decides
+//     which pictures it shows, and an MP4 edit list hides packets of every type.
+//   - Refusing the MP4 segments after the first whose edit list starts inside their first picture,
+//     as concat refuses the files that show it too briefly (see concatEditListRefusal): such a cut
+//     of the keyframe of frame 24 hides no packet, so the chain lets it through, and five directories
+//     of closed-GOP H.264 in MP4 whose second segment is such a cut (ffmpeg -ss 1.01 to 1.04 before
+//     -i, its first picture shown 32.7 down to 2.7 ms) completed with the output video packets and
+//     final VMAF of the directory cut on keyframes, their merge holding the pictures of the
+//     segments in order; where it is shown 17.7 ms or less, two steps of the merge's sorted
+//     timestamps were not 41 or 42 ms, which the frame count of that merge prints as an error line.
+//     The merge is read for its pictures, as with the time bases above.
 func probePreSplitSegments(ctx context.Context, segmentPaths []string, firstFrame func(context.Context) (ffmpeg.FFProbeFrame, error),
 	debug bool) (durations []time.Duration, fullChroma bool, err error) {
 	var (
@@ -1532,7 +1645,113 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, firstFram
 		fullChroma = fullChroma || video != nil && ffmpeg.IsFullChromaYUV(video.PixFmt)
 		durations[i] = stats.Format.Duration
 	}
+	// The video packets of the segments, once every segment declares what the first one declares,
+	// where their merge is the reference of the final VMAF: RGB and full chroma segments get masters,
+	// which that merge takes in their place (see writeSegmentsMasters and WHY THE VIDEO PACKETS ARE
+	// READ, WHERE THE SEGMENTS ARE MERGED)
+	if first != nil && !rgb && !fullChroma {
+		err = segmentsPacketsRefusal(ctx, segmentPaths, first.CodecName, debug)
+	}
 	return
+}
+
+// segmentsPacketsRefusal reads the video packets of every segment of a pre-split directory, whose
+// video codec is codec, and returns why the merge of the segments would not hold what each segment
+// decodes to alone, nil when it would: in this order per segment, a video packet without a
+// presentation timestamp (from its first keyframe on, for the first segment), video packets an MP4
+// edit list hides after the last picture, a first segment holding packets an MP4 edit list hides
+// (before its first picture, by then) that decodes alone to another number of frames than
+// stream-copied into Matroska, a segment after the first whose video does not start on a keyframe,
+// and a segment after the first holding packets presented before the start of its video that does
+// not decode alone to a frame per packet, the third and the last decoded to tell (see
+// probePreSplitSegments, WHY THE VIDEO PACKETS ARE READ, WHERE THE SEGMENTS ARE MERGED). A read ended
+// by the cancellation of the run returns its error as it is (see countCancelled).
+func segmentsPacketsRefusal(ctx context.Context, segmentPaths []string, codec ffmpeg.CodecName, debug bool) error {
+	printDebug := func(s string) {
+		if debug {
+			fmt.Fprintf(liveprogress.Bypass(), "DEBUG: %s\n", s)
+		}
+	}
+	for i, path := range segmentPaths {
+		name := shellescape.Quote(filepath.Base(path))
+		packets, err := ffmpeg.CountVideoPackets(ctx, ffmpeg.CountVideoPacketsConfig{Path: path, Debug: printDebug})
+		if err != nil {
+			if countCancelled(ctx, err) {
+				return err
+			}
+			return fmt.Errorf("failed to read the video packets of segment %s: %w", name, err)
+		}
+		// the first segment's packets before its first keyframe are left out of the merge by its
+		// stream copy, which starts on a keyframe: only those from its first keyframe on reach the
+		// muxer
+		noTimestamp, of := packets.NoTimestamp, fmt.Sprintf("%d video packets of segment %s", packets.Packets, name)
+		if i == 0 {
+			noTimestamp = packets.NoTimestampFromKeyframe
+			of = fmt.Sprintf("%d video packets of segment %s from its first keyframe on", packets.Packets-packets.BeforeKeyframe, name)
+		}
+		switch {
+		case noTimestamp > 0:
+			verb := "have"
+			if noTimestamp == 1 {
+				verb = "has"
+			}
+			return fmt.Errorf("%d of the %s %s no presentation timestamp (a Matroska file gives none to a picture before 0, as a stream copy cut with -reset_timestamps 1 leaves the leading pictures of an open GOP): the segments of a directory must all give every video packet one, but the packets of the first before its first keyframe, which the merge of the segments the final VMAF is computed against leaves out, ffmpeg's muxer refusing such packets in that merge",
+				noTimestamp, of, verb)
+		case packets.DiscardedAfterEnd > 0:
+			// the merge, a stream copy into Matroska, writes every packet of each segment, and
+			// decodes those an edit list hides after its last picture, which a segment decoded
+			// alone drops, wherever the segment is (see WHY THE VIDEO PACKETS ARE READ, WHERE THE
+			// SEGMENTS ARE MERGED)
+			packetsHidden := "video packets"
+			if packets.DiscardedAfterEnd == 1 {
+				packetsHidden = "video packet"
+			}
+			return fmt.Errorf("segment %s holds %d %s its MP4 edit list hides after its last picture (an edit list ending before the media, as one rewritten to trim a file at its end without re-encoding it, has the mov demuxer read the packets after its end up to the next keyframe): the segments of a directory must hold no such packet, the merge of the segments the final VMAF is computed against, a stream copy into Matroska, which has no edit list, decoding them",
+				name, packets.DiscardedAfterEnd, packetsHidden)
+		case i == 0 && packets.Discarded > 0:
+			// decoded alone the packets an MP4 edit list hides are dropped, in the merge, a stream
+			// copy into Matroska, which keeps no such flag, they are decoded: stream-copied into
+			// Matroska, the segment decodes to what the merge holds of it (see
+			// ffmpeg.CountFramesConfig.CopiedIntoMatroska; read with its edit list ignored, it also
+			// gives the samples an MP4 can hold before the keyframe its edit list starts from, which
+			// the merge, reading the edit list, never gives)
+			alone, err := ffmpeg.CountFrames(ctx, ffmpeg.CountFramesConfig{Path: path, Codec: codec, Debug: printDebug})
+			if err != nil {
+				if countCancelled(ctx, err) {
+					return err
+				}
+				return fmt.Errorf("failed to count the frames of segment %s, which holds video packets an edit list hides: %w", name, err)
+			}
+			merged, err := ffmpeg.CountFrames(ctx, ffmpeg.CountFramesConfig{Path: path, Codec: codec, CopiedIntoMatroska: true, Debug: printDebug})
+			if err != nil {
+				if countCancelled(ctx, err) {
+					return err
+				}
+				return fmt.Errorf("failed to count the frames of segment %s stream-copied into Matroska: %w", name, err)
+			}
+			if alone.Nb != merged.Nb {
+				return fmt.Errorf("segment %s decodes alone to %d frames and to %d stream-copied into Matroska, %d of its %d video packets hidden by its edit list before its first picture (as ffmpeg -ss before -i with -c copy cuts an MP4 file): the first segment of a directory must decode alone to the frames the merge of the segments the final VMAF is computed against holds of it, that merge, a stream copy into Matroska, which has no edit list, decoding the packets the edit list hides",
+					name, alone.Nb, merged.Nb, packets.Discarded, packets.Packets)
+			}
+		case i == 0: // decoded first in the merge too: its packets before its first keyframe left out, its leading pictures dropped
+		case !packets.FirstIsKeyframe:
+			return fmt.Errorf("segment %s does not start its video on a keyframe (a stream copy cut between two keyframes starts on packets that decode against pictures before the cut): the segments of a directory must all start their video on a keyframe but the first, the merge of the segments the final VMAF is computed against decoding those packets against the pictures of the segment before",
+				name)
+		case packets.BeforeStart > 0:
+			frames, err := ffmpeg.CountFrames(ctx, ffmpeg.CountFramesConfig{Path: path, Codec: codec, Debug: printDebug})
+			if err != nil {
+				if countCancelled(ctx, err) {
+					return err
+				}
+				return fmt.Errorf("failed to count the frames of segment %s, which holds video packets presented before the start of its video: %w", name, err)
+			}
+			if frames.Nb != packets.Packets {
+				return fmt.Errorf("segment %s decodes alone to %d frames of its %d video packets, %d of them presented before the start of its video (the leading pictures of an open GOP, as a stream copy cut on its keyframes leaves them, or the packets an MP4 edit list hides): the segments of a directory must all decode alone to a frame per video packet but the first, the merge of the segments the final VMAF is computed against giving a frame for every packet of a segment after the first",
+					name, frames.Nb, packets.Packets, packets.BeforeStart)
+			}
+		}
+	}
+	return nil
 }
 
 // segmentHDRMetadata reads the HDR metadata of a segment of a pre-split directory, its video stream

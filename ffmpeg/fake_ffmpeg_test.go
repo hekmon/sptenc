@@ -69,6 +69,12 @@ const (
 	// fakeFFmpegStderrEnv on its standard error and exits with status 3: an ffprobe failing to
 	// list the first packet of a video it probed.
 	fakeFFprobeNoPacketFlags = "ffprobe-no-packet-flags"
+	// fakeFFmpegCopyFails runs the ffmpeg at the path given with its arguments, its standard streams
+	// and its exit status, but when its arguments copy a stream into Matroska on its standard output
+	// (the stream copy of CountFramesConfig.CopiedIntoMatroska), where it prints the text of fakeFFmpegStderrEnv
+	// on its standard error and exits with status 3 once that ffmpeg has ended with status 0: a copy
+	// failing after it wrote its whole stream, which the count read to its end.
+	fakeFFmpegCopyFails = "copy-fails"
 )
 
 // The files of fakeFFmpegPasses in its directory, and the frames it reports.
@@ -220,6 +226,22 @@ func runFakeFFmpeg(fake, path string, args []string) int {
 			}
 			fmt.Fprintln(os.Stderr, err)
 			return 2
+		}
+		return 0
+	case fakeFFmpegCopyFails:
+		cmd := exec.Command(path, args...)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				return exitErr.ExitCode()
+			}
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		if slices.Contains(args, "copy") && slices.Contains(args, "matroska") && slices.Contains(args, "pipe:1") {
+			fmt.Fprint(os.Stderr, os.Getenv(fakeFFmpegStderrEnv))
+			return 3
 		}
 		return 0
 	case fakeFFmpegPriority:

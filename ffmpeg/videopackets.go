@@ -34,6 +34,14 @@ type VideoPacketCount struct {
 	// NoTimestamp is how many of them have no presentation timestamp. They are counted in Packets
 	// and never in BeforeStart.
 	NoTimestamp int
+	// NoTimestampFromKeyframe is how many of those come, in decode order, at or after the first
+	// packet flagged as a keyframe (none in a stream holding no keyframe): those ffmpeg's stream copy
+	// keeps (see BeforeKeyframe).
+	NoTimestampFromKeyframe int
+	// Discarded is how many of them are flagged as discarded (ffprobe's D): the packets an MP4 edit
+	// list hides, which the decoder of the file drops (AV_PKT_FLAG_DISCARD, set by the mov demuxer
+	// alone among the demuxers of libavformat 9.0.2, and honored by libavcodec's decode.c).
+	Discarded int
 	// FirstIsKeyframe tells whether the first packet, in decode order, is flagged as a keyframe
 	// (see VideoStartsOnKeyframe).
 	FirstIsKeyframe bool
@@ -133,7 +141,8 @@ func roundHalfAwayFromZero(value *big.Rat) *big.Int {
 
 // CountVideoPackets lists the packets of the first video stream of a file that is not a cover
 // (V:0), the whole file read and nothing decoded, as -count_packets reads it: how many there are,
-// how many are presented before the start of the stream, how many have no presentation timestamp,
+// how many are presented before the start of the stream, how many have no presentation timestamp
+// (and how many of those come from the first keyframe on), how many are flagged as discarded,
 // whether the first one is a keyframe and how many come before the first keyframe. A file whose
 // video holds no packet is an error.
 //
@@ -434,7 +443,8 @@ func parsePacketListing(report []byte) (listing packetListing, err error) {
 
 // parseVideoPacketCount reads the report of CountVideoPackets: the packets in decode order, each
 // with its presentation timestamp (absent for a packet without one, which is counted, in
-// NoTimestamp and never before the start) and its flags, the stream with its start (absent when
+// NoTimestamp, and in NoTimestampFromKeyframe from the first keyframe on, and never before the
+// start) and its flags (a keyframe, a packet discarded), the stream with its start (absent when
 // unknown) and its time base, and the start of the file (absent when unknown) and the name of its
 // demuxer. The start is the first presented packet's where ffprobe's is not the video's own (see
 // WHY THE START FROM THE PACKETS and WHY A START THE MOV DEMUXER GIVES IS KEPT in
@@ -480,10 +490,16 @@ func parseVideoPacketCount(report []byte) (count VideoPacketCount, listing packe
 		}
 		count.BeforeKeyframe++
 	}
-	for _, packet := range listing.packets {
+	for i, packet := range listing.packets {
+		if !firstPresented(packet.Flags) {
+			count.Discarded++
+		}
 		switch {
 		case packet.PTS == nil:
 			count.NoTimestamp++
+			if i >= count.BeforeKeyframe {
+				count.NoTimestampFromKeyframe++
+			}
 		case start != nil && *packet.PTS < *start:
 			count.BeforeStart++
 		}

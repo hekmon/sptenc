@@ -52,7 +52,9 @@ func TestCountVideoPackets(t *testing.T) {
 }
 
 // TestParseVideoPacketCount reads literal reports: a packet without a timestamp counted, as one
-// without a timestamp and never before the start, the flag of the first packet alone, a report
+// without a timestamp and never before the start, and from the first keyframe on where it comes
+// after it (seen failing with every packet without a timestamp counted so), a packet flagged as
+// discarded counted (seen failing with none counted), the flag of the first packet alone, a report
 // without a packet refused, and the start of the video: the one ffprobe gives where it is the first
 // presented packet's or not its file's, decode timestamps listed or not; the first presented packet's
 // where ffprobe gives none, or gives the start of its file, rescaled to the video's time base, that is
@@ -71,7 +73,13 @@ func TestParseVideoPacketCount(t *testing.T) {
 		{"keyframe first", `{"packets":[{"pts":0,"dts":0,"flags":"K__"},{"pts":42,"dts":42,"flags":"___"}],"streams":[{"start_pts":0}]}`,
 			VideoPacketCount{Packets: 2, FirstIsKeyframe: true}, ""},
 		{"no timestamp", `{"packets":[{"pts":10,"flags":"K__"},{"flags":"___"},{"pts":5,"dts":5,"flags":"___"}],"streams":[{"start_pts":10}]}`,
-			VideoPacketCount{Packets: 3, BeforeStart: 1, NoTimestamp: 1, FirstIsKeyframe: true}, ""},
+			VideoPacketCount{Packets: 3, BeforeStart: 1, NoTimestamp: 1, NoTimestampFromKeyframe: 1, FirstIsKeyframe: true}, ""},
+		// packets without a timestamp before the first keyframe and after it: those after it alone
+		// counted from the keyframe on, and none in a stream holding no keyframe
+		{"no timestamp around the keyframe", `{"packets":[{"flags":"___"},{"pts":20,"flags":"K__"},{"flags":"___"},{"pts":10,"flags":"___"}],"streams":[{"start_pts":20}]}`,
+			VideoPacketCount{Packets: 4, BeforeStart: 1, NoTimestamp: 2, NoTimestampFromKeyframe: 1, BeforeKeyframe: 1}, ""},
+		{"no timestamp, no keyframe", `{"packets":[{"flags":"___"},{"pts":20,"flags":"___"},{"flags":"___"}],"streams":[{"start_pts":20}]}`,
+			VideoPacketCount{Packets: 3, NoTimestamp: 2, BeforeKeyframe: 3}, ""},
 		// the start of the file given to a short video with no decode timestamp listed: the first
 		// packet's that has a presentation timestamp, and a packet presented before it is before it
 		{"the file's start, no decode timestamp", `{"packets":[{"flags":"___"},{"pts":108442,"flags":"K__"},{"pts":104271,"flags":"___"}],"streams":[{"start_pts":103544,"time_base":"1/100000"}],"format":{"start_time":"1.035440"}}`,
@@ -88,20 +96,20 @@ func TestParseVideoPacketCount(t *testing.T) {
 			VideoPacketCount{Packets: 3, BeforeStart: 1, FirstIsKeyframe: true}, ""},
 		// a start the demuxer set that is not the file's: kept
 		{"not the file's start", `{"packets":[{"pts":-45880,"flags":"KD_"},{"pts":-33367,"flags":"_D_"},{"pts":4170,"flags":"___"}],"streams":[{"start_pts":0,"time_base":"1/100000"}],"format":{"start_time":"-0.100000"}}`,
-			VideoPacketCount{Packets: 3, BeforeStart: 2, FirstIsKeyframe: true}, ""},
+			VideoPacketCount{Packets: 3, BeforeStart: 2, Discarded: 2, FirstIsKeyframe: true}, ""},
 		// packets an MP4 edit list hides are discarded: the first presented one is the next, here at
 		// the start ffprobe gives, which is kept
 		{"discarded packets", `{"packets":[{"pts":-45880,"flags":"KD_"},{"pts":-33367,"flags":"_D_"},{"pts":0,"flags":"___"},{"pts":-8342,"flags":"_D_"}],"streams":[{"start_pts":0,"time_base":"1/100000"}],"format":{"start_time":"0.000000"}}`,
-			VideoPacketCount{Packets: 4, BeforeStart: 3, FirstIsKeyframe: true}, ""},
+			VideoPacketCount{Packets: 4, BeforeStart: 3, Discarded: 3, FirstIsKeyframe: true}, ""},
 		// the mov demuxer's start, the start of its edit list and of its file, its first presented
 		// packet in decode order a P picture presented after a B picture presented at 0, as an MP4
 		// cut by an input seek holds them: kept, the packets before 0 alone before the start; read
 		// by the Matroska demuxer, the start of the same report is that packet's (seen failing with
 		// the start of the mov demuxer taken from the packets: 3 before a start of 416)
 		{"the mov demuxer's start, the file's", `{"packets":[{"pts":-1584,"flags":"KD_"},{"pts":416,"flags":"___"},{"pts":-912,"flags":"_D_"},{"pts":0,"flags":"___"},{"pts":1760,"flags":"___"}],"streams":[{"start_pts":0,"time_base":"1/16000"}],"format":{"start_time":"0.000000","format_name":"mov,mp4,m4a,3gp,3g2,mj2"}}`,
-			VideoPacketCount{MovDemuxer: true, Packets: 5, BeforeStart: 2, FirstIsKeyframe: true, FirstShownKnown: true, FirstShown: 26 * time.Millisecond}, ""},
+			VideoPacketCount{MovDemuxer: true, Packets: 5, BeforeStart: 2, Discarded: 2, FirstIsKeyframe: true, FirstShownKnown: true, FirstShown: 26 * time.Millisecond}, ""},
 		{"the Matroska demuxer's start, the file's", `{"packets":[{"pts":-1584,"flags":"KD_"},{"pts":416,"flags":"___"},{"pts":-912,"flags":"_D_"},{"pts":0,"flags":"___"},{"pts":1760,"flags":"___"}],"streams":[{"start_pts":0,"time_base":"1/16000"}],"format":{"start_time":"0.000000","format_name":"matroska,webm"}}`,
-			VideoPacketCount{Packets: 5, BeforeStart: 3, FirstIsKeyframe: true, StartFromPackets: true, Start: 416, TimeBase: "1/16000"}, ""},
+			VideoPacketCount{Packets: 5, BeforeStart: 3, Discarded: 2, FirstIsKeyframe: true, StartFromPackets: true, Start: 416, TimeBase: "1/16000"}, ""},
 		// a mov demuxer giving no start: the first presented packet's all the same
 		{"the mov demuxer, no start", `{"packets":[{"pts":10,"flags":"K__"},{"pts":5,"flags":"___"}],"streams":[{"time_base":"1/1000"}],"format":{"format_name":"mov,mp4,m4a,3gp,3g2,mj2"}}`,
 			VideoPacketCount{MovDemuxer: true, Packets: 2, BeforeStart: 1, FirstIsKeyframe: true, StartFromPackets: true, Start: 10, TimeBase: "1/1000",
@@ -111,17 +119,17 @@ func TestParseVideoPacketCount(t *testing.T) {
 		// timestamp left out, as an MP4 cut by an input seek 0.4 s into H.264 at 24000/1001 holds
 		// them, its edit list starting inside the picture it shows at 0
 		{"the mov demuxer, a picture shortened", `{"packets":[{"pts":-6400,"flags":"KD_"},{"pts":-4400,"flags":"_D_"},{"pts":-1056,"flags":"_D_"},{"flags":"___"},{"pts":944,"flags":"___"},{"pts":0,"flags":"___"},{"pts":272,"flags":"___"}],"streams":[{"start_pts":0,"time_base":"1/16000"}],"format":{"start_time":"0.000000","format_name":"mov,mp4,m4a,3gp,3g2,mj2"}}`,
-			VideoPacketCount{MovDemuxer: true, Packets: 7, BeforeStart: 3, NoTimestamp: 1, FirstIsKeyframe: true, FirstShownKnown: true, FirstShown: 17 * time.Millisecond}, ""},
+			VideoPacketCount{MovDemuxer: true, Packets: 7, BeforeStart: 3, NoTimestamp: 1, NoTimestampFromKeyframe: 1, Discarded: 3, FirstIsKeyframe: true, FirstShownKnown: true, FirstShown: 17 * time.Millisecond}, ""},
 		// not known with one presented packet, nor with a time base that can not be read, nor for a
 		// file another demuxer reads
 		{"the mov demuxer, one picture", `{"packets":[{"pts":-6400,"flags":"KD_"},{"pts":0,"flags":"___"}],"streams":[{"start_pts":0,"time_base":"1/16000"}],"format":{"start_time":"0.000000","format_name":"mov,mp4,m4a,3gp,3g2,mj2"}}`,
-			VideoPacketCount{MovDemuxer: true, Packets: 2, BeforeStart: 1, FirstIsKeyframe: true}, ""},
+			VideoPacketCount{MovDemuxer: true, Packets: 2, BeforeStart: 1, Discarded: 1, FirstIsKeyframe: true}, ""},
 		{"the mov demuxer, no time base", `{"packets":[{"pts":0,"flags":"K__"},{"pts":272,"flags":"___"}],"streams":[{"start_pts":0}],"format":{"start_time":"0.000000","format_name":"mov,mp4,m4a,3gp,3g2,mj2"}}`,
 			VideoPacketCount{MovDemuxer: true, Packets: 2, FirstIsKeyframe: true}, ""},
 		// packets an edit list ending before the media hides after the last presented picture
 		// counted, the packet it hides before the first one not
 		{"the mov demuxer, packets hidden at the end", `{"packets":[{"pts":-1328,"flags":"KD_"},{"pts":0,"flags":"___"},{"pts":672,"flags":"___"},{"pts":1344,"flags":"_D_"},{"pts":2016,"flags":"_D_"}],"streams":[{"start_pts":0,"time_base":"1/16000"}],"format":{"start_time":"0.000000","format_name":"mov,mp4,m4a,3gp,3g2,mj2"}}`,
-			VideoPacketCount{MovDemuxer: true, Packets: 5, BeforeStart: 1, FirstIsKeyframe: true, FirstShownKnown: true, FirstShown: 42 * time.Millisecond, DiscardedAfterEnd: 2}, ""},
+			VideoPacketCount{MovDemuxer: true, Packets: 5, BeforeStart: 1, FirstIsKeyframe: true, FirstShownKnown: true, FirstShown: 42 * time.Millisecond, Discarded: 3, DiscardedAfterEnd: 2}, ""},
 		{"the Matroska demuxer, a picture shortened", `{"packets":[{"pts":0,"flags":"K__"},{"pts":17,"flags":"___"}],"streams":[{"start_pts":0,"time_base":"1/1000"}],"format":{"start_time":"0.000000","format_name":"matroska,webm"}}`,
 			VideoPacketCount{Packets: 2, FirstIsKeyframe: true}, ""},
 		// no start given: the first presented packet's, the first that has a timestamp when every
@@ -129,7 +137,7 @@ func TestParseVideoPacketCount(t *testing.T) {
 		{"no start", `{"packets":[{"pts":10,"flags":"K__"},{"pts":5,"flags":"___"}],"streams":[{"time_base":"1/1000"}],"format":{}}`,
 			VideoPacketCount{Packets: 2, BeforeStart: 1, FirstIsKeyframe: true, StartFromPackets: true, Start: 10, TimeBase: "1/1000"}, ""},
 		{"no start, every packet discarded", `{"packets":[{"pts":10,"flags":"KD_"},{"pts":5,"flags":"_D_"}],"streams":[{"time_base":"1/1000"}]}`,
-			VideoPacketCount{Packets: 2, BeforeStart: 1, FirstIsKeyframe: true, StartFromPackets: true, Start: 10, TimeBase: "1/1000"}, ""},
+			VideoPacketCount{Packets: 2, BeforeStart: 1, Discarded: 2, FirstIsKeyframe: true, StartFromPackets: true, Start: 10, TimeBase: "1/1000"}, ""},
 		// a start that can not be compared with the file's is kept
 		{"no file start", `{"packets":[{"pts":10,"flags":"K__"}],"streams":[{"start_pts":12,"time_base":"1/1000"}]}`,
 			VideoPacketCount{Packets: 1, BeforeStart: 1, FirstIsKeyframe: true}, ""},
@@ -330,7 +338,8 @@ func TestCountVideoPacketsVideoAloneWithoutStart(t *testing.T) {
 // frames): the mov demuxer starts its video at 0, the start of its edit list and of its file, where
 // its first presented packet in decode order is a P picture presented 26 ms after a B picture
 // presented at 0. Its start is the demuxer's, a gap of 0, the 2 packets the edit list hides before
-// it (seen failing with the start taken from that packet: a gap of 26 ms and 3 packets before it).
+// it, both flagged discarded (seen failing with the start taken from that packet: a gap of 26 ms and
+// 3 packets before it).
 func TestCountVideoPacketsMP4SeekCut(t *testing.T) {
 	ctx := context.Background()
 	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
@@ -384,8 +393,8 @@ func TestCountVideoPacketsMP4SeekCut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if count.StartFromPackets || count.BeforeStart != 2 || count.Packets != 120 {
-		t.Errorf("got %+v, want 120 packets, 2 before the start the demuxer gives", count)
+	if count.StartFromPackets || count.BeforeStart != 2 || count.Discarded != 2 || count.Packets != 120 {
+		t.Errorf("got %+v, want 120 packets, 2 before the start the demuxer gives, both flagged discarded", count)
 	}
 	// its edit list starts 16 ms into the picture it shows at 0, and shows the next one 26 ms after
 	// it
