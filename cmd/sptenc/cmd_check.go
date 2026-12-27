@@ -29,8 +29,9 @@ var checkCommand = &cli.Command{
 		"    PQ sources need, are listed after them and leave the status to the others)\n" +
 		"  * ffprobe\n" +
 		"  * mkvpropedit\n" +
-		"  * optional, for keeping the Dolby Vision of a source: dovi_tool, mkvmerge and mkvextract\n" +
-		"    (listed after the others, they leave the status to them)",
+		"  * optional, for keeping the Dolby Vision and the HDR10+ of a source: dovi_tool for the first,\n" +
+		"    hdr10plus_tool for the second, mkvmerge and mkvextract for both (listed after the others,\n" +
+		"    they leave the status to them)",
 	Action: func(ctx context.Context, cmd *cli.Command) (err error) {
 		fmt.Println()
 		fmt.Println("Third-Party Tools Check")

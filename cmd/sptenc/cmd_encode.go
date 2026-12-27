@@ -40,14 +40,16 @@ var encodeCommand = &cli.Command{
 		"    scene-aligned segments, and encodes each one (one-shot process).\n" +
 		"  * Directory of pre-split video files: every file is treated as an already-segmented scene.\n" +
 		"    Files are processed in alphabetical order — name them accordingly (e.g. seg_01.mkv,\n" +
-		"    seg_02.mkv) to preserve scene order. All files must hold a video stream, declare the same\n" +
-		"    codec, picture size, pixel format, color range, matrix, primaries, transfer and frame\n" +
-		"    rate, and none may be interlaced: a directory that disagrees is refused before anything\n" +
-		"    is encoded, naming the file and both values. So is a directory of YUV 4:2:0 or 4:2:2\n" +
-		"    segments one encoder wrote with different settings, when its codec holds them apart from the\n" +
-		"    packets (FFV1, HEVC: see MANUAL.md, Pre-segmented Input). They must also be all RGB or all\n" +
-		"    YUV: RGB ones, an upscaler's for instance, are converted to YUV first, and 4:4:4 ones\n" +
-		"    subsampled to 4:2:0, as the master of a file is (see MANUAL.md, RGB sources).\n" +
+		"    seg_02.mkv) to preserve scene order. All files must hold a video stream, at the same index\n" +
+		"    among their streams, declare the same codec, picture size, pixel format, color range,\n" +
+		"    matrix, primaries, transfer, chroma location and frame rate, and, for PQ ones, the same HDR\n" +
+		"    metadata, and none may be interlaced: a directory that disagrees is refused before anything\n" +
+		"    is encoded, naming the file and both values. YUV 4:2:0 and 4:2:2 segments must also decode\n" +
+		"    alone to what their merge holds, which those a stream copy cut from an open GOP or between\n" +
+		"    two keyframes do not, and hold the same codec headers, as those one encoder wrote with one\n" +
+		"    set of options do (see MANUAL.md, Pre-segmented Input). All must be RGB, or all YUV: RGB\n" +
+		"    ones, an upscaler's for instance, are converted to YUV first, and 4:4:4 ones subsampled to\n" +
+		"    4:2:0, as the master of a file is (see MANUAL.md, RGB sources).\n" +
 		"    The frames of the segments are counted against the video of --" + originalFileFlagName + " before the\n" +
 		"    search, and the frames of the output after the remux: a difference is a warning giving both\n" +
 		"    counts and how far the audio would be from the pictures at the end of the output, and the run\n" +

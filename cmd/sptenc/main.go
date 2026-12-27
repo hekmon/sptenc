@@ -132,10 +132,13 @@ func rootCommand() *cli.Command {
 			"  2. Encodes each segment independently, searching for the highest QP\n" +
 			"     (smallest file size) that still passes all enabled VMAF quality thresholds.\n" +
 			"  3. Re-encodes at a lower QP if any threshold is not met.\n" +
-			"  4. Merges all validated segments into the final output file.\n" +
-			"  5. Embeds the final VMAF results as metadata tags.\n\n" +
+			"  4. Measures the banding the encoder added at that QP, and lowers it while the banding\n" +
+			"     exceeds its thresholds.\n" +
+			"  5. Merges the segments into the final output file.\n" +
+			"  6. Embeds the final VMAF and banding results as metadata tags.\n\n" +
 			"TIME AND FILE SIZE\n" +
-			"Every segment meets the target VMAF profile at the highest QP (smallest size) that passes.\n" +
+			"Every segment is kept at the highest QP (smallest size) found to pass. One that no QP of the\n" +
+			"encoder makes pass is kept as a best effort, which the run says.\n" +
 			"Several QP candidates are encoded and measured per segment, where a standard encode makes a\n" +
 			"single pass. The floor is the same with every encoder, and the encoder sets the time and the\n" +
 			"size: a CPU encoder makes the smallest file, a GPU encoder a larger one in less time, how much\n" +
@@ -144,8 +147,8 @@ func rootCommand() *cli.Command {
 			"This is not the same as a single CRF pass followed by a whole-file VMAF check.\n" +
 			"That approach only validates an average: one complex scene in an otherwise steady movie\n" +
 			"can be destroyed while the overall result still looks acceptable. sptenc\n" +
-			"enforces its quality floor on every single scene — no segment is accepted until\n" +
-			"it passes all thresholds independently.\n\n" +
+			"checks its quality floor on every single scene, each segment being measured on its own\n" +
+			"against all thresholds.\n\n" +
 			"Use 'sptenc <command> --help' for detailed usage of any command.",
 		Version: version(),
 		Flags: []cli.Flag{
