@@ -293,18 +293,12 @@ func onFrameGrid(t *testing.T, ctx context.Context, path string, frames int) {
 }
 
 // TestConcatReorderedPictures runs concat for real on files that declare another number of reordered
-// pictures (has_b_frames).
-//
-// Refused before anything is written, saying what to do, where the merge ended with status 0 and
-// several pictures on one timestamp (each seen completing so with the refusal removed): in Matroska,
-// a file with B-frames used as references after one without B-frames, H.264 and HEVC, the third file
-// of a directory too, and a file starting on the leading pictures of an open GOP after one declaring
-// one less.
-//
-// Merged, every picture once, in order and on its time: the same files the other way round, a
-// difference of one (seen refused with any difference refused), the files refused once stream-copied
-// into MP4 as the refusal says to (seen refused with the container not looked at), and files of one
-// encoder and one set of options holding one frame, a still picture, noise and an ordinary one.
+// pictures (has_b_frames), a file with B-frames after one without above all: Matroska holds no decoding
+// timestamps, and the concat demuxer gives those of a file's first packets for what the first file
+// declares, too late for the pictures that follow. Every picture of every merge must come once, in
+// order and on its time (see concatOnTheGrid): several shared one timestamp before the decode
+// timestamps of the merge were put back (see ffmpeg.Concat; seen failing without it, and the VVC files,
+// whose keyframes are decoded before the 23 pictures shown before them, with them put back 16 frames).
 func TestConcatReorderedPictures(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -317,7 +311,7 @@ func TestConcatReorderedPictures(t *testing.T) {
 	none := func() string { return x264("none.mkv", headersSourceB, "-bf", "0") }
 	one := func() string { return x264("one.mkv", headersSourceB, "-bf", "3", "-x264-params", "b-pyramid=none") }
 	two := func() string { return x264("two.mkv", headersSourceA, "-bf", "3") }
-	copied := func(files ...string) []string { // the command of the refusal
+	copied := func(files ...string) []string { // into MP4, which holds the decoding timestamps
 		for i, file := range files {
 			files[i] = strings.TrimSuffix(file, ".mkv") + ".mp4"
 			concatCutEncode(t, ctx, "copy", "-i", file, "-map", "0:V:0", "-c", "copy", files[i])
@@ -327,56 +321,71 @@ func TestConcatReorderedPictures(t *testing.T) {
 	hevc := func() []string {
 		return []string{x265("hevc_none.mkv", headersSourceB, "bframes=0"), x265("hevc_two.mkv", headersSourceA, "bframes=4")}
 	}
-	// the second segment of an open GOP encode, from its keyframe on, the leading pictures after it
-	leading := func() string {
-		source := headersClip(t, ctx, dir, "open.mkv", strings.Replace(headersSourceB, "trim=duration=1", "trim=duration=3", 1), "libx264",
-			"-g", "24", "-bf", "3", "-x264-params", "open-gop=1:scenecut=0:repeat-headers=1:b-pyramid=none")
-		concatCutEncode(t, ctx, "copy", "-i", source, "-map", "0:v:0", "-c", "copy", "-f", "segment", "-segment_time", "0.9", filepath.Join(dir, "open_%d.mkv"))
-		return filepath.Join(dir, "open_1.mkv")
+	mpeg2 := func(name, source, bFrames string) string {
+		return headersClip(t, ctx, dir, name, source, "mpeg2video", "-q:v", "4", "-g", "24", "-bf", bFrames)
 	}
-	const again = "stream-copy every file into MP4, which holds them (ffmpeg -i in.mkv -map 0:V:0 -c copy out.mp4; under some 20 frames such a copy can declare another frame rate, and be refused for it), or encode the files again with one encoder and one set of options"
-	declares := func(file string, count int, first int) string {
-		return fmt.Sprintf("%s declares has_b_frames=%d, the pictures its decoder waits for to put them in order, where seg_01.mkv declares %d", file, count, first)
+	// 3 s of open GOPs, every keyframe but the first one decoded before pictures shown before it
+	long := strings.Replace(headersSourceA, "duration=1", "duration=3", 1)
+	open := func() string {
+		return x264("open.mkv", long, "-bf", "3", "-x264-params", "open-gop=1:scenecut=0:repeat-headers=1:b-pyramid=none")
 	}
 	for _, tc := range []struct {
-		name    string
-		refusal string
-		files   func() []string
+		name  string
+		files func() []string
+		whole func() string // what the files after the first were cut from, whole files otherwise
 	}{
-		{"H.264, none then two", declares("seg_02.mkv", 2, 0), func() []string { return []string{none(), two()} }},
-		{"H.264, none, none, then two", declares("seg_03.mkv", 2, 0), func() []string { return []string{none(), none(), two()} }},
-		{"HEVC, none then two", declares("seg_02.mkv", 2, 0), hevc},
-		{"H.264, none then one, leading pictures first", declares("seg_02.mkv", 1, 0), func() []string { return []string{none(), leading()} }},
-
-		{"H.264, two then none", "", func() []string { return []string{two(), none()} }},
-		{"H.264, none then one", "", func() []string { return []string{none(), one()} }},
-		{"H.264, one then two", "", func() []string { return []string{one(), two()} }},
-		{"H.264, none then two, copied into MP4", "", func() []string { return copied(none(), two()) }},
-		{"HEVC, none then two, copied into MP4", "", func() []string { return copied(hevc()...) }},
-		{"H.264, one set of options", "", func() []string {
+		{"H.264, none then two", func() []string { return []string{none(), two()} }, nil},
+		{"H.264, none, none, then two", func() []string { return []string{none(), none(), two()} }, nil},
+		{"HEVC, none then two", hevc, nil},
+		{"H.264, one frame, then two", func() []string {
+			return []string{x264("first.mkv", headersSourceB, "-bf", "0", "-frames:v", "1"), two()}
+		}, nil},
+		{"H.264, none then 16 B-frames of open GOPs", func() []string {
+			return []string{none(), x264("sixteen.mkv", long, "-bf", "16", "-x264-params", "open-gop=1:scenecut=0:b-adapt=0:repeat-headers=1")}
+		}, nil},
+		{"H.264, none then the segments of open GOPs", func() []string {
+			files := []string{none()}
+			concatCutEncode(t, ctx, "copy", "-i", open(), "-map", "0:v:0", "-c", "copy", "-f", "segment", "-segment_time", "0.9", filepath.Join(dir, "open_%d.mkv"))
+			for i := range 3 {
+				files = append(files, filepath.Join(dir, fmt.Sprintf("open_%d.mkv", i)))
+			}
+			return files
+		}, open},
+		{"MPEG-2, none then two", func() []string {
+			return []string{mpeg2("mpeg2_none.mkv", headersSourceB, "0"), mpeg2("mpeg2_two.mkv", headersSourceA, "2")}
+		}, nil},
+		{"VVC, 23 pictures before a keyframe", func() []string {
+			var files []string
+			for i, source := range []string{headersSourceA, headersSourceB} {
+				files = append(files, headersClip(t, ctx, dir, fmt.Sprintf("vvc%d.mkv", i), source, "libvvenc", "-pix_fmt", "yuv420p10le",
+					"-preset", "faster", "-qp", "32", "-period", "1", "-bsf:v", "dump_extra=freq=k"))
+			}
+			return files
+		}, nil},
+		{"H.264, two then none", func() []string { return []string{two(), none()} }, nil},
+		{"H.264, none then one", func() []string { return []string{none(), one()} }, nil},
+		{"H.264, one then two", func() []string { return []string{one(), two()} }, nil},
+		{"H.264, none then two, copied into MP4", func() []string { return copied(none(), two()) }, nil},
+		{"HEVC, none then two, copied into MP4", func() []string { return copied(hevc()...) }, nil},
+		{"H.264, one set of options", func() []string {
 			return []string{x264("frame.mkv", headersSourceA, "-frames:v", "1"), x264("still.mkv", "color=c=gray:size=320x192:rate=24/1:duration=1"),
 				x264("noise.mkv", headersSourceA+",noise=alls=60:allf=t"), two()}
-		}},
+		}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := tc.files()
-			if tc.refusal != "" {
-				concatRefused(t, concatDir(t, files...), tc.refusal)
-				concatRefused(t, concatDir(t, files...), again)
-				return
-			}
 			output, log, err := concatRun(t, concatDir(t, files...))
 			if err != nil {
 				t.Fatalf("expected the files merged, got %s\n%s", err, log)
 			}
-			var want []string
+			if tc.whole != nil {
+				files = []string{files[0], tc.whole()}
+			}
+			var pictures []string
 			for _, file := range files {
-				want = append(want, frameSums(t, ctx, file)...)
+				pictures = append(pictures, frameSums(t, ctx, file)...)
 			}
-			if got := frameSums(t, ctx, output); !slices.Equal(got, want) {
-				t.Errorf("expected the %d frames of the files in their order, got %d frames, not all theirs", len(want), len(got))
-			}
-			onFrameGrid(t, ctx, output, len(want))
+			concatOnTheGrid(t, ctx, output, "24/1", pictures)
 		})
 	}
 }

@@ -105,14 +105,12 @@ func TestVideoTrackSkippingCovers(t *testing.T) {
 	}
 }
 
-// TestVideoStartInFileSkipsCovers holds the gap VideoStartInFile gives, the one the concat command
-// requires every file to share before it snaps (concatSnapFrameRate): its video's, past a cover
+// TestVideoStartInFileSkipsCovers holds the gap VideoStartInFile gives: its video's, past a cover
 // listed first. On literal probes, a video 123 ms after a file whose cover and audio start at 0,
 // the cover listed first and last, and no gap known for a file of covers alone; for real, an MP4
 // file whose video starts 123 ms after its audio, its cover listed first, against the same file
 // with its cover listed last. Read from the first video stream, the gap was the cover's, 0, in
-// every file whose cover starts with it, so that concatSnapFrameRate could see no difference
-// between the videos of such files (read in its code, not run).
+// every file whose cover starts with it.
 func TestVideoStartInFileSkipsCovers(t *testing.T) {
 	cover := &FFProbeBinaryStream{CodecType: "video", CodecName: "png", StartTime: "0.000000", Disposition: FFProbeBinaryStreamDisposition{AttachedPic: 1}}
 	video := &FFProbeBinaryStream{CodecType: "video", CodecName: "mpeg4", StartTime: "0.123000"}

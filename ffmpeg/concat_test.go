@@ -130,34 +130,41 @@ func TestGenerateConcatListNegativeDurations(t *testing.T) {
 }
 
 func TestFrameGridSnap(t *testing.T) {
+	first := -62700 * time.Microsecond
 	tests := []struct {
-		frameRate string
-		expected  string
+		frameRate  string
+		firstFrame *time.Duration
+		expected   string
 	}{
-		{"24000/1001", "setts=pts='if(eq(PTS,NOPTS),NOPTS,STARTPTS+round(round((PTS-STARTPTS)*TB*24000/1001)*1001/TB/24000))'" +
+		{"24000/1001", nil, "setts=pts='if(eq(PTS,NOPTS),NOPTS,STARTPTS+round(round((PTS-STARTPTS)*TB*24000/1001)*1001/TB/24000))'" +
 			":dts='if(eq(DTS,NOPTS),NOPTS,STARTPTS+round(round((DTS-STARTPTS)*TB*24000/1001)*1001/TB/24000))'"},
-		{"25", "setts=pts='if(eq(PTS,NOPTS),NOPTS,STARTPTS+round(round((PTS-STARTPTS)*TB*25/1)*1/TB/25))'" +
+		{"25", nil, "setts=pts='if(eq(PTS,NOPTS),NOPTS,STARTPTS+round(round((PTS-STARTPTS)*TB*25/1)*1/TB/25))'" +
 			":dts='if(eq(DTS,NOPTS),NOPTS,STARTPTS+round(round((DTS-STARTPTS)*TB*25/1)*1/TB/25))'"},
 		// 59.94 fps as the Matroska demuxer reads it
-		{"19001/317", "setts=pts='if(eq(PTS,NOPTS),NOPTS,STARTPTS+round(round((PTS-STARTPTS)*TB*19001/317)*317/TB/19001))'" +
+		{"19001/317", nil, "setts=pts='if(eq(PTS,NOPTS),NOPTS,STARTPTS+round(round((PTS-STARTPTS)*TB*19001/317)*317/TB/19001))'" +
 			":dts='if(eq(DTS,NOPTS),NOPTS,STARTPTS+round(round((DTS-STARTPTS)*TB*19001/317)*317/TB/19001))'"},
+		// the first frame given, before the start of the first file
+		{"24000/1001", &first, "setts=pts='if(eq(PTS,NOPTS),NOPTS,round((round((PTS*TB-(-62700)/1000000)*24000/1001))*1001/TB/24000))'" +
+			":dts='if(eq(DTS,NOPTS),NOPTS,round((round((DTS*TB-(-62700)/1000000)*24000/1001)-64)*1001/TB/24000))'"},
 	}
 	for _, tt := range tests {
-		bsf, err := frameGridSnap(tt.frameRate)
+		bsf, err := frameGridSnap(tt.frameRate, tt.firstFrame)
 		if err != nil {
-			t.Errorf("frameGridSnap(%q) failed: %v", tt.frameRate, err)
+			t.Errorf("frameGridSnap(%q, %v) failed: %v", tt.frameRate, tt.firstFrame, err)
 			continue
 		}
 		if bsf != tt.expected {
-			t.Errorf("frameGridSnap(%q) = %s\nexpected %s", tt.frameRate, bsf, tt.expected)
+			t.Errorf("frameGridSnap(%q, %v) = %s\nexpected %s", tt.frameRate, tt.firstFrame, bsf, tt.expected)
 		}
 	}
 }
 
 func TestFrameGridSnap_InvalidFrameRate(t *testing.T) {
 	for _, frameRate := range []string{"", "23.976", "0/1", "24000/0", "-24000/1001", "24000/-1001", "24000/1001/1", "abc"} {
-		if _, err := frameGridSnap(frameRate); err == nil {
-			t.Errorf("expected an error with frame rate %q", frameRate)
+		for _, firstFrame := range []*time.Duration{nil, new(time.Duration)} {
+			if _, err := frameGridSnap(frameRate, firstFrame); err == nil {
+				t.Errorf("expected an error with frame rate %q", frameRate)
+			}
 		}
 	}
 }
@@ -169,7 +176,12 @@ func TestFrameGridSnap_InvalidFrameRate(t *testing.T) {
 // a caller setting VideoOnly alone leaves, the stream of the index above 0, a negative index
 // refused.
 func TestConcatArgs(t *testing.T) {
-	snap, err := frameGridSnap("24000/1001")
+	snap, err := frameGridSnap("24000/1001", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstFrame := 21333 * time.Microsecond
+	snapFromFirst, err := frameGridSnap("24000/1001", &firstFrame)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,6 +239,17 @@ func TestConcatArgs(t *testing.T) {
 		"-i", "list.txt", "-map", "0:v:0", "-c", "copy", "out.mkv"}
 	if !slices.Equal(args, want) {
 		t.Errorf("the index left out: %q, want %q", args, want)
+	}
+	// the first frame given: the timestamps kept (-copyts, before the input), the grid from there
+	args, err = concatArgs(ConcatConfig{ConcatListPath: "list.txt", OutputPath: "out.mkv", VideoOnly: true, FrameRate: "24000/1001", FirstFrame: &firstFrame})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []string{"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
+		strconv.FormatFloat(float64(StatsPeriod)/float64(time.Second), 'f', -1, 64), "-copyts",
+		"-i", "list.txt", "-map", "0:v:0", "-c", "copy", "-time_base:v", "1/1000", "-bsf:v", snapFromFirst, "out.mkv"}
+	if !slices.Equal(args, want) {
+		t.Errorf("the first frame given: %q, want %q", args, want)
 	}
 }
 
@@ -349,6 +372,37 @@ func TestFrameGridSnap_Exact(t *testing.T) {
 			}
 		}
 		t.Logf("1/%d: %d timestamps snapped to the tick toward zero of a half", units, halves)
+	}
+}
+
+// TestFrameGridSnapFirstFrame_Exact replays, as TestFrameGridSnap_Exact does, the expression counted from
+// a first frame given, on the millisecond, on timestamps as far from their frame as the concat command
+// lets them be: half of a frame less 1.05 ms, or half of half a frame where that is more, 4 µs for the
+// times of the list and the first frame's written to the microsecond, then rounded to the millisecond. Each lands on the time of its frame
+// rounded once.
+func TestFrameGridSnapFirstFrame_Exact(t *testing.T) {
+	const tb = 1 / float64(1000)
+	for _, rate := range []struct{ num, den int64 }{
+		{24000, 1001}, {24, 1}, {25, 1}, {30000, 1001}, {50, 1}, {60000, 1001}, {19001, 317}, {120000, 1001}, {120, 1}, {240, 1},
+	} {
+		num, den := float64(rate.num), float64(rate.den)
+		frameTime := 1000 * den / num // in ms
+		furthest := max(frameTime-1.05, frameTime/2)/2 + 0.004
+		for _, hours := range []int64{0, 1, 24} {
+			first := hours * 3600 * rate.num / rate.den
+			for frame := first; frame < first+2000; frame++ {
+				expected := divRoundHalfAway(frame*rate.den*1000, rate.num)
+				for _, away := range []float64{-furthest, 0, furthest} {
+					for _, firstFrame := range []float64{-83417, 0, 21333} { // in µs
+						pts := math.Round(float64(frame)*frameTime + away + firstFrame/1000)
+						got := math.Round(math.Round((pts*tb-firstFrame/1000000)*num/den) * den / tb / num)
+						if int64(got) != expected {
+							t.Fatalf("%d/%d fps, frame %d, %.3f ms away, the first at %.0f µs: %d ms, want %d", rate.num, rate.den, frame, away, firstFrame, int64(got), expected)
+						}
+					}
+				}
+			}
+		}
 	}
 }
 

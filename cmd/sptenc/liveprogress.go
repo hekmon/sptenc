@@ -483,18 +483,21 @@ func liveSplitScenes(ctx context.Context, path, outputDir string, totalDuration 
  * Encode
  */
 
-// liveConcatDuration merges the files of the concat command, each lasting its duration, their video
-// alone, the stream of index videoStreamIndex in each (see ffmpeg.ConcatConfig.VideoStreamIndex).
-func liveConcatDuration(ctx context.Context, workingDir, outputFile string, segments []string, segmentsDurations []time.Duration, frameRate string,
-	videoStreamIndex int, totalDuration time.Duration, debug bool) (err error) {
-	concatList, err := ffmpeg.GenerateConcatList(workingDir, segments, segmentsDurations)
+// liveConcatDuration merges the files of the concat command, each where placed puts it (see
+// concatPlaces), their video alone, the stream of index videoStreamIndex in each (see
+// ffmpeg.ConcatConfig.VideoStreamIndex), snapped to the frame grid of frameRate. The merge is then read
+// back: one that does not hold the frames of the files, each at its time, is an error (see
+// concatMergeError), as is one that can not be read, and its output is removed.
+func liveConcatDuration(ctx context.Context, workingDir, outputFile string, segments []string, placed concatPlacement, frameRate string,
+	videoStreamIndex int, debug bool) (err error) {
+	concatList, err := ffmpeg.GenerateConcatList(workingDir, segments, placed.durations)
 	if err != nil {
 		err = fmt.Errorf("failed to generate concat list file: %w", err)
 		return
 	}
 	var speed float64
 	concatBar := liveprogress.AddBar(
-		liveprogress.WithTotal(uint64(totalDuration)),
+		liveprogress.WithTotal(uint64(placed.total)),
 		liveprogress.WithRunes(fileProgressRunes),
 		liveprogress.WithSameAutoSizeInternalPadding(true, false),
 		liveprogress.WithPrependDecorator(func(bar *liveprogress.Bar) string {
@@ -509,10 +512,10 @@ func liveConcatDuration(ctx context.Context, workingDir, outputFile string, segm
 	)
 	defer liveprogress.RemoveBar(concatBar)
 	progress := func(stats ffmpeg.ProgressStats) {
-		concatBar.CurrentSet(uint64(stats.Time))
+		concatBar.CurrentSet(uint64(max(stats.Time, 0))) // ffmpeg counts it in decode timestamps, which start below 0
 		speed = stats.Speed
 	}
-	return ffmpeg.Concat(ctx, ffmpeg.ConcatConfig{
+	if err = ffmpeg.Concat(ctx, ffmpeg.ConcatConfig{
 		ConcatListPath: concatList,
 		ConcatUnsafe:   true,
 		OutputPath:     outputFile,
@@ -523,6 +526,7 @@ func liveConcatDuration(ctx context.Context, workingDir, outputFile string, segm
 		VideoOnly:        true,
 		VideoStreamIndex: videoStreamIndex,
 		FrameRate:        frameRate,
+		FirstFrame:       &placed.firstFrame,
 		// The output is the user's path, not the working directory --debug keeps: a failed merge
 		// leaves nothing there, the command refusing an existing output on the next run (see
 		// ffmpeg.Concat, WHAT A FAILED MERGE LEAVES)
@@ -536,7 +540,29 @@ func liveConcatDuration(ctx context.Context, workingDir, outputFile string, segm
 			printRuntimeError(ctx, liveprogress.Bypass(), "", err)
 		},
 		FFMPEGStatsReport: progress,
+	}); err != nil {
+		return
+	}
+	// Read the merge back
+	written, err := ffmpeg.CountVideoPackets(ctx, ffmpeg.CountVideoPacketsConfig{
+		Path: outputFile,
+		Debug: func(s string) {
+			if debug {
+				fmt.Fprintf(liveprogress.Bypass(), "DEBUG: %s\n", s)
+			}
+		},
 	})
+	if err != nil {
+		err = fmt.Errorf("failed to read the merge back: %w", err)
+	} else if err = concatMergeError(written, placed.frames, frameRate); err != nil {
+		err = fmt.Errorf("the merge does not hold the frames of the files, each at its time: %w", err)
+	}
+	if err != nil {
+		if removeErr := os.Remove(outputFile); removeErr != nil {
+			err = errors.Join(err, fmt.Errorf("failed to remove the output: %w", removeErr))
+		}
+	}
+	return
 }
 
 /*

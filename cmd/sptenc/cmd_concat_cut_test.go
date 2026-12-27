@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,42 +13,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/hekmon/sptenc/core"
 	"github.com/hekmon/sptenc/ffmpeg"
 )
-
-// TestConcatFilesFrames holds the frames concatFilesFrames gives each file on literal counts: the
-// packets of a file less those presented before its start, plus those of the next file; the packets
-// alone where no file holds such a packet, as the command counted them before.
-func TestConcatFilesFrames(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		packets []ffmpeg.VideoPacketCount
-		want    []int
-	}{
-		{"none", nil, []int{}},
-		{"one file", []ffmpeg.VideoPacketCount{{Packets: 12}}, []int{12}},
-		{"no packet before a start", []ffmpeg.VideoPacketCount{{Packets: 12}, {Packets: 7}, {Packets: 1}}, []int{12, 7, 1}},
-		// the cut of TestConcatCutFiles first, then the whole clip
-		{"cut first", []ffmpeg.VideoPacketCount{{Packets: 132, BeforeStart: 2}, {Packets: 144}}, []int{130, 144}},
-		// the segments of an open-GOP HEVC stream cut on its keyframes by the segment muxer
-		{"leading pictures", []ffmpeg.VideoPacketCount{
-			{Packets: 21}, {Packets: 25, BeforeStart: 3}, {Packets: 23, BeforeStart: 2},
-			{Packets: 25, BeforeStart: 3}, {Packets: 25, BeforeStart: 2}, {Packets: 25, BeforeStart: 1},
-		}, []int{24, 24, 24, 24, 24, 24}},
-		{"last file", []ffmpeg.VideoPacketCount{{Packets: 10}, {Packets: 10, BeforeStart: 4}}, []int{14, 6}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := concatFilesFrames(tc.packets); !slices.Equal(got, tc.want) {
-				t.Errorf("got %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
 
 // concatCutEncode runs ffmpeg with the arguments given, skipping the test when the encoder it names
 // is missing.
@@ -67,36 +39,110 @@ func concatCutEncode(t *testing.T, ctx context.Context, encoder string, args ...
 	}
 }
 
-// concatFrameGaps returns the gaps between the consecutive presentation timestamps of the video
-// packets of a file that are not one frame of the given duration, to the tick of the file.
-func concatFrameGaps(t *testing.T, ctx context.Context, path string, frame *big.Rat) (gaps []string) {
+// concatOnTheGrid checks that frame k of a merge, in presentation order, comes k frames of the rate given
+// after 0, rounded once to the output's tick, and that the merge decodes to the pictures given, by the
+// MD5 of each in the order they are shown.
+func concatOnTheGrid(t *testing.T, ctx context.Context, outputPath, rate string, pictures []string) {
 	t.Helper()
-	pts, tick := concatVideoTimestamps(t, ctx, path)
-	for i := 1; i < len(pts); i++ {
-		gap := new(big.Rat).Sub(pts[i], pts[i-1])
-		// one frame, the snap rounding each timestamp once to the tick: within a tick of it
-		if new(big.Rat).Abs(new(big.Rat).Sub(gap, frame)).Cmp(tick) > 0 {
-			gaps = append(gaps, pts[i-1].FloatString(3)+" s to "+pts[i].FloatString(3)+" s")
+	framesPerSecond, ok := new(big.Rat).SetString(rate)
+	if !ok {
+		t.Fatalf("frame rate %q", rate)
+	}
+	got, tick := concatVideoTimestamps(t, ctx, outputPath)
+	if len(got) != len(pictures) {
+		t.Errorf("%d video packets in the output, want %d", len(got), len(pictures))
+	}
+	for k := range got {
+		if want := roundToTick(new(big.Rat).Quo(big.NewRat(int64(k), 1), framesPerSecond), tick); got[k].Cmp(want) != 0 {
+			t.Errorf("frame %d at %s s, want %s s", k, got[k].FloatString(6), want.FloatString(6))
+			break
 		}
 	}
-	return
+	sums := frameSums(t, ctx, outputPath)
+	if len(sums) != len(pictures) {
+		t.Errorf("the output decodes to %d pictures, want %d", len(sums), len(pictures))
+	}
+	for k := range min(len(sums), len(pictures)) {
+		if sums[k] != pictures[k] {
+			t.Errorf("picture %d of the output is not the source's", k)
+			break
+		}
+	}
+}
+
+// TestConcatOpenGOPMPEG2 merges the segments of 4 s of MPEG-2 and MPEG-4 Part 2 with two B pictures, cut on
+// their keyframes by ffmpeg's segment muxer, their timestamps kept and reset: each segment after the
+// first starts on a keyframe whose leading pictures are shown before it, and Matroska stores no decoding
+// time. The merge holds the clip, frame for frame. Then, the first file cut before a keyframe, its
+// packets before it kept, followed by the clip: the frames from that keyframe on, then the clip. Seen
+// failing with the files given an inpoint in the list: the keyframe and its two leading pictures on one
+// timestamp.
+func TestConcatOpenGOPMPEG2(t *testing.T) {
+	ctx := t.Context()
+	for _, codec := range []string{"mpeg2video", "mpeg4"} {
+		source := filepath.Join(t.TempDir(), "source.mkv")
+		concatCutEncode(t, ctx, codec, "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24000/1001", "-t", "4",
+			"-c:v", codec, "-g", "24", "-bf", "2", source)
+		pictures := frameSums(t, ctx, source)
+		for _, reset := range []string{"0", "1"} {
+			t.Run(codec+" reset_timestamps "+reset, func(t *testing.T) {
+				segments := t.TempDir()
+				concatCutEncode(t, ctx, codec, "-i", source, "-c", "copy", "-f", "segment", "-segment_time", "1",
+					"-reset_timestamps", reset, filepath.Join(segments, "seg_%02d.mkv"))
+				outputPath, log, err := concatRun(t, segments)
+				if err != nil {
+					t.Fatalf("%s\n%s", err, log)
+				}
+				concatOnTheGrid(t, ctx, outputPath, "24000/1001", pictures)
+			})
+		}
+		t.Run(codec+" cut before a keyframe", func(t *testing.T) {
+			cut := filepath.Join(t.TempDir(), "cut.mkv")
+			concatCutEncode(t, ctx, codec, "-i", source, "-ss", "0.4", "-map", "0", "-copyinkf", "-c", "copy", cut)
+			packets, err := ffmpeg.CountVideoPackets(ctx, ffmpeg.CountVideoPacketsConfig{Path: cut})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if packets.FirstIsKeyframe {
+				t.Fatalf("the cut was meant to start before a keyframe, got %+v: the case is not made", packets)
+			}
+			outputPath, log, err := concatRun(t, concatDir(t, cut, source))
+			if err != nil {
+				t.Fatalf("%s\n%s", err, log)
+			}
+			kept := packets.Packets - packets.BeforeKeyframe
+			got, tick := concatVideoTimestamps(t, ctx, outputPath)
+			if len(got) != kept+len(pictures) {
+				t.Fatalf("%d video packets in the output, want %d", len(got), kept+len(pictures))
+			}
+			for k := range got {
+				if want := roundToTick(big.NewRat(int64(k)*1001, 24000), tick); got[k].Cmp(want) != 0 {
+					t.Fatalf("frame %d at %s s, want %s s", k, got[k].FloatString(6), want.FloatString(6))
+				}
+			}
+			// the clip's pictures last: the cut's leading pictures decode to nothing, or not to the clip's
+			sums := frameSums(t, ctx, outputPath)
+			if len(sums) < len(pictures) || !slices.Equal(sums[len(sums)-len(pictures):], pictures) {
+				t.Errorf("the output does not end on the %d pictures of the clip", len(pictures))
+			}
+		})
+	}
 }
 
 // TestConcatCutFiles runs concat for real on files whose video holds packets presented before their
 // start or starts on packets that decode to no frame:
 //   - a stream copy of 6 s of H.264 at 24000/1001 (two B-frames, a keyframe every 24 frames) cut at
 //     0.4 s with the packets before its first keyframe kept, then the whole clip: every frame of
-//     the output one frame after the one before it, 264 packets, where the clip came 125 ms after
-//     the cut's last frame with each file given its packets (seen failing so);
+//     the output on the frame grid, the cut's from its first keyframe on, where the clip came 125 ms
+//     after the cut's last frame with each file given its packets (seen failing so);
 //   - the whole clip then that cut: refused naming the cut, nothing written;
 //   - 6 s of open-GOP libx265 cut on its keyframes by ffmpeg's segment muxer, its segments but the
 //     first starting on a CRA picture whose leading pictures are presented before it: the output on
-//     the source's timestamps, packet for packet, where with each file given its packets one
-//     timestamp was carried by three frames and frames lasted 83 ms (seen failing so).
+//     the source's timestamps, packet for packet, and its pictures, where with each file given its
+//     packets one timestamp was carried by three frames and frames lasted 83 ms (seen failing so).
 func TestConcatCutFiles(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	frame := big.NewRat(1001, 24000)
 	t.Run("cut", func(t *testing.T) {
 		clip, cut := filepath.Join(dir, "clip.mkv"), filepath.Join(dir, "cut.mkv")
 		concatCutEncode(t, ctx, "libx264", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24000/1001", "-t", "6",
@@ -114,13 +160,9 @@ func TestConcatCutFiles(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s\n%s", err, log)
 			}
-			if gaps := concatFrameGaps(t, ctx, outputPath, frame); len(gaps) != 0 {
-				t.Errorf("frames not one after the other: %v", gaps)
-			}
 			// the packets of the cut before its first keyframe are left out by the stream copy
-			if got, want := len(concatVideoPTS(t, ctx, outputPath)), 120+144; got != want {
-				t.Errorf("%d video packets in the output, want %d", got, want)
-			}
+			pictures := frameSums(t, ctx, clip)
+			concatOnTheGrid(t, ctx, outputPath, "24000/1001", append(slices.Clone(pictures[24:]), pictures...))
 			// the total printed is the time those frames span, 11.011 s, not the durations of the
 			// list, 11.428 s (seen failing so)
 			if total := "with a total duration of 11.011s"; !strings.Contains(log, total) {
@@ -161,61 +203,17 @@ func TestConcatCutFiles(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("the output's video timestamps are not the source's:\n got %v\nwant %v", got, want)
 		}
+		concatOnTheGrid(t, ctx, outputPath, "24000/1001", frameSums(t, ctx, source))
 	})
-}
-
-// TestConcatOutputFrames holds the frames concatOutputFrames gives each file on literal counts: its
-// packets, the first file's less those before its first keyframe, whatever is presented before a
-// start.
-func TestConcatOutputFrames(t *testing.T) {
-	packets := []ffmpeg.VideoPacketCount{{Packets: 132, BeforeStart: 2, BeforeKeyframe: 12}, {Packets: 144, BeforeStart: 11}, {Packets: 3, BeforeStart: 1}}
-	for i, want := range []int{120, 144, 3} {
-		if got := concatOutputFrames(packets, i); got != want {
-			t.Errorf("file %d: got %d frames, want %d", i, got, want)
-		}
-	}
-}
-
-// TestConcatVideoGaps holds the gaps concatVideoGaps reads on literal probes: the video's start less
-// its file's, a cover listed first aside; none at all when one file does not tell where its video
-// starts.
-func TestConcatVideoGaps(t *testing.T) {
-	file := func(fileStart, videoStart string) ffmpeg.FFProbeStats {
-		return ffmpeg.FFProbeStats{
-			Streams: []*ffmpeg.FFProbeBinaryStream{
-				{CodecType: "video", CodecName: "png", StartTime: "0.000000", Disposition: ffmpeg.FFProbeBinaryStreamDisposition{AttachedPic: 1}},
-				{CodecType: "audio", CodecName: "aac", StartTime: fileStart},
-				{CodecType: "video", CodecName: "h264", StartTime: videoStart},
-			},
-			Format: &ffmpeg.FFProbeFormat{StartTime: fileStart},
-		}
-	}
-	read := make([]ffmpeg.VideoPacketCount, 3)
-	if got, want := concatVideoGaps([]ffmpeg.FFProbeStats{file("0.000000", "0.000000"), file("1.000000", "1.165000"), file("2.002000", "2.100000")}, read),
-		[]time.Duration{0, 165 * time.Millisecond, 98 * time.Millisecond}; !slices.Equal(got, want) {
-		t.Errorf("got %v, want %v", got, want)
-	}
-	if got := concatVideoGaps([]ffmpeg.FFProbeStats{file("0.000000", "0.000000"), file("N/A", "1.165000")}, read[:2]); got != nil {
-		t.Errorf("a file not telling its start: got %v, want none", got)
-	}
-	// a video ffprobe gave the start of its file: its first packet's, 108442 at 1/100000, 48.98 ms
-	// after the file's start, and 1/16000 rounded to the microsecond once
-	fromPackets := []ffmpeg.VideoPacketCount{{}, {StartFromPackets: true, Start: 108442, TimeBase: "1/100000"},
-		{StartFromPackets: true, Start: 32001, TimeBase: "1/16000"}}
-	if got, want := concatVideoGaps([]ffmpeg.FFProbeStats{file("0.000000", "0.000000"), file("1.035440", "1.035440"), file("2.000000", "2.000000")}, fromPackets),
-		[]time.Duration{0, 48980 * time.Microsecond, 63 * time.Microsecond}; !slices.Equal(got, want) {
-		t.Errorf("a video given its file's start: got %v, want %v", got, want)
-	}
 }
 
 // TestConcatFilesOfDifferentGaps runs concat for real on the segments ffmpeg's segment muxer cuts
 // from 6 s of open-GOP H.264 at 24000/1001 with its AAC audio (-map 0:v -map 0:a -c copy -f segment
 // -segment_time 1): their videos start from 0 to about 175 ms after their files, which the concat
-// demuxer places from their audio, and every file but the first holds leading pictures presented
-// before its start. Every frame of the output must come one frame after the one before it, 144 of
-// them: with each file given its packets, the join after the first file was a gap of 90 ms, and with
-// the leading pictures counted in the file before but not the gaps, the join after the second one
-// a gap of 114 ms too (seen failing so).
+// demuxer places from their audio, and every file but the first holds leading
+// pictures presented before its start. The output must hold the clip's 144 frames, on the frame grid:
+// with each file given its packets, the join after the first file was a gap of 90 ms (seen failing
+// so).
 func TestConcatFilesOfDifferentGaps(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -254,12 +252,7 @@ func TestConcatFilesOfDifferentGaps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%s\n%s", err, log)
 	}
-	if gaps := concatFrameGaps(t, ctx, outputPath, big.NewRat(1001, 24000)); len(gaps) != 0 {
-		t.Errorf("frames not one after the other: %v", gaps)
-	}
-	if got := len(concatVideoPTS(t, ctx, outputPath)); got != 144 {
-		t.Errorf("%d video packets in the output, want 144", got)
-	}
+	concatOnTheGrid(t, ctx, outputPath, "24000/1001", frameSums(t, ctx, source))
 }
 
 // TestConcatRefusesPacketsWithoutTimestamp runs concat for real on the segments ffmpeg's segment
@@ -318,18 +311,17 @@ func TestConcatRefusesAnotherTimeBase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%s\n%s", err, log)
 	}
-	if gaps := concatFrameGaps(t, ctx, outputPath, big.NewRat(1001, 24000)); len(gaps) != 0 {
-		t.Errorf("frames not one after the other: %v", gaps)
-	}
+	pictures := frameSums(t, ctx, clip)
+	concatOnTheGrid(t, ctx, outputPath, "24000/1001", append(slices.Clone(pictures), pictures...))
 }
 
 // concatShortSegments cuts 6 s of 320x180 H.264 at 24000/1001 with the B-frames given with ffmpeg's
 // segment muxer into segments of 24, then short, then 48 and the rest of the frames, each starting
-// on a keyframe, and returns their directory: with their AAC audio, or with videoAlone their video
-// alone and without -reset_timestamps.
-func concatShortSegments(t *testing.T, ctx context.Context, short, bFrames int, videoAlone bool) string {
+// on a keyframe, and returns that source and their directory: with their AAC audio, or with videoAlone
+// their video alone and without -reset_timestamps.
+func concatShortSegments(t *testing.T, ctx context.Context, short, bFrames int, videoAlone bool) (source, segments string) {
 	t.Helper()
-	source := filepath.Join(t.TempDir(), "source.mkv")
+	source = filepath.Join(t.TempDir(), "source.mkv")
 	keyframes := fmt.Sprintf("expr:eq(n,24)+eq(n,%d)+eq(n,%d)", 24+short, 72+short)
 	video := []string{"-c:v", "libx264", "-bf", fmt.Sprint(bFrames), "-g", "48", "-x264-params", "scenecut=0", "-force_key_frames", keyframes}
 	encode := slices.Concat([]string{"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24000/1001", "-f", "lavfi", "-i", "sine=f=440",
@@ -340,28 +332,148 @@ func concatShortSegments(t *testing.T, ctx context.Context, short, bFrames int, 
 		streams = []string{"-map", "0:v"}
 	}
 	concatCutEncode(t, ctx, "libx264", encode...)
-	segments := t.TempDir()
+	segments = t.TempDir()
 	concatCutEncode(t, ctx, "libx264", slices.Concat([]string{"-i", source}, streams, []string{"-c", "copy", "-f", "segment",
 		"-segment_frames", fmt.Sprintf("24,%d,%d", 24+short, 72+short), filepath.Join(segments, "seg_%02d.mkv")})...)
-	return segments
+	return
+}
+
+// TestConcatStartsOnLeadingPictures merges, for H.264 and HEVC of open GOPs, a stream copy cut on a
+// keyframe whose leading pictures are kept, then the whole clip: every packet of the output is on its
+// frame from 0, the leading pictures too, which Matroska gives no decoding time, and the output ends on
+// the clip's pictures. Seen failing with the decode timestamps not put back: the two pictures HEVC shows
+// before the keyframe raised behind it, H.264's first one a millisecond late, the merge an error.
+func TestConcatStartsOnLeadingPictures(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct {
+		encoder string
+		options []string
+	}{
+		{"libx264", []string{"-c:v", "libx264", "-g", "24", "-keyint_min", "24", "-bf", "2", "-x264-params", "scenecut=0:open-gop=1"}},
+		{"libx265", []string{"-c:v", "libx265", "-x265-params", "keyint=24:min-keyint=24:scenecut=0:open-gop=1:bframes=3:log-level=error"}},
+	} {
+		t.Run(tc.encoder, func(t *testing.T) {
+			dir := t.TempDir()
+			clip, cut := filepath.Join(dir, "clip.mkv"), filepath.Join(dir, "cut.mkv")
+			concatCutEncode(t, ctx, tc.encoder, slices.Concat([]string{"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=50", "-t", "2"}, tc.options, []string{clip})...)
+			concatCutEncode(t, ctx, tc.encoder, "-i", clip, "-ss", "0.6", "-c", "copy", cut)
+			packets, err := ffmpeg.CountVideoPackets(ctx, ffmpeg.CountVideoPacketsConfig{Path: cut})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if packets.BeforeStart == 0 || !packets.FirstIsKeyframe || packets.NoTimestamp != 0 {
+				t.Fatalf("the cut was meant to start on a keyframe shown after others, got %+v: the case is not made", packets)
+			}
+			outputPath, log, err := concatRun(t, concatDir(t, cut, clip))
+			if err != nil {
+				t.Fatalf("%s\n%s", err, log)
+			}
+			pictures := frameSums(t, ctx, clip)
+			got, tick := concatVideoTimestamps(t, ctx, outputPath)
+			if want := packets.Packets + len(pictures); len(got) != want {
+				t.Errorf("%d video packets in the output, want %d", len(got), want)
+			}
+			for k := range got {
+				if want := roundToTick(big.NewRat(int64(k), 50), tick); got[k].Cmp(want) != 0 {
+					t.Fatalf("frame %d at %s s, want %s s", k, got[k].FloatString(6), want.FloatString(6))
+				}
+			}
+			if sums := frameSums(t, ctx, outputPath); len(sums) < len(pictures) || !slices.Equal(sums[len(sums)-len(pictures):], pictures) {
+				t.Errorf("the output does not end on the %d pictures of the clip", len(pictures))
+			}
+		})
+	}
+}
+
+// concatBroughtTo0 checks that concat refuses a directory for the file named, which would come before the
+// first one, then runs on each of its files the two commands the refusal gives, as it prints them.
+func concatBroughtTo0(t *testing.T, ctx context.Context, dir, name, refusal string) {
+	t.Helper()
+	concatRefused(t, dir, "the concat demuxer places "+name+" by the start of its file")
+	concatRefused(t, dir, refusal)
+	_, log, _ := concatRun(t, dir)
+	commands := regexp.MustCompile(`ffmpeg (-\S.* out\.mkv), where T is the smallest of the times that ffprobe (.* in\.mkv) lists`).FindStringSubmatch(log)
+	if commands == nil {
+		t.Fatalf("the refusal gives no command:\n%s", log)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.mkv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(t.TempDir(), "out.mkv")
+	for _, file := range files {
+		times, err := exec.CommandContext(ctx, ffmpeg.FFProbeBinary, strings.Fields(strings.Replace(commands[2], "in.mkv", file, 1))...).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		earliest := slices.MinFunc(strings.Fields(string(times)), func(a, b string) int {
+			first, _ := strconv.ParseFloat(strings.TrimRight(a, ","), 64)
+			second, _ := strconv.ParseFloat(strings.TrimRight(b, ","), 64)
+			return cmp.Compare(first, second)
+		})
+		concatCutEncode(t, ctx, "copy", strings.Fields(strings.NewReplacer("in.mkv", file, "out.mkv", moved,
+			"PTS-T/", "PTS-"+strings.TrimRight(earliest, ",")+"/").Replace(commands[1]))...)
+		if err = os.Rename(moved, file); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestConcatCopiesOfOpenGOPs: 4 s of H.264 and HEVC of open GOPs, their video alone, cut on every keyframe
+// by the segment muxer with their timestamps kept, some keyframes one to three frames apart: files of a
+// few frames, which declare no start and are refused for it, and files starting on a keyframe with
+// leading pictures. The copies the refusal's command makes of them merge into the clip, frame for frame.
+// Seen failing with the copies brought to 0 by STARTPTS, refused for leading pictures without a timestamp.
+func TestConcatCopiesOfOpenGOPs(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct {
+		encoder, refused string
+		options          []string
+	}{
+		{"libx264", "seg_02.mkv", []string{"-g", "24", "-bf", "3", "-sc_threshold", "0", "-x264-params", "open-gop=1"}},
+		{"libx265", "seg_04.mkv", []string{"-x265-params", "log-level=error:keyint=24:bframes=4:open-gop=1:scenecut=0:repeat-headers=1"}},
+	} {
+		t.Run(tc.encoder, func(t *testing.T) {
+			source, segments := filepath.Join(t.TempDir(), "source.mkv"), t.TempDir()
+			concatCutEncode(t, ctx, tc.encoder, slices.Concat([]string{"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24000/1001", "-t", "4",
+				"-pix_fmt", "yuv420p", "-c:v", tc.encoder}, tc.options, []string{"-force_key_frames", "expr:eq(n,0)+eq(n,24)+eq(n,25)+eq(n,48)+eq(n,50)+eq(n,72)", source})...)
+			concatCutEncode(t, ctx, "copy", "-i", source, "-c", "copy", "-f", "segment", "-segment_time", "0.001", filepath.Join(segments, "seg_%02d.mkv"))
+			files, err := filepath.Glob(filepath.Join(segments, "*.mkv"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var leading int
+			for _, file := range files {
+				packets, err := ffmpeg.CountVideoPackets(ctx, ffmpeg.CountVideoPacketsConfig{Path: file})
+				if err != nil {
+					t.Fatal(err)
+				}
+				leading += packets.BeforeStart
+			}
+			if leading == 0 {
+				t.Fatalf("%d segments, none with leading pictures: the case is not made", len(files))
+			}
+			concatBroughtTo0(t, ctx, segments, tc.refused, " ms before the first file")
+			outputPath, log, err := concatRun(t, segments)
+			if err != nil {
+				t.Fatalf("%s\n%s", err, log)
+			}
+			concatOnTheGrid(t, ctx, outputPath, "24000/1001", frameSums(t, ctx, source))
+		})
+	}
 }
 
 // TestConcatShortVideo runs concat for real on the segments of concatShortSegments with their AAC
 // audio, of 24, then 1 to 6, then 48 and the rest of the frames: ffprobe gives the video of the
-// short one the start of its file, where its first packet is presented 48.98 ms after it with two
-// B-frames (and no decode timestamp listed), 43.9 ms before it without B-frames (decode timestamps
-// listed). Every frame of the output must come one frame after the one before it, 144 of them: with
-// the start ffprobe gives, the directory of the 1-frame segment with two B-frames was refused for a
-// video starting after the file before it ended, that of the 2-frame one merged with a join 49 ms off,
-// and without B-frames, with the start taken from the packets only where no decode timestamp is
-// listed, those of 2 and 6 frames with a step of 84 ms and two frames on one timestamp (seen failing
-// so); the 1-frame one without B-frames is given a negative duration, which was refused (seen failing
-// so).
+// short one the start of its file, where its first packet is presented 49 ms after it with two
+// B-frames, 44 ms before it without. The output must hold the source's 144 frames, on the frame grid:
+// each file placed from its start and that one, two frames came on one timestamp and a step lasted 84
+// ms (seen failing so).
 func TestConcatShortVideo(t *testing.T) {
 	ctx := t.Context()
 	for _, tc := range []struct{ bFrames, short int }{{2, 1}, {2, 2}, {2, 3}, {0, 1}, {0, 2}, {0, 6}} {
 		t.Run(fmt.Sprintf("%d B-frames, %d frames", tc.bFrames, tc.short), func(t *testing.T) {
-			segments := concatShortSegments(t, ctx, tc.short, tc.bFrames, false)
+			source, segments := concatShortSegments(t, ctx, tc.short, tc.bFrames, false)
 			second := filepath.Join(segments, "seg_01.mkv")
 			packets, err := ffmpeg.CountVideoPackets(ctx, ffmpeg.CountVideoPacketsConfig{Path: second})
 			if err != nil {
@@ -379,31 +491,23 @@ func TestConcatShortVideo(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s\n%s", err, log)
 			}
-			if gaps := concatFrameGaps(t, ctx, outputPath, big.NewRat(1001, 24000)); len(gaps) != 0 {
-				t.Errorf("frames not one after the other: %v", gaps)
-			}
-			if got := len(concatVideoPTS(t, ctx, outputPath)); got != 144 {
-				t.Errorf("%d video packets in the output, want 144", got)
-			}
+			concatOnTheGrid(t, ctx, outputPath, "24000/1001", frameSums(t, ctx, source))
 		})
 	}
 }
 
 // TestConcatVideoAloneWithoutStart runs concat for real on the segments of concatShortSegments holding
 // their video alone, cut without -reset_timestamps, whose short one gets no start from ffprobe, nor
-// does its file, which the concat demuxer places from 0:
-//   - without B-frames, the first segment starting at 0, segments of 1, 2 and 6 frames: every frame of
-//     the output one frame after the one before it, 144 of them, where the gaps of every file were
-//     left unknown, the short segment came 1.043 s late and the 24 first frames of the third on the
-//     timestamp of its last frame (seen failing so);
-//   - with two B-frames, the first segment starting 83 ms after 0: refused naming the short segment,
-//     whose file would have to be placed before the first one's, where it merged with frames 42 ms
-//     off and two frames on one timestamp (seen failing so).
+// does its file, which the concat demuxer has start at 0, 1.001 s or 1.084 s before its first frame: the
+// output must hold the source's 144 frames, on the frame grid. With the gap left out, that segment
+// came 1.043 s late and the 24 first frames of the next one on one timestamp (seen failing so). With two
+// B-frames the first segment starts 83 ms after 0 on its clock, and the short one would have to start 83
+// ms before it: refused, and the directory merged right once the refusal's command has gone over it.
 func TestConcatVideoAloneWithoutStart(t *testing.T) {
 	ctx := t.Context()
-	for _, short := range []int{1, 2, 6} {
-		t.Run(fmt.Sprintf("no B-frames, %d frames", short), func(t *testing.T) {
-			segments := concatShortSegments(t, ctx, short, 0, true)
+	for _, tc := range []struct{ bFrames, short int }{{0, 1}, {0, 2}, {0, 6}, {2, 1}, {2, 2}, {2, 3}} {
+		t.Run(fmt.Sprintf("%d B-frames, %d frames", tc.bFrames, tc.short), func(t *testing.T) {
+			source, segments := concatShortSegments(t, ctx, tc.short, tc.bFrames, true)
 			stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: filepath.Join(segments, "seg_01.mkv")})
 			if err != nil {
 				t.Fatal(err)
@@ -411,95 +515,54 @@ func TestConcatVideoAloneWithoutStart(t *testing.T) {
 			if _, known := stats.VideoStartInFile(); known || len(stats.Streams) != 1 {
 				t.Fatalf("the second segment was meant to hold its video alone and no start: %d streams, a start known: %t: the case is not made", len(stats.Streams), known)
 			}
+			if tc.bFrames > 0 {
+				concatBroughtTo0(t, ctx, segments, "seg_01.mkv", " ms before the first file. Merge copies of the files instead")
+			}
 			outputPath, log, err := concatRun(t, segments)
 			if err != nil {
 				t.Fatalf("%s\n%s", err, log)
 			}
-			if gaps := concatFrameGaps(t, ctx, outputPath, big.NewRat(1001, 24000)); len(gaps) != 0 {
-				t.Errorf("frames not one after the other: %v", gaps)
-			}
-			if got := len(concatVideoPTS(t, ctx, outputPath)); got != 144 {
-				t.Errorf("%d video packets in the output, want 144", got)
-			}
+			concatOnTheGrid(t, ctx, outputPath, "24000/1001", frameSums(t, ctx, source))
 		})
 	}
-	t.Run("two B-frames, 1 frame", func(t *testing.T) {
-		segments := concatShortSegments(t, ctx, 1, 2, true)
-		concatRefused(t, segments, "the concat demuxer can not place seg_01.mkv: its video starts 1.084000 s after the start of its file (its file declares no start, which the concat demuxer takes for 0), and must start 1.001000 s after the start of the first file to follow the frames before it, so its file would start 0.083000 s before the first file's")
-	})
 }
 
-// TestConcatNegativeDuration runs concat for real on the segments of concatShortSegments with two
-// B-frames and their AAC audio, of 24, 1, 48 and the rest of the frames, the 1-frame one remuxed with
-// its audio 0.1 s later: its video starts 51.02 ms before the start of its file, the next one's
-// 44.25 ms after its own, so the 1-frame file is given a negative duration, the sum of the durations
-// staying above 0, which the concat demuxer takes. Every frame of the output must come one frame
-// after the one before it, 144 of them, where every negative duration was refused (seen failing so).
-func TestConcatNegativeDuration(t *testing.T) {
+// TestConcatWhateverTheAudio runs concat for real on the segments the segment muxer cuts from 3 s of
+// H.264 at 24000/1001, of 1, 1, 22 and 48 frames, each given an audio of its own starting before or
+// after its video: a second file whose audio starts a frame before its video, as fragments of one
+// frame cut with their audio have it, 1 ms more, 0.4 s before it, and 0.1 s after it. The output must
+// hold the clip's 72 frames, on the frame grid, the same in the four directories: in the second one that
+// file is put on the start of the first one, 1 ms late, and in the third it is refused, 358 ms before it,
+// and merged once the refusal's command has gone over it.
+func TestConcatWhateverTheAudio(t *testing.T) {
 	ctx := t.Context()
-	segments := concatShortSegments(t, ctx, 1, 2, false)
-	second := filepath.Join(segments, "seg_01.mkv")
-	late := filepath.Join(t.TempDir(), "late.mkv")
-	concatCutEncode(t, ctx, "libx264", "-i", second, "-itsoffset", "0.1", "-i", second, "-map", "0:v", "-map", "1:a", "-c", "copy", late)
-	if err := os.Rename(late, second); err != nil {
-		t.Fatal(err)
-	}
-	outputPath, log, err := concatRun(t, segments)
-	if err != nil {
-		t.Fatalf("%s\n%s", err, log)
-	}
-	if !regexp.MustCompile(`seg_01\.mkv'? 1 video packet .* its file's start, -[0-9.]+m?s \(`).MatchString(log) {
-		t.Errorf("the 1-frame file was meant to be given a negative duration: the case is not made\n%s", log)
-	}
-	if gaps := concatFrameGaps(t, ctx, outputPath, big.NewRat(1001, 24000)); len(gaps) != 0 {
-		t.Errorf("frames not one after the other: %v", gaps)
-	}
-	if got := len(concatVideoPTS(t, ctx, outputPath)); got != 144 {
-		t.Errorf("%d video packets in the output, want 144", got)
-	}
-}
-
-// TestConcatPlacementRefusal holds concatPlacementRefusal on literal durations: sums at or above 0
-// taken, negative durations included; a sum below 0 refused naming the next file, with the lengths it
-// prints never negative, and saying when that file declares no start; a whole list below 0 refused
-// naming the last file (seen failing with every negative duration refused).
-func TestConcatPlacementRefusal(t *testing.T) {
-	paths := []string{"/d/a.mkv", "/d/b.mkv", "/d/c.mkv"}
-	stats := []ffmpeg.FFProbeStats{{Format: &ffmpeg.FFProbeFormat{StartTime: "0.083000"}}, {Format: &ffmpeg.FFProbeFormat{}},
-		{Format: &ffmpeg.FFProbeFormat{StartTime: "1.126000"}}}
-	ms := time.Millisecond
+	const rate = "24000/1001"
+	dir := t.TempDir()
+	clip := filepath.Join(dir, "clip.mp4")
+	concatCutEncode(t, ctx, "libx264", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate="+rate, "-t", "3",
+		"-c:v", "libx264", "-g", "200", "-bf", "2", "-x264-params", "scenecut=0", "-force_key_frames", "expr:eq(n,1)+eq(n,2)+eq(n,24)", clip)
+	concatCutEncode(t, ctx, "libx264", "-i", clip, "-c", "copy", "-f", "segment", "-segment_frames", "1,2,24", "-reset_timestamps", "1", filepath.Join(dir, "v%d.mp4"))
+	pictures := frameSums(t, ctx, clip)
 	for _, tc := range []struct {
-		name            string
-		durations, gaps []time.Duration
-		refusal         string
-	}{
-		{"positive", []time.Duration{1001 * ms, 42 * ms, 2 * time.Second}, []time.Duration{0, 0, 0}, ""},
-		{"back to 0", []time.Duration{1001 * ms, -1001 * ms, 2 * time.Second}, []time.Duration{0, 0, 0}, ""},
-		{"negative, the sum above 0", []time.Duration{1052 * ms, -54 * ms, 2 * time.Second}, []time.Duration{0, -51 * ms, 44 * ms}, ""},
-		{"first below 0", []time.Duration{-83 * ms, 1126 * ms, 2 * time.Second}, []time.Duration{0, 1084 * ms, 0},
-			"the concat demuxer can not place b.mkv: its video starts 1.084000 s after the start of its file (its file declares no start, which the concat demuxer takes for 0), and must start 1.001000 s after the start of the first file to follow the frames before it, so its file would start 0.083000 s before the first file's, and the demuxer places no file there"},
-		{"later below 0", []time.Duration{1001 * ms, -1002 * ms, 2 * time.Second}, []time.Duration{0, 0, 500 * ms},
-			"the concat demuxer can not place c.mkv: its video starts 0.500000 s after the start of its file, and must start 0.499000 s after the start of the first file to follow the frames before it, so its file would start 0.001000 s before the first file's"},
-		{"before its file", []time.Duration{-10 * ms, 1 * ms, 1 * ms}, []time.Duration{-50 * ms, -60 * ms, 0},
-			"its video starts 0.060000 s before the start of its file (its file declares no start, which the concat demuxer takes for 0), and must start 0.070000 s before the start of the first file"},
-		{"no gaps", []time.Duration{-10 * ms, 1 * ms, 1 * ms}, nil, "the concat demuxer can not place b.mkv, so its file would start 0.010000 s before the first file's"},
-		{"whole list", []time.Duration{1 * ms, 1 * ms, -3 * ms}, []time.Duration{0, 0, 0},
-			"the durations of the files add up to 0.001000 s before the start of the first file, which the concat demuxer refuses: the video of c.mkv ends before that start"},
-	} {
+		name  string
+		video float64 // the second file's video, in seconds after its audio
+	}{{"a frame before", 1001. / 24000}, {"a frame and 1 ms before", 1001./24000 + 0.001}, {"0.4 s before", 0.4}, {"0.1 s after", -0.1}} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := concatPlacementRefusal(paths, stats, tc.durations, tc.gaps)
-			if tc.refusal == "" {
-				if err != nil {
-					t.Errorf("want no refusal, got %s", err)
-				}
-				return
+			segments := t.TempDir()
+			for i, video := range []float64{0, tc.video, 0.0223, 0} {
+				args := []string{"-itsoffset", fmt.Sprintf("%.6f", max(video, 0)), "-i", filepath.Join(dir, fmt.Sprintf("v%d.mp4", i)),
+					"-itsoffset", fmt.Sprintf("%.6f", max(-video, 0)), "-f", "lavfi", "-t", []string{"0.04", "0.04", "0.9", "2"}[i], "-i", "sine=f=440",
+					"-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "flac", filepath.Join(segments, fmt.Sprintf("s%d.mkv", i))}
+				concatCutEncode(t, ctx, "libx264", args...)
 			}
-			if err == nil || !strings.Contains(err.Error(), tc.refusal) {
-				t.Errorf("want a refusal holding %q, got %v", tc.refusal, err)
+			if tc.video == 0.4 {
+				concatBroughtTo0(t, ctx, segments, "s1.mkv", "it would have to start 358.292 ms before the first file")
 			}
-			if err != nil && regexp.MustCompile(`-[0-9]`).MatchString(err.Error()) {
-				t.Errorf("a negative length printed: %s", err)
+			outputPath, log, err := concatRun(t, segments)
+			if err != nil {
+				t.Fatalf("%s\n%s", err, log)
 			}
+			concatOnTheGrid(t, ctx, outputPath, rate, pictures)
 		})
 	}
 }
@@ -535,7 +598,7 @@ func TestFailedMergeLeftWhereItIsInspected(t *testing.T) {
 		t.Errorf("encode's merge: want what ffmpeg wrote kept in the working directory, got %v", statErr)
 	}
 	output := filepath.Join(t.TempDir(), "output.mkv")
-	if err = liveConcatDuration(ctx, work, output, files, durations, "", 0, 6*time.Second, false); err == nil {
+	if err = liveConcatDuration(ctx, work, output, files, concatPlacement{durations: durations, frames: 144, total: 6 * time.Second}, "24000/1001", 0, false); err == nil {
 		t.Fatal("expected the merge to fail on a packet without a timestamp: the case is not made")
 	}
 	if _, statErr := os.Stat(output); !errors.Is(statErr, fs.ErrNotExist) {
@@ -545,25 +608,24 @@ func TestFailedMergeLeftWhereItIsInspected(t *testing.T) {
 
 // TestConcatHelpNamesItsRefusals: the help of concat names the refusals made on the timestamps of
 // the files' video packets, as it names the others: a file after the first not starting on a
-// keyframe, packets without a presentation timestamp, another time base, a file the demuxer would
-// have to place before the start of the first one, a picture missing, an MP4 file presenting two
-// pictures less than half a frame apart, one whose edit list hides packets after its last picture,
-// one whose edit list holds several edits, an MP4 file whose edit list starts inside its first
-// picture; other codec headers; and more reordered pictures than the first file.
+// keyframe, packets without a presentation timestamp, another time base, pictures not a frame apart
+// and what makes them so, an MP4 file whose edit list hides packets after its last picture, one whose
+// edit list holds several edits; a file that would start before the first one; and other codec headers.
 func TestConcatHelpNamesItsRefusals(t *testing.T) {
 	help := strings.Join(strings.Fields(concatCommand.Description), " ")
 	for _, refusal := range []string{
 		"a file after the first whose video does not start on a keyframe",
 		"a file holding video packets without a presentation timestamp",
 		"the time base its video counts its timestamps in",
-		"the concat demuxer would have to place that file before the start of the first one",
-		"a file leaving a frame and a half or more between two of its pictures",
-		"an MP4 file presenting two of its pictures less than half a frame apart",
+		"a file whose pictures do not lie a frame apart",
+		"a file missing a picture between two others",
+		"a file holding pictures at one time or a tick apart",
+		"a file of a variable frame rate",
+		"an MP4 file cut with -ss before -i and -c copy within the last millisecond of a picture",
 		"an MP4 file whose edit list hides video packets after its last picture",
 		"an MP4 file whose edit list holds several edits",
-		"an MP4 file whose edit list starts inside its first picture",
+		"a file whose video starts so long after its audio, or after 0, that it would have to start before the first file",
 		"a file holding other codec headers than the first one",
-		"a Matroska file declaring two reordered pictures more than the first one",
 	} {
 		if !strings.Contains(help, refusal) {
 			t.Errorf("the help of concat does not say %q", refusal)
@@ -575,154 +637,28 @@ func TestConcatHelpNamesItsRefusals(t *testing.T) {
 // b-pyramid off, a keyframe every 24 frames) remuxed whole to MP4 and on its cut by an input seek at
 // 1.1 s (ffmpeg -ss 1.1 -i clip -c copy), in both orders. The mov demuxer starts the cut's video at 0,
 // the start of its edit list and of its file, where its first presented packet in decode order is a
-// P picture presented 26 ms after a B picture presented at 0. Frame k of the output must come
-// k·1001/24000 s after its first, as the clip's frames come one frame apart, rounded once to the
-// output's tick, 264 of them (the 2 packets the edit list hides decoded too), the timestamps snapped: with the
-// cut's start taken from that packet, the gaps of the two files differed, the snap was refused and the
-// join came with steps of 26 and 57 ms, frames 15.6 ms off (seen failing so).
+// P picture presented 26 ms after a B picture presented at 0. The output must be on the frame grid and
+// hold the pictures of both, those the cut's edit list hides included (see concatOnTheGrid): with the
+// cut's start taken from that packet the join came with steps of 26 and 57 ms, frames 15.6 ms off
+// (seen failing so).
 func TestConcatMP4SeekCut(t *testing.T) {
 	ctx := t.Context()
-	dir := t.TempDir()
-	clip, whole, cut := filepath.Join(dir, "clip.mkv"), filepath.Join(dir, "whole.mp4"), filepath.Join(dir, "cut.mp4")
-	concatCutEncode(t, ctx, "libx264", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24000/1001", "-t", "6",
-		"-c:v", "libx264", "-g", "24", "-keyint_min", "24", "-sc_threshold", "0", "-bf", "2", "-x264-params", "b-pyramid=0", clip)
-	concatCutEncode(t, ctx, "libx264", "-i", clip, "-c", "copy", whole)
-	concatCutEncode(t, ctx, "libx264", "-ss", "1.1", "-i", clip, "-c", "copy", cut)
-	stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: cut})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gap, known := stats.VideoStartInFile(); !known || gap != 0 {
-		t.Fatalf("the mov demuxer was meant to start the cut's video at the start of its file, got a gap of %s (known: %t): the case is not made", gap, known)
-	}
-	clipPTS, _ := concatVideoTimestamps(t, ctx, clip)
-	frame := big.NewRat(1001, 24000)
-	for i := 1; i < len(clipPTS); i++ {
-		// the clip's own frames, each one frame after the one before, to its millisecond
-		if step := new(big.Rat).Sub(clipPTS[i], clipPTS[i-1]); new(big.Rat).Abs(new(big.Rat).Sub(step, frame)).Cmp(big.NewRat(1, 1000)) > 0 {
-			t.Fatalf("the clip's frames were meant to be one frame apart: %s s then %s s", clipPTS[i-1].FloatString(3), clipPTS[i].FloatString(3))
-		}
-	}
+	whole, _, cuts := concatSeekCuts(t, ctx, false, "1.1")
+	pictures := frameSums(t, ctx, whole)
 	for _, tc := range []struct {
 		name  string
 		files []string
-	}{{"whole then cut", []string{whole, cut}}, {"cut then whole", []string{cut, whole}}} {
+		want  []string
+	}{
+		{"whole then cut", []string{whole, cuts[0]}, append(slices.Clone(pictures), pictures[24:]...)},
+		{"cut then whole", []string{cuts[0], whole}, append(slices.Clone(pictures[24:]), pictures...)},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			outputPath, log, err := concatRun(t, concatDir(t, tc.files...))
 			if err != nil {
 				t.Fatalf("%s\n%s", err, log)
 			}
-			if strings.Contains(log, "not snapped") {
-				t.Errorf("the timestamps were meant to be snapped:\n%s", log)
-			}
-			got, tick := concatVideoTimestamps(t, ctx, outputPath)
-			if len(got) != 264 {
-				t.Fatalf("%d video packets in the output, want 264", len(got))
-			}
-			for k := range got {
-				fromFirst := new(big.Rat).Sub(got[k], got[0])
-				want := roundToTick(new(big.Rat).Mul(big.NewRat(int64(k), 1), frame), tick)
-				if fromFirst.Cmp(want) != 0 {
-					t.Errorf("frame %d at %s s after the first, want %s s", k, fromFirst.FloatString(6), want.FloatString(6))
-					break
-				}
-			}
-		})
-	}
-}
-
-// TestConcatEditListRefusal holds concatEditListRefusal on literal values, files merged at
-// 24000/1001, a frame of 41.708 ms: snapped, a file whose second picture comes no more than half a
-// frame and a millisecond after its first refused naming it and both times, one coming later taken,
-// and a file presenting one picture refused where its edit list took half a frame less a millisecond
-// off it or more, taken where it took less; not snapped, a file whose edit list took more than 0.21 ms
-// off its first picture refused with why the timestamps are not snapped, one it took that much or
-// less off taken, a file whose first picture is shown 41 ms, its timestamps rounded to the
-// millisecond, its edit list taking nothing off it, taken (seen failing with the time the first
-// picture is shown compared with a frame, as it was); a file whose first picture's time is not known
-// (another demuxer than the mov one) never refused.
-func TestConcatEditListRefusal(t *testing.T) {
-	paths := []string{"/d/seg_01.mp4", "/d/seg_02.mp4"}
-	rates := []string{"24000/1001", "24000/1001"}
-	file := func(shown, shortened time.Duration) ffmpeg.VideoPacketCount {
-		return ffmpeg.VideoPacketCount{Packets: 10, FirstIsKeyframe: true, FirstShownKnown: true, FirstShown: shown,
-			FirstShortenedKnown: true, FirstShortened: shortened}
-	}
-	shown := func(d time.Duration) ffmpeg.VideoPacketCount { return file(d, 41708*time.Microsecond-d) }
-	onePicture := func(shortened time.Duration) ffmpeg.VideoPacketCount {
-		return ffmpeg.VideoPacketCount{Packets: 10, FirstIsKeyframe: true, FirstShortenedKnown: true, FirstShortened: shortened}
-	}
-	whole := file(41708*time.Microsecond, 0)
-	for _, tc := range []struct {
-		name          string
-		second        ffmpeg.VideoPacketCount
-		whyNotSnapped string
-		err           string
-	}{
-		{"snapped, 17 ms", shown(17 * time.Millisecond), "",
-			"seg_02.mp4 shows its first picture for 17.000 ms only, its second coming that long after it where a frame lasts 41.708 ms"},
-		{"snapped, half a frame and a millisecond", shown(21854 * time.Microsecond), "", "seg_02.mp4 shows its first picture for 21.854 ms only"},
-		{"snapped, just over", shown(21855 * time.Microsecond), "", ""},
-		{"snapped, 26 ms", shown(26 * time.Millisecond), "", ""},
-		{"snapped, a whole frame", whole, "", ""},
-		{"snapped, one picture, 25 ms taken", onePicture(25 * time.Millisecond), "",
-			"seg_02.mp4 shows its one picture 25.000 ms after its place among the pictures its edit list hides, where a frame lasts 41.708 ms"},
-		{"snapped, one picture, half a frame less a millisecond taken", onePicture(19854 * time.Microsecond), "", "seg_02.mp4 shows its one picture 19.854 ms after"},
-		{"snapped, one picture, just under", onePicture(19853 * time.Microsecond), "", ""},
-		{"snapped, one picture, nothing taken", onePicture(0), "", ""},
-		{"not known", ffmpeg.VideoPacketCount{Packets: 10, FirstIsKeyframe: true}, "", ""},
-		{"not known, not snapped", ffmpeg.VideoPacketCount{Packets: 10, FirstIsKeyframe: true}, "the gaps differ", ""},
-		{"not snapped, 15.708 ms taken", shown(26 * time.Millisecond), "the gaps differ",
-			"seg_02.mp4 shows its first picture 15.708 ms after its place among its other pictures, where a frame lasts 41.708 ms"},
-		{"not snapped, 0.211 ms taken", file(41497*time.Microsecond, 211*time.Microsecond), "the gaps differ",
-			"not snapped to a frame grid (the gaps differ): that picture and the files placed after it would come 0.211 ms off"},
-		{"not snapped, 0.21 ms taken", file(41498*time.Microsecond, 210*time.Microsecond), "the gaps differ", ""},
-		{"not snapped, 0.211 ms early", file(41919*time.Microsecond, -211*time.Microsecond), "the gaps differ", "would come 0.211 ms off"},
-		{"not snapped, shown 41 ms, nothing taken", file(41*time.Millisecond, 0), "the gaps differ", ""},
-		{"not snapped, one picture, 25 ms taken", onePicture(25 * time.Millisecond), "the gaps differ", "seg_02.mp4 shows its first picture 25.000 ms after"},
-		{"not snapped, a whole frame", whole, "the gaps differ", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err := concatEditListRefusal(paths, []ffmpeg.VideoPacketCount{whole, tc.second}, rates, tc.whyNotSnapped)
-			switch {
-			case tc.err == "" && err != nil:
-				t.Errorf("want no refusal, got %s", err)
-			case tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)):
-				t.Errorf("want a refusal holding %q, got %v", tc.err, err)
-			}
-		})
-	}
-}
-
-// TestConcatGapRefusal holds concatGapRefusal on literal values, a frame of 41.708 ms: a gap of a
-// frame and a half refused naming the file and both times, one just under taken, and the gaps of a
-// file whose timestamps are rounded to the millisecond, 42 ms, taken; before another file the
-// refusal says its pictures would come on that file's frames, as the last or only file that the
-// output would hold the gap (seen failing with the last file worded as one before another).
-func TestConcatGapRefusal(t *testing.T) {
-	frame := 41708 * time.Microsecond
-	for _, tc := range []struct {
-		name string
-		gap  time.Duration
-		last bool
-		err  string
-	}{
-		{"a picture missing", 83 * time.Millisecond, false, "seg_02.mkv leaves 83.000 ms between two of its pictures next to each other where a frame lasts 41.708 ms"},
-		{"before another file", 83 * time.Millisecond, false, "so its pictures after that gap would come on the frames of the file placed after it"},
-		{"the last file", 83 * time.Millisecond, true, "so the output would hold that gap, a frame missing under the constant frame rate it declares"},
-		{"a frame and a half", 62562 * time.Microsecond, false, "leaves 62.562 ms"},
-		{"just under", 62561 * time.Microsecond, false, ""},
-		{"just under, last", 62561 * time.Microsecond, true, ""},
-		{"rounded to the millisecond", 42 * time.Millisecond, false, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err := concatGapRefusal("/d/seg_02.mkv", tc.gap, frame, tc.last)
-			switch {
-			case tc.err == "" && err != nil:
-				t.Errorf("want no refusal, got %s", err)
-			case tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)):
-				t.Errorf("want a refusal holding %q, got %v", tc.err, err)
-			}
+			concatOnTheGrid(t, ctx, outputPath, "24000/1001", tc.want)
 		})
 	}
 }
@@ -755,60 +691,99 @@ func concatSeekCuts(t *testing.T, ctx context.Context, audio bool, at ...string)
 	return
 }
 
-// TestConcatRefusesMP4CutInsideAPicture runs concat for real on the clip of concatSeekCuts remuxed
-// whole to MP4 and its cut at 0.4 s, whose edit list starts 24.6 ms into the picture it shows at 0,
-// its next picture 17 ms after it: refused naming the cut, first or second, before anything is
-// written, where the merge ended with status 0, frames on one timestamp and steps of 83 ms. And, not
-// snapped, the cut with AAC audio at 1.1 s, its edit list taking 15.58 ms off its first picture,
-// with that clip delayed by 0.1 s against its audio: refused saying why the timestamps are not snapped, where the
-// merge ended with status 0, frames 15.8 and 16.2 ms off the frame grid. Seen failing with the
-// refusal removed, its first merge completing; each of the four merged so ended with status 0.
-func TestConcatRefusesMP4CutInsideAPicture(t *testing.T) {
-	ctx := t.Context()
-	whole, _, cuts := concatSeekCuts(t, ctx, false, "0.4")
-	count, err := ffmpeg.CountVideoPackets(ctx, ffmpeg.CountVideoPacketsConfig{Path: cuts[0]})
+// concatShortenedBy returns how much later than its place among its other pictures an MP4 file shows its
+// first picture, to the microsecond: what its edit list takes off it. frame is the time of a frame.
+func concatShortenedBy(t *testing.T, ctx context.Context, path string, frame time.Duration) time.Duration {
+	t.Helper()
+	count, err := ffmpeg.CountVideoPackets(ctx, ffmpeg.CountVideoPacketsConfig{Path: path})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if count.FirstShownKnown && count.FirstShown == 42*time.Millisecond && count.FirstShortenedKnown && count.FirstShortened == 0 {
-		// The mov demuxer of ffmpeg 9.0.2 hides the picture the edit list starts inside, where the one of
-		// its master build of 2026-12 shows the rest of it: the next one is then shown whole, and the
-		// merges are right.
-		for _, dir := range []string{concatDir(t, whole, cuts[0]), concatDir(t, cuts[0], whole)} {
-			output, log, err := concatRun(t, dir)
-			if err != nil {
-				t.Fatalf("%s\n%s", err, log)
+	var tick, shown int64
+	if _, err = fmt.Sscanf(count.TimeBase, "1/%d", &tick); err != nil {
+		t.Fatalf("time base %q of %s", count.TimeBase, path)
+	}
+	sorted := slices.Sorted(slices.Values(count.Timestamps))
+	if shown = int64(slices.Index(sorted, 0)); shown < 1 {
+		t.Fatalf("%s was meant to show a picture at 0 after hidden ones, got %v: the case is not made", path, sorted[:min(len(sorted), 4)])
+	}
+	before := time.Duration(sorted[shown-1]) * time.Second / time.Duration(tick)
+	return -before - frame
+}
+
+// TestConcatMP4CutInsideAPicture runs concat for real on the clip of concatSeekCuts remuxed whole to
+// MP4 and its cuts inside a picture, first or second, every output on the frame grid and holding the
+// pictures of both files:
+//   - at 0.4 s, 24.6 ms into the picture it shows at 0, its next picture 17 ms after it, where the merge
+//     ended with status 0, frames on one timestamp and steps of 83 ms;
+//   - with AAC audio at 1.1 s, 15.58 ms taken off its first picture, with that clip delayed by 0.1 s
+//     against its audio, where the merge ended with status 0, frames 15.8 and 16.2 ms off the grid;
+//   - at 1.0836 s, 0.4 ms before the end of its first picture: refused naming the cut, first or second,
+//     before anything is written, where that merge put two frames on one timestamp (seen failing with
+//     the refusal removed).
+//
+// The mov demuxer of ffmpeg 9.0.2 hides the picture the edit list starts inside, where the one of its
+// master build of 2026-12 shows the rest of it: the next one is then shown whole, and the third cut
+// merges right too.
+func TestConcatMP4CutInsideAPicture(t *testing.T) {
+	ctx := t.Context()
+	const frame = 1001 * time.Second / 24000
+	whole, _, cuts := concatSeekCuts(t, ctx, false, "0.4")
+	// cut from the MP4 file, whose clock tells 0.4 ms where the clip's milliseconds do not
+	last := filepath.Join(filepath.Dir(whole), "cut_last.mp4")
+	concatCutEncode(t, ctx, "libx264", "-ss", "1.0836", "-i", whole, "-c", "copy", last)
+	audioWhole, late, audioCuts := concatSeekCuts(t, ctx, true, "1.1")
+	for _, tc := range []struct {
+		name       string
+		whole, cut string
+		pictures   []string      // the whole file's
+		first      int           // the cut's first picture among them, hidden or not
+		shortened  time.Duration // what the edit list takes off the cut's first shown picture
+		refused    bool
+	}{
+		{"0.4 s", whole, cuts[0], frameSums(t, ctx, whole), 0, 25 * time.Millisecond, false},
+		{"another gap", late, audioCuts[0], frameSums(t, ctx, audioWhole), 24, 16 * time.Millisecond, false},
+		{"0.4 ms before the next picture", whole, last, frameSums(t, ctx, whole), 24, 41 * time.Millisecond, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shortened := concatShortenedBy(t, ctx, tc.cut, frame)
+			inside := (shortened - tc.shortened).Abs() < 1500*time.Microsecond
+			if !inside && shortened.Abs() > time.Millisecond {
+				t.Fatalf("the edit list was meant to take %s or nothing off the first picture, got %s: the case is not made", tc.shortened, shortened)
 			}
-			pts, _ := concatVideoTimestamps(t, ctx, output)
-			if len(pts) != 288 {
-				t.Errorf("%d video packets in the merge, want the 288 of both files", len(pts))
+			if !inside {
+				t.Log("this ffmpeg hides the picture the edit list starts inside")
 			}
-			for k := 1; k < len(pts); k++ {
-				if step := new(big.Rat).Sub(pts[k], pts[k-1]); step.Cmp(big.NewRat(41, 1000)) < 0 || step.Cmp(big.NewRat(42, 1000)) > 0 {
-					t.Errorf("frame %d comes %s s after the one before it, want 41 or 42 ms", k, step.FloatString(6))
+			if inside && tc.refused {
+				concatRefused(t, concatDir(t, tc.whole, tc.cut), "the pictures of seg_02.mp4 do not lie a frame apart")
+				concatRefused(t, concatDir(t, tc.cut, tc.whole), "the pictures of seg_01.mp4 do not lie a frame apart")
+				return
+			}
+			for _, order := range []struct {
+				name  string
+				files []string
+				want  []string
+			}{
+				{"cut second", []string{tc.whole, tc.cut}, append(slices.Clone(tc.pictures), tc.pictures[tc.first:]...)},
+				{"cut first", []string{tc.cut, tc.whole}, append(slices.Clone(tc.pictures[tc.first:]), tc.pictures...)},
+			} {
+				outputPath, log, err := concatRun(t, concatDir(t, order.files...))
+				if err != nil {
+					t.Fatalf("%s: %s\n%s", order.name, err, log)
 				}
+				concatOnTheGrid(t, ctx, outputPath, "24000/1001", order.want)
 			}
-		}
-		return
+		})
 	}
-	if !count.FirstShownKnown || count.FirstShown != 17*time.Millisecond {
-		t.Fatalf("the cut was meant to show its first picture for 17 ms, got %+v: the case is not made", count)
-	}
-	concatRefused(t, concatDir(t, whole, cuts[0]), "seg_02.mp4 shows its first picture for 17.000 ms only")
-	concatRefused(t, concatDir(t, cuts[0], whole), "seg_01.mp4 shows its first picture for 17.000 ms only")
-	_, late, cutsA := concatSeekCuts(t, ctx, true, "1.1")
-	concatRefused(t, concatDir(t, late, cutsA[0]), "seg_02.mp4 shows its first picture 15.580 ms after its place among its other pictures, where a frame lasts 41.708 ms")
-	concatRefused(t, concatDir(t, cutsA[0], late), "seg_01.mp4 shows its first picture 15.580 ms after its place among its other pictures, where a frame lasts 41.708 ms")
 }
 
 // TestConcatMP4SegmentsRoundedToTheMillisecond runs concat for real on MP4 segments ffmpeg's segment
 // muxer cuts with AAC audio from 6 s of 320x180 H.264 (two B-frames, a keyframe every 25 frames)
 // written to Matroska with its video alone, at 1/1000: their timestamps are the millisecond's, so
-// their first picture is shown 41 or 42 ms at 24000/1001 and 33 or 34 ms at 30000/1001, their edit
-// lists taking nothing off it, and the first segment's video starts 23 ms after its file, so the
-// timestamps are not snapped. The merge holds the clip's frames on the clip's timestamps, moved by one
-// time: refusing a segment showing its first picture less than a frame by more than 0.21 ms refused
-// the second segment at 24000/1001 and the first at 30000/1001 (seen failing so).
+// their pictures are 41 or 42 ms apart at 24000/1001 and 33 or 34 ms at 30000/1001, and the first
+// segment's video starts 23 ms after its file, the others' elsewhere. The merge holds the clip's
+// pictures on the frame grid, each within half a millisecond of its exact time, as the clip has them:
+// left as the demuxer places the files, the merge of these segments had frames up to 1.5 ms off it.
 func TestConcatMP4SegmentsRoundedToTheMillisecond(t *testing.T) {
 	ctx := t.Context()
 	for _, rate := range []string{"24000/1001", "30000/1001"} {
@@ -822,44 +797,33 @@ func TestConcatMP4SegmentsRoundedToTheMillisecond(t *testing.T) {
 			}
 			concatCutEncode(t, ctx, "libx264", "-i", clip, "-f", "lavfi", "-t", "6", "-i", "sine=f=440", "-map", "0:v", "-map", "1:a",
 				"-c:v", "copy", "-c:a", "aac", "-f", "segment", "-segment_time", "1", "-reset_timestamps", "1", filepath.Join(segments, "s%02d.mp4"))
-			frame, err := core.FramesDuration(1, rate)
-			if err != nil {
-				t.Fatal(err)
-			}
 			files, err := filepath.Glob(filepath.Join(segments, "*.mp4"))
 			if err != nil || len(files) < 2 {
 				t.Fatalf("want segments, got %v (%v)", files, err)
 			}
-			short := false
+			gaps := map[time.Duration]bool{}
 			for _, file := range files {
-				count, err := ffmpeg.CountVideoPackets(ctx, ffmpeg.CountVideoPacketsConfig{Path: file})
+				stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: file})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !count.FirstShortenedKnown || count.FirstShortened != 0 {
-					t.Errorf("%s: got %+v, want nothing taken off its first picture", filepath.Base(file), count)
-				}
-				short = short || (count.FirstShownKnown && frame-count.FirstShown > concatEditListUnsnappedTolerance)
+				gap, known := stats.VideoStartInFile()
+				gaps[gap] = known
 			}
-			if !short {
-				t.Fatalf("a segment was meant to show its first picture less than a frame by more than %s: the case is not made", concatEditListUnsnappedTolerance)
+			if len(gaps) < 2 {
+				t.Fatalf("the videos of the segments were meant to start at different times of their files, got %v: the case is not made", gaps)
 			}
 			outputPath, log, err := concatRun(t, segments)
 			if err != nil {
 				t.Fatalf("%s\n%s", err, log)
 			}
-			if !strings.Contains(log, "not snapped") {
-				t.Fatalf("the timestamps were meant not to be snapped: the case is not made\n%s", log)
-			}
+			concatOnTheGrid(t, ctx, outputPath, rate, frameSums(t, ctx, clip))
+			// the grid is where the clip has its frames
 			got, _ := concatVideoTimestamps(t, ctx, outputPath)
 			want, _ := concatVideoTimestamps(t, ctx, clip)
-			if len(got) != len(want) {
-				t.Fatalf("%d video packets in the output, want the clip's %d", len(got), len(want))
-			}
-			offset := new(big.Rat).Sub(got[0], want[0])
-			for k := range got {
-				if moved := new(big.Rat).Sub(got[k], want[k]); new(big.Rat).Abs(new(big.Rat).Sub(moved, offset)).Cmp(big.NewRat(1, 1000)) > 0 {
-					t.Errorf("frame %d moved %s s from the clip's where the first is moved %s s", k, moved.FloatString(6), offset.FloatString(6))
+			for k := range min(len(got), len(want)) {
+				if moved := new(big.Rat).Sub(new(big.Rat).Sub(got[k], got[0]), new(big.Rat).Sub(want[k], want[0])); moved.Sign() != 0 {
+					t.Errorf("frame %d comes %s s from the clip's", k, moved.FloatString(6))
 					break
 				}
 			}
@@ -880,13 +844,13 @@ func concatCutClip(t *testing.T, ctx context.Context, bFrames string) (clip, who
 	return
 }
 
-// TestConcatRefusesACutOfOnePicture runs concat for real on the clip of concatCutClip without
-// B-frames remuxed whole to MP4 and its cut by an input seek at 0.4 s holding 0.01 s (ffmpeg -ss 0.40
-// -t 0.01 -i clip -c copy), which presents one picture, its edit list starting 25 ms into it and
-// hiding the 9 packets before it: merged between two copies of the clip, refused naming it, where the
-// merge ended with status 0, two frames on one timestamp and a step of 83 ms (the time its first
-// picture is shown is not known without a second picture, and it was not refused: seen failing so).
-func TestConcatRefusesACutOfOnePicture(t *testing.T) {
+// TestConcatMP4CutOfOnePicture runs concat for real on the clip of concatCutClip without B-frames
+// remuxed whole to MP4 and its cut by an input seek at 0.4 s holding 0.01 s (ffmpeg -ss 0.40 -t 0.01 -i
+// clip -c copy), which presents one picture after 9 its edit list hides, that list starting 25 ms into
+// it: merged between two copies of the clip, the output must hold the pictures of the three files, the
+// 10 of the cut included, on the frame grid, where the merge ended with status 0, two frames on one
+// timestamp and a step of 83 ms.
+func TestConcatMP4CutOfOnePicture(t *testing.T) {
 	ctx := t.Context()
 	clip, whole := concatCutClip(t, ctx, "0")
 	cut := filepath.Join(t.TempDir(), "cut.mp4")
@@ -898,40 +862,49 @@ func TestConcatRefusesACutOfOnePicture(t *testing.T) {
 	if count.Packets == 10 && count.Discarded == 10 {
 		// The mov demuxer of ffmpeg 9.0.2 hides that picture too, the edit list starting inside it, and
 		// gives the ten hidden ones one timestamp: refused for it.
-		concatRefused(t, concatDir(t, whole, cut, whole), "seg_02.mp4 presents two of its pictures 0.000 ms apart")
+		concatRefused(t, concatDir(t, whole, cut, whole), "the pictures of seg_02.mp4 do not lie a frame apart")
 		return
 	}
-	if count.FirstShownKnown || count.Packets != 10 || count.BeforeStart != 9 || !count.FirstShortenedKnown || count.FirstShortened != 25*time.Millisecond {
-		t.Fatalf("the cut was meant to present one picture, 25 ms taken off it, after 9 packets its edit list hides, got %+v: the case is not made", count)
+	if count.Packets-count.Discarded != 1 || count.Packets != 10 || count.BeforeStart != 9 {
+		t.Fatalf("the cut was meant to present one picture after 9 its edit list hides, got %+v: the case is not made", count)
 	}
-	concatRefused(t, concatDir(t, whole, cut, whole), "seg_02.mp4 shows its one picture 25.000 ms after its place among the pictures its edit list hides")
+	outputPath, log, err := concatRun(t, concatDir(t, whole, cut, whole))
+	if err != nil {
+		t.Fatalf("%s\n%s", err, log)
+	}
+	pictures := frameSums(t, ctx, clip)
+	concatOnTheGrid(t, ctx, outputPath, "24000/1001", slices.Concat(pictures, pictures[:10], pictures))
 }
 
 // TestConcatRefusesAMissingPicture runs concat for real on files cut by -t from the clip of
 // concatCutClip with two B-frames, each keeping a picture presented after one it leaves out, merged
 // between two copies of the clip: the clip cut to Matroska by -t 0.05 (pictures at 0, 42 and 125 ms),
-// and to MP4 by -ss 0.459 -t 0.02 (its edit list taking nothing off its first picture, the next
-// presented 125 ms after it) and by -ss 0.40 -t 0.01 (25 ms taken off its first picture, the next
-// presented 59 ms after it): each refused naming it and its gap, where each merge ended with status 0,
-// two frames on one timestamp and a step of 83 ms (seen failing with the refusal removed).
+// and to MP4 by -ss 0.459 -t 0.02 and by -ss 0.40 -t 0.01 (25 ms taken off its first picture, the next
+// presented 59 ms after it, by ffmpeg's master build of 2026-12): each refused naming it and its two
+// pictures too far apart, where each merge ended with status 0, two frames on one timestamp and a step
+// of 83 ms (seen failing with the refusal removed). The first is refused last of its directory and
+// alone too, its gap being the output's.
 func TestConcatRefusesAMissingPicture(t *testing.T) {
 	ctx := t.Context()
 	clip, whole := concatCutClip(t, ctx, "2")
 	dir := t.TempDir()
+	const refusal = "the pictures of seg_%02d%s do not lie a frame apart: at 24000/1001 fps, a frame lasting 41.708 ms, they are up to "
 	for _, tc := range []struct {
 		name, whole string
 		cut         []string
-		gap         string
 	}{
-		{"matroska.mkv", clip, []string{"-t", "0.05", "-i", clip}, "83.000"},
-		{"after-the-edit.mp4", whole, []string{"-ss", "0.459", "-t", "0.02", "-i", clip}, "125.000"},
-		{"shortened.mp4", whole, []string{"-ss", "0.40", "-t", "0.01", "-i", clip}, "84.000"},
+		{"matroska.mkv", clip, []string{"-t", "0.05", "-i", clip}},
+		{"after-the-edit.mp4", whole, []string{"-ss", "0.459", "-t", "0.02", "-i", clip}},
+		{"shortened.mp4", whole, []string{"-ss", "0.40", "-t", "0.01", "-i", clip}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cut := filepath.Join(dir, tc.name)
 			concatCutEncode(t, ctx, "libx264", append(tc.cut, "-c", "copy", cut)...)
-			concatRefused(t, concatDir(t, tc.whole, cut, tc.whole),
-				"seg_02"+filepath.Ext(tc.name)+" leaves "+tc.gap+" ms between two of its pictures next to each other where a frame lasts 41.708 ms, a picture missing between them")
+			concatRefused(t, concatDir(t, tc.whole, cut, tc.whole), fmt.Sprintf(refusal, 2, filepath.Ext(tc.name)))
+			if tc.whole == clip {
+				concatRefused(t, concatDir(t, clip, cut), "its pictures 2 and 3, in the order they are shown, being 83.000 ms apart")
+				concatRefused(t, concatDir(t, cut), fmt.Sprintf(refusal, 1, ".mkv"))
+			}
 		})
 	}
 }

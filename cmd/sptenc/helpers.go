@@ -1503,7 +1503,7 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 //   - The NAL unit types of the pictures (RASL) to tell the leading pictures: the decoder decides
 //     which pictures it shows, and an MP4 edit list hides packets of every type.
 //   - Refusing the MP4 segments after the first whose edit list starts inside their first picture,
-//     as concat refuses the files that show it too briefly (see concatEditListRefusal): such a cut
+//     as concat refuses those cut within a picture's last millisecond (see concatFirstFrame): such a cut
 //     of the keyframe of frame 24 hides no packet, so the chain lets it through, and five directories
 //     of closed-GOP H.264 in MP4 whose second segment is such a cut (ffmpeg -ss 1.01 to 1.04 before
 //     -i, its first picture shown 32.7 down to 2.7 ms) completed with the output video packets and

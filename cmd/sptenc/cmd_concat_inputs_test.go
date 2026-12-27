@@ -815,11 +815,10 @@ func TestConcatRefusalOrder(t *testing.T) {
 }
 
 // TestConcatCompletesAndKeepsItsReport runs concat for real on files that agree: the run completes,
-// the output holds every frame of the files and carries no metadata tag of sptenc. It also checks
-// the two existing expectations around the chain: the arguments the command refuses before it reads
-// anything, and the snap decision, which is stricter than the frame rate comparison of the chain
-// (two files at 60000/1001 and at Matroska's approximation of it are one rate for the chain and two
-// strings for the snap, the run saying that the timestamps are not snapped).
+// the output holds every frame of the files, on the frame grid, and carries no metadata tag of sptenc.
+// It also checks the arguments the command refuses before it reads anything, and files declaring one
+// rate in two roundings, 60000/1001 and Matroska's approximation of it, merged at the first in both
+// orders.
 func TestConcatCompletesAndKeepsItsReport(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -828,13 +827,8 @@ func TestConcatCompletesAndKeepsItsReport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("three files that agree: %s\n%s", err, log)
 	}
-	frames, want := len(concatVideoPTS(t, ctx, outputPath)), 3*len(concatVideoPTS(t, ctx, plain))
-	if frames != want {
-		t.Errorf("%d frames in the output, want %d", frames, want)
-	}
-	if strings.Contains(log, "not snapped") {
-		t.Errorf("files at one rate, starting with their video: expected the timestamps snapped\n%s", log)
-	}
+	pictures := frameSums(t, ctx, plain)
+	concatOnTheGrid(t, ctx, outputPath, "24/1", slices.Concat(pictures, pictures, pictures))
 	// the run was given --debug, so its temporary directory is kept with what it holds, the
 	// concat list the merge was given: a directory something was written into is left as it is,
 	// and the run says where it is
@@ -890,15 +884,15 @@ func TestConcatCompletesAndKeepsItsReport(t *testing.T) {
 		"-pix_fmt", "yuv420p", "-c:v", "ffv1", "-video_track_timescale", "1140060000")
 	rounded, _ := concatFileOf(t, ctx, dir, "rounded.mp4", concatSourceOf(64, 64, "19001/317"),
 		"-pix_fmt", "yuv420p", "-c:v", "ffv1", "-video_track_timescale", "1140060000")
-	merged, log, err := concatRun(t, concatDir(t, exact, rounded))
-	if err != nil {
-		t.Fatalf("the Matroska approximation against the exact rate: %s\n%s", err, log)
-	}
-	if want := "Video timestamps not snapped to a frame grid"; !strings.Contains(log, want) {
-		t.Errorf("expected %q in:\n%s", want, log)
-	}
-	if got, want := frameSums(t, ctx, merged), append(frameSums(t, ctx, exact), frameSums(t, ctx, rounded)...); !slices.Equal(got, want) {
-		t.Errorf("the merge does not decode to the %d frames of its files: %d frames", len(want), len(got))
+	for _, files := range [][]string{{exact, rounded}, {rounded, exact}} {
+		merged, log, err := concatRun(t, concatDir(t, files...))
+		if err != nil {
+			t.Fatalf("the Matroska approximation and the exact rate: %s\n%s", err, log)
+		}
+		if want := "frames at 60000/1001 fps"; !strings.Contains(log, want) {
+			t.Errorf("expected %q in:\n%s", want, log)
+		}
+		concatOnTheGrid(t, ctx, merged, "60000/1001", append(frameSums(t, ctx, files[0]), frameSums(t, ctx, files[1])...))
 	}
 }
 
