@@ -433,12 +433,18 @@ var encodeCommand = &cli.Command{
 			// Detect scenes on the original file to take advantage of hw decoding
 			threshold := cmd.Float64(thresholdFlagName)
 			fmt.Fprintf(bypass, "Detecting scenes with threshold at %s...\n", pipeline.FormatSceneThreshold(threshold))
-			var scenes []ffmpeg.Scene
+			var (
+				scenes []ffmpeg.Scene
+				frames int
+			)
 			start := time.Now()
-			if scenes, _, err = liveDetectScenes(ctx, inputPath, threshold, totalDuration,
+			if scenes, frames, err = liveDetectScenes(ctx, inputPath, threshold, totalDuration,
 				videoStream.RFrameRate, cmd.Bool(debugFlagName), decoderCfg); err != nil {
 				return fmt.Errorf("failed to detect scenes: %w", err)
 			}
+			// of the video, as its segments, which hold it alone, are added up by the search; the
+			// length of the segments of a directory is added up from their files on both sides
+			totalDuration = videoLength(frames, videoStream.RFrameRate, totalDuration)
 			scenesNoun := "scenes"
 			if len(scenes) == 0 {
 				scenesNoun = "scene"
@@ -826,7 +832,7 @@ var encodeCommand = &cli.Command{
 				remuxPath = unchecked
 			}
 			if err = liveRemuxSwapVideo(ctx, originalFile, newVideo, remuxPath, workingDir, encodeToFlac, generateTags(),
-				totalDuration, newVideoName,
+				videoLength(results.TotalSegmentsFrames, videoStream.RFrameRate, totalDuration), newVideoName,
 				true, // the merged encodes, or the stream carrying their dynamic metadata muxed at their timestamps: constant frame rate, Matroska (see ffmpeg.RemuxSwapVideoConfig.NewVideoDurationsFromRate)
 				cmd.Bool(debugFlagName)); err != nil {
 				if remuxPath == outputPath || countCancelled(ctx, err) {
@@ -936,6 +942,17 @@ var encodeCommand = &cli.Command{
 		fmt.Fprintf(bypass, "Complete split encoding took %s\n", time.Since(globalStart).Round(time.Second))
 		return
 	},
+}
+
+// videoLength returns the length of the video for the bars of the search and of the remux: its
+// frames, once they are counted, at the rate it declares. What its file declares, returned where
+// that rate can not be read, is the length of its longest stream: with a subtitle ending long after
+// the video, the search showed 9% with 2 of its 6 segments done.
+func videoLength(frames int, rate string, declared time.Duration) time.Duration {
+	if length, err := core.FramesDuration(frames, rate); err == nil && length > 0 {
+		return length
+	}
+	return declared
 }
 
 // processSegments runs QP search on the given segments and concatenates the encoded results.

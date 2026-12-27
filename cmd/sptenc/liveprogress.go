@@ -1261,7 +1261,7 @@ func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputF
 	defer liveprogress.RemoveBar(remuxBar)
 	progress := func(stats ffmpeg.ProgressStats) {
 		currentStats = stats
-		remuxBar.CurrentSet(uint64(max(0, stats.Time)))
+		remuxBar.CurrentSet(uint64(min(max(0, stats.Time), expectedDuration)))
 	}
 	var originalColor func(property, value string)
 	if newVideoName != "" {

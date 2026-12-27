@@ -187,3 +187,24 @@ func TestSplitLastSceneEndsWithTheVideo(t *testing.T) {
 		}
 	}
 }
+
+// TestVideoLength checks what the bars of an encode count to once the frames are counted: the length
+// of the video, not of the longest stream of its file, and that length where the rate of the video, or
+// its frames, are not known.
+func TestVideoLength(t *testing.T) {
+	const declared = 43125 * time.Millisecond // a subtitle ending long after the video
+	for _, tc := range []struct {
+		frames int
+		rate   string
+		want   time.Duration
+	}{
+		{96, "24000/1001", 4004 * time.Millisecond},
+		{1, "25/1", 40 * time.Millisecond},
+		{0, "25/1", declared},
+		{96, "0/0", declared},
+	} {
+		if got := videoLength(tc.frames, tc.rate, declared); got != tc.want {
+			t.Errorf("%d frames at %s: want %s, got %s", tc.frames, tc.rate, tc.want, got)
+		}
+	}
+}
