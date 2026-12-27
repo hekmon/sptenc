@@ -435,7 +435,7 @@ var encodeCommand = &cli.Command{
 			fmt.Fprintf(bypass, "Detecting scenes with threshold at %s...\n", pipeline.FormatSceneThreshold(threshold))
 			var scenes []ffmpeg.Scene
 			start := time.Now()
-			if scenes, err = liveDetectScenes(ctx, inputPath, threshold, totalDuration,
+			if scenes, _, err = liveDetectScenes(ctx, inputPath, threshold, totalDuration,
 				videoStream.RFrameRate, cmd.Bool(debugFlagName), decoderCfg); err != nil {
 				return fmt.Errorf("failed to detect scenes: %w", err)
 			}
@@ -531,7 +531,7 @@ var encodeCommand = &cli.Command{
 			for _, duration := range segmentsDurations {
 				totalDuration += duration
 			}
-			fmt.Fprintf(bypass, "\tTotal duration of segments: %s\n", totalDuration)
+			fmt.Fprintf(bypass, "\tTotal duration of segments, as their files declare it: %s\n", totalDuration)
 			if headersDiffer && hwDecoder.CompatibleWith(ctx, segmentsPaths[0]).Enabled() {
 				sourceDecoder = ffmpeg.HWDecoderConfig{}
 				fmt.Fprintf(bypass, "\tThe segments hold different codec headers: their merge, the reference of the final VMAF, will be decoded in software, not with %s\n", hwDecoder.Name())

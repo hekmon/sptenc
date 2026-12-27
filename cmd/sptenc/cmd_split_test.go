@@ -1,6 +1,10 @@
 package main
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -141,5 +145,45 @@ func TestSplitOneScene(t *testing.T) {
 	}
 	if !strings.Contains(log, "Scene length statistics (n=1):\n    Mean: 1s, Std dev: 0s\n") {
 		t.Errorf("expected a mean of 1s and a deviation of 0s, got:\n%s", log)
+	}
+}
+
+// split run for real on a clip of three scenes of 1 s beside a subtitle ending 40 s after the
+// video: the last scene ends with the video, in the list and in the statistics, not with the file.
+// A clip of one scene beside the same subtitle lasts what its video does.
+func TestSplitLastSceneEndsWithTheVideo(t *testing.T) {
+	subtitles := filepath.Join(t.TempDir(), "late.srt")
+	if err := os.WriteFile(subtitles, []byte("1\n00:00:01,000 --> 00:00:43,000\nlate\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	list := func(frames int, markers map[int]byte) string {
+		t.Helper()
+		clip := cutsClip(t, frames, markers)
+		late := filepath.Join(t.TempDir(), "late.mkv")
+		if output, err := exec.CommandContext(t.Context(), ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-i", clip,
+			"-i", subtitles, "-map", "0", "-map", "1", "-c", "copy", late).CombinedOutput(); err != nil {
+			t.Fatalf("failed to make the clip: %s\n%s", err, output)
+		}
+		if stats, err := ffmpeg.GetStreamsInfos(t.Context(), ffmpeg.GetStreamsInfosConfig{Path: late}); err != nil || stats.Format.Duration < 40*time.Second {
+			t.Fatalf("want a file ending with its subtitle, got %s (%v)", stats.Format.Duration, err)
+		}
+		log, err := runSptenc(t, []string{sptencBrightnessScorerEnv + "=1"}, "split", "--"+listScenesFlagName, late)
+		if err != nil {
+			t.Fatalf("split: %s\n%s", err, log)
+		}
+		return log
+	}
+	log := list(72, map[int]byte{23: 255, 47: 255})
+	if want := "Scene length statistics (n=3):\n    Mean: 1s, Std dev: 0s\n    Range: 1s–1s (shortest: 24 frames)\n"; !strings.Contains(log, want) {
+		t.Errorf("expected %q in:\n%s", want, log)
+	}
+	if !regexp.MustCompile(`│ 3 │ +48 │ +2s │ +1s │`).MatchString(log) {
+		t.Errorf("expected the last scene to last 1s, got:\n%s", log)
+	}
+	log = list(24, nil)
+	for _, want := range []string{"Scene length statistics (n=1):\n    Mean: 1s, Std dev: 0s\n", "1 scene, duration 1s\n"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("expected %q in:\n%s", want, log)
+		}
 	}
 }

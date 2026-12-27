@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hekmon/sptenc/core"
 	"github.com/hekmon/sptenc/ffmpeg"
 	"github.com/hekmon/sptenc/pipeline"
 
@@ -182,7 +183,6 @@ var splitCommand = &cli.Command{
 				return
 			}
 		}
-		duration := stats.Format.Duration
 		threshold := cmd.Float64(thresholdFlagName)
 		action := "Splitting"
 		if cmd.Bool(listScenesFlagName) {
@@ -211,10 +211,17 @@ var splitCommand = &cli.Command{
 		// threshold could keep other boundaries than encode and --list-scenes do.
 		fmt.Fprintf(bypass, "Detecting scenes with threshold at %s...\n", pipeline.FormatSceneThreshold(threshold))
 		start := time.Now()
-		scenes, err := liveDetectScenes(ctx, inputFilePath, threshold, duration, videoStream.RFrameRate, cmd.Bool(debugFlagName),
+		scenes, frames, err := liveDetectScenes(ctx, inputFilePath, threshold, stats.Format.Duration, videoStream.RFrameRate, cmd.Bool(debugFlagName),
 			decoderCfg)
 		if err != nil {
 			return fmt.Errorf("failed to detect scenes: %w", err)
+		}
+		// what the last scene ends at: the video's length, as the start of every scene is computed
+		// (see pipeline.DetectScenesTransNetV2), not the container's, whose subtitles or audio can
+		// end long after it
+		duration, err := core.FramesDuration(frames, videoStream.RFrameRate)
+		if err != nil {
+			return fmt.Errorf("failed to compute the length of the video: %w", err)
 		}
 		scenesNoun := "scenes"
 		if len(scenes) == 0 {
@@ -254,19 +261,20 @@ var splitCommand = &cli.Command{
 }
 
 // printSceneStats prints length statistics for the detected scenes to help the
-// user judge whether the current threshold produces sensible boundaries.
-func printSceneStats(bypass io.Writer, scenes []ffmpeg.Scene, totalDuration time.Duration, videoTrack *ffmpeg.FFProbeBinaryStream) {
+// user judge whether the current threshold produces sensible boundaries. videoDuration is the
+// length of the video, where the last scene ends.
+func printSceneStats(bypass io.Writer, scenes []ffmpeg.Scene, videoDuration time.Duration, videoTrack *ffmpeg.FFProbeBinaryStream) {
 	n := len(scenes) + 1
 
 	durations := make([]time.Duration, 0, n)
 	if len(scenes) == 0 {
-		durations = append(durations, totalDuration)
+		durations = append(durations, videoDuration)
 	} else {
 		durations = append(durations, scenes[0].Start)
 		for i := 1; i < len(scenes); i++ {
 			durations = append(durations, scenes[i].Start-scenes[i-1].Start)
 		}
-		durations = append(durations, totalDuration-scenes[len(scenes)-1].Start)
+		durations = append(durations, videoDuration-scenes[len(scenes)-1].Start)
 	}
 
 	minDur := durations[0]
@@ -328,10 +336,11 @@ func printSceneStats(bypass io.Writer, scenes []ffmpeg.Scene, totalDuration time
 // printScenesList prints each scene with its start frame, time marker, duration,
 // and the score of the boundary that starts it (if any), then the threshold keeping
 // the first listed boundary and the stronger ones: its score itself (see pipeline.FormatSceneScore).
-func printScenesList(bypass io.Writer, scenes []ffmpeg.Scene, totalDuration time.Duration) {
+// The last scene ends at videoDuration, the length of the video.
+func printScenesList(bypass io.Writer, scenes []ffmpeg.Scene, videoDuration time.Duration) {
 	if len(scenes) == 0 {
 		fmt.Fprintln(bypass, "\nNo scene boundaries detected.")
-		fmt.Fprintf(bypass, "1 scene, duration %s\n", totalDuration.Round(time.Millisecond))
+		fmt.Fprintf(bypass, "1 scene, duration %s\n", videoDuration.Round(time.Millisecond))
 		return
 	}
 
@@ -368,7 +377,7 @@ func printScenesList(bypass io.Writer, scenes []ffmpeg.Scene, totalDuration time
 		prevFrame = s.Frame
 	}
 	// Last scene
-	lastDur := totalDuration - prevTime
+	lastDur := videoDuration - prevTime
 	table.Append([]string{
 		strconv.Itoa(len(scenes) + 1),
 		strconv.Itoa(prevFrame),

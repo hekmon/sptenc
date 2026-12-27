@@ -354,6 +354,11 @@ var sceneScorer transnetv2.Scorer
 // network (kernelSentence), once per call: this process's, the child running the network being
 // this very executable in the same environment.
 //
+// It returns the scenes and the frames of the video stream, counted by the detection: the network
+// gives one probability per frame. The end of the last scene is computed from them, totalDuration,
+// the container's, being only good for the progress bar: a subtitle or an audio stream can end long
+// after the video.
+//
 // The network runs in a child process, this executable started again (os.Executable, not a
 // lookup in the PATH) as probabilitiesCommand, at the idle priority (see runNetworkInChild): there
 // is no other way, a failure to start it fails the detection.
@@ -368,7 +373,7 @@ var sceneScorer transnetv2.Scorer
 // frames waiting in the relay, the pipes and the child (see runNetworkInChild), so the two differ
 // during the run and meet at its end.
 func liveDetectScenes(ctx context.Context, path string, threshold float64, totalDuration time.Duration,
-	frameRate string, debug bool, decoder ffmpeg.HWDecoderConfig) (scenes []ffmpeg.Scene, err error) {
+	frameRate string, debug bool, decoder ffmpeg.HWDecoderConfig) (scenes []ffmpeg.Scene, frames int, err error) {
 	// which code computes the network, before it starts: where there is no assembly kernel, what
 	// makes the detection slow
 	fmt.Fprintf(liveprogress.Bypass(), "\t%s\n", kernelSentence(transnetv2.Kernel()))
@@ -401,7 +406,7 @@ func liveDetectScenes(ctx context.Context, path string, threshold float64, total
 	// Execute scene detection, the network in a child process: this very executable
 	executable, err := os.Executable()
 	if err != nil {
-		return nil, fmt.Errorf("finding the sptenc executable to run TransNetV2 with: %w", err)
+		return nil, 0, fmt.Errorf("finding the sptenc executable to run TransNetV2 with: %w", err)
 	}
 	debugReport := func(s string) {
 		if debug {
@@ -411,12 +416,17 @@ func liveDetectScenes(ctx context.Context, path string, threshold float64, total
 	runtimeError := func(err error) {
 		printRuntimeError(ctx, liveprogress.Bypass(), "", err)
 	}
-	return pipeline.DetectScenesTransNetV2(ctx, pipeline.TransNetV2ScenesConfig{
-		Path:            path,
-		Threshold:       threshold,
-		FrameRate:       frameRate,
-		HWDecoder:       decoder,
-		RunNetwork:      childNetworkRunner(executable, runtimeError, debugReport),
+	runNetwork := childNetworkRunner(executable, runtimeError, debugReport)
+	scenes, err = pipeline.DetectScenesTransNetV2(ctx, pipeline.TransNetV2ScenesConfig{
+		Path:      path,
+		Threshold: threshold,
+		FrameRate: frameRate,
+		HWDecoder: decoder,
+		RunNetwork: func(ctx context.Context, config transnetv2.DetectConfig) (probabilities []float32, err error) {
+			probabilities, err = runNetwork(ctx, config)
+			frames = len(probabilities)
+			return
+		},
 		Debug:           debugReport,
 		RuntimeError:    runtimeError,
 		FramesFedReport: func(frames int) { fed.Store(int64(frames)) },
@@ -425,6 +435,7 @@ func liveDetectScenes(ctx context.Context, path string, threshold float64, total
 			bar.CurrentSet(min(uint64(probabilities), expected)) // the duration only gives an estimate
 		},
 	})
+	return
 }
 
 // scenesFrames returns the frames to cut at (frames, not times: see ffmpeg.Scene).
