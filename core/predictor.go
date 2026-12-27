@@ -282,8 +282,8 @@ func clampVMAF(value float64) float64 {
 	nothing moved the start point from one segment to the next.
 
 	What to keep from it: the method. Fritsch-Butland needed the fewest attempts of the four
-	interpolation algorithms. A stddev start beat bisection from the same mean on all three
-	Dawn clips, cold start included. Interpolation inside the bracket beat bisection on the two
+	interpolation algorithms. A stddev start beat bisection from the same mean on the three
+	clips below, cold start included. Interpolation inside the bracket beat bisection on the two
 	clips searched with a cache (492 vs 502, 839 vs 893 attempts) and lost on the cold one
 	(543 vs 459).
 
@@ -330,7 +330,7 @@ func clampVMAF(value float64) float64 {
 	-------------------------------------------------------------------------------
 	-------------------------------------------------------------------------------
 
-	The Dawn I (no data for stddev)
+	Clip 1 (no data for stddev)
 
 	Method quicksearch: 530 attempts
 	Method split_interpolation: 603 attempts
@@ -351,7 +351,7 @@ func clampVMAF(value float64) float64 {
 
 	-------------------------------------------------------------------------------
 
-	The Dawn II (data from The Dawn I for stddev)
+	Clip 2 (data from clip 1 for stddev)
 
 	Method quicksearch: 568 attempts
 	Method split_interpolation: 630 attempts
@@ -372,7 +372,7 @@ func clampVMAF(value float64) float64 {
 
 	-------------------------------------------------------------------------------
 
-	The Dawn III (data from The Dawn I & II for stddev)
+	Clip 3 (data from clips 1 and 2 for stddev)
 
 	Method quicksearch: 993 attempts
 	Method split_interpolation: 1055 attempts

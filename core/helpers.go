@@ -21,11 +21,10 @@ func getFileSize(path string) (size int64, err error) {
 //
 // # WHY A SINGLE FUNCTION
 //
-// Three places need these values (the empty persistent cache, the ephemeral cache seeded from
-// it, and the spread recorded for single segment runs). They must agree, and the mean formula
-// used to be duplicated as (qpMax-qpMin+1)/2: the width of the range divided by two, which is
-// only its middle when qpMin is 0. Harmless with a qpMin of 0 or 1 (off by one at most), wrong
-// for any encoder whose range starts higher: the middle is (qpMin+qpMax)/2.
+// Three places need these values (the empty persistent cache, the ephemeral cache seeded from it,
+// and the spread recorded for single segment runs). They must agree, and the mean is easy to write
+// wrong: (qpMax-qpMin+1)/2, half the width of the range, is within one of its middle when qpMin is
+// 0 or 1, and wrong for any encoder whose range starts higher. The middle is (qpMin+qpMax)/2.
 //
 // # WHY THE WIDTH COUNTS BOTH ENDS
 //

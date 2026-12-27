@@ -115,7 +115,7 @@ type cambiOutcome struct {
 // # WHY A STAGE OF ITS OWN
 //
 // The VMAF thresholds gate fidelity, the score of a v1 model with its CAMBI term clipped (see
-// AGENTS.md, "VMAF fidelity and added banding"). Fidelity sees coarse steps, not the fine
+// ffmpeg/README.md, VMAF). Fidelity sees coarse steps, not the fine
 // staircases an encoder leaves on smooth gradients: on synthetic 10-bit gradients, it stayed at
 // 93 or above at QPs where the encoder added 2 to 3.3 of banding on average over the frames.
 // CAMBI in full-reference mode rates them, and only what the encode adds to its source, not the

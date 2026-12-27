@@ -1,3 +1,48 @@
+// Package core searches the QP each segment of a video is encoded at: the highest one, so the
+// smallest file, whose encode passes the VMAF thresholds and adds no more banding than allowed. It
+// holds the search, the forecast it picks its next encode with, the caches it starts from, and the
+// VMAF and CAMBI gates.
+//
+// It runs no program and knows no encoder: the caller gives it a SegmentEncoder, which encodes a
+// segment at a QP, counts its frames and measures it (the package
+// github.com/hekmon/sptenc/pipeline has one, over ffmpeg).
+//
+// # WHAT IT GUARANTEES
+//
+//   - Every QP returned was encoded, its frames counted and its VMAF measured: a forecast only
+//     chooses the next encode.
+//   - A segment no QP passes is kept at the lowest QP, reported through the callbacks and counted in
+//     the results (best efforts), never dropped nor passed over in silence.
+//   - The results do not depend on the number of segments searched at once, as long as the encodes
+//     of the SegmentEncoder do not depend on what runs beside them.
+//   - Every call of the SegmentEncoder gets the caller's context: once it is cancelled the search
+//     returns an error. The encodes made until then are the caller's to remove from the working
+//     directory, as they are after a failure.
+//
+// # USE
+//
+// FindAllSegmentsQP is the whole search. Its QPSearchConfig takes the segments, the thresholds
+// (NewVMAFChecker, and NewCAMBIChecker for the banding, off by default), a working directory, the
+// encoder, and a cache to start from:
+//
+//	history, err := core.NewStatsCacheHistory(dir, encoder.Name(), qpMin, qpMax, model, false, thresholds, "")
+//	// ...
+//	results, err := core.FindAllSegmentsQP(ctx, callbacks, core.QPSearchConfig{
+//		SegmentsPaths: segments,
+//		Auditor:       thresholds,
+//		WorkingDir:    workingDir,
+//		StatsCache:    history,
+//		Encoder:       encoder,
+//	})
+//	// ...
+//	_, _, err = history.AddRun(results.VMAFSearchQPs)
+//
+// The search only reads the cache: the caller adds the run once it is worth keeping, with
+// VMAFSearchQPs, the QPs the cache predicts, and not QPs, which the banding may have lowered. The
+// callbacks are called from several goroutines when several segments are searched at once.
+//
+// The encodes kept are in EncodedSegmentsPaths, in the order of the segments. Putting them back
+// together takes SegmentsDurations: what a container declares is rounded, and the error adds up.
 package core
 
 import (
@@ -201,7 +246,6 @@ func (qpsr QPSearchResults) GetMinMaxQPs() (minQP, maxQP int) {
 	}
 }
 
-// GetMeanStdDev returns the mean and standard deviation of the selected QPs.
 // SegmentsDurations returns the exact duration of each segment (aligned with
 // EncodedSegmentsPaths): its number of frames times the frame duration, computed from the
 // frame rate fraction with integer arithmetic and rounded to the microsecond.
@@ -286,12 +330,19 @@ const frameRateTolerance = 1e-4
 // closest distinct usual rates are 1000/1001 apart (23.976 and 24 fps: 1e-3). 1e-4 leaves a
 // factor 6 on one side and 10 on the other.
 //
+// # NOT A TEST OF A CONSTANT RATE
+//
+// ffmpeg.FFProbeBinaryStream.IsConstantFrameRate compares the two rates a stream declares within
+// 1e-3 fps, which is stricter: a short MP4 segment of 24 frames at 24000/1001 declared an average of
+// 153600/6407, 0.0022 fps away, one rate here (0.0024 fps at that rate) and a variable one there.
+// Neither tolerance can stand for the other.
+//
 // # EDGE CASES
 //
-//   - Below 5 fps and from 1000 fps, ffmpeg does not take the frame rate of a Matroska file
-//     from its frame duration but guesses it from the timestamps: the segments of a 5000/1001
-//     source declared 15000/1001 (measured). Not the same rate: the search refuses them when
-//     given the source's rate, where it used to produce a broken output.
+//   - Below 5 fps and from 1000 fps, ffmpeg does not take the frame rate of a Matroska file from
+//     its frame duration but guesses it from the timestamps: the segments of a 5000/1001 source
+//     declared 15000/1001 (measured). Not the same rate: the search refuses them when given the
+//     source's rate: the output would be broken.
 func SameFrameRate(a, b string) (same bool, err error) {
 	aNum, aDen, err := parseFrameRateFraction(a)
 	if err != nil {
@@ -324,6 +375,7 @@ func parseFrameRateFraction(s string) (num, den int64, err error) {
 	return
 }
 
+// GetMeanStdDev returns the mean and standard deviation of the selected QPs.
 func (qpsr QPSearchResults) GetMeanStdDev() (mean, stddev float64) {
 	if len(qpsr.QPs) == 0 {
 		return 0, 0
@@ -864,12 +916,12 @@ func interpolateCandidate(scb QPSearchCallbacks, config QPSearchConfig,
 //
 // # WHY EVERY ENCODE, NOT ONLY THE ONE KEPT
 //
-// The frames used to be counted on the encode kept only, once the search of the segment was
-// done. That caught the encode above before the output, but by failing the whole run, after a
-// search its score may already have misled: every score steers the search, the bracket and the
-// forecast of the next QP, not only the kept one's. Counted right after each encode, a short one
-// is never measured, and the encode kept, like every other, holds the frames of the segment:
-// nothing is left to check once the search is done.
+// Counting the frames of the encode kept only, once the search of the segment is done, would catch
+// the encode above before the output, but by failing the whole run, after a search its score may
+// already have misled: every score steers the search, the bracket and the forecast of the next QP,
+// not only the kept one's. Counted right after each encode, a short one is never measured, and the
+// encode kept, like every other, holds the frames of the segment: nothing is left to check once the
+// search is done.
 //
 // # WHY ONE RETRY
 //

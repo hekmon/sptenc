@@ -13,6 +13,9 @@ import (
 	"testing"
 )
 
+// TestNewCAMBIChecker holds the thresholds of the banding gate: what is refused, the off value and
+// the zero value both turning it off, 0 being a threshold (no added banding at all), and a value
+// equal to its threshold passing.
 func TestNewCAMBIChecker(t *testing.T) {
 	// anything but a positive finite number or the off value is refused
 	for _, tc := range []struct{ mean, max float64 }{

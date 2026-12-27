@@ -15,6 +15,8 @@ import (
 
 // mockEncoder is a test double that returns pre-computed VMAF results without calling ffmpeg.
 // It is safe for concurrent use: FindAllSegmentsQP calls it from several workers at once.
+// Every Encode and every ComputeVMAF, with what it was asked to measure, is recorded (encodeCalls,
+// vmafCalls), so that a test can hold how many encodes and passes a search made.
 type mockEncoder struct {
 	mu            sync.Mutex
 	encodeDelay   time.Duration // makes encodes of different workers overlap
@@ -202,6 +204,8 @@ func (m *mockEncoder) CountFrames(_ context.Context, path string, _ func(Progres
 	return m.counts[path], nil
 }
 
+// extractSegmentAndQP reads the segment and the QP out of the name FindAllSegmentsQP gives an encode
+// (seg_%06d_qp%03d.mkv), so that the mock returns the result of that very encode.
 func extractSegmentAndQP(path string) (segment, qp int, err error) {
 	base := filepath.Base(path)
 	if !strings.HasPrefix(base, "seg_") {
@@ -239,7 +243,8 @@ func linearVMAF(qp int) VMAFStats {
 	}
 }
 
-// mockStatsCache is an in-memory StatsCache for tests.
+// mockStatsCache is an in-memory StatsCache for tests, giving the mean and the standard deviation it
+// holds. Its Snapshot always reports a history: the search never starts cold from it.
 type mockStatsCache struct {
 	mean   int
 	stddev int
