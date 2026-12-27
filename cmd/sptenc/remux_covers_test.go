@@ -13,11 +13,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/hekmon/sptenc/ffmpeg"
 
+	"al.essio.dev/pkg/shellescape"
 	"github.com/hekmon/liveterm/v2"
 	"github.com/urfave/cli/v3"
 )
@@ -180,7 +182,7 @@ func keptDir(t *testing.T, tmp, log string, want ...string) string {
 	if err != nil || len(dirs) != 1 {
 		t.Fatalf("expected the temporary directory of the run kept in %s, got %v (%v)\n%s", tmp, dirs, err, log)
 	}
-	if line := "Temporary directory left for inspection: " + dirs[0]; !strings.Contains(log, line) {
+	if line := "Temporary directory left for inspection: " + shellescape.Quote(dirs[0]); !strings.Contains(log, line) {
 		t.Errorf("expected %q in:\n%s", line, log)
 	}
 	entries, err := os.ReadDir(dirs[0])
@@ -548,6 +550,10 @@ func TestRemuxTmpDirMissing(t *testing.T) {
 		t.Fatalf("failed to make %s: %s\n%s", oneCover, err, output)
 	}
 	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	missingErr := syscall.Errno(0) // the system's words, in its language on Windows
+	if _, err := os.Stat(missing); !errors.As(err, &missingErr) {
+		t.Fatalf("%s: want a system error, got %v", missing, err)
+	}
 	file := filepath.Join(t.TempDir(), "a-file")
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -561,7 +567,7 @@ func TestRemuxTmpDirMissing(t *testing.T) {
 		for _, tmp := range []struct {
 			path, cause string
 		}{
-			{missing, "no such file or directory"},
+			{missing, missingErr.Error()},
 			{file, "not a directory"},
 		} {
 			output := filepath.Join(t.TempDir(), "output.mkv")
@@ -569,7 +575,7 @@ func TestRemuxTmpDirMissing(t *testing.T) {
 			if err == nil {
 				t.Errorf("expected the run refused with --%s %s, it completed:\n%s", tmpDirFlagName, tmp.path, log)
 			}
-			if want := "the original file holds " + original.covers + " added to the output, and " + tmp.path + " can not be used: " + tmp.cause + "\n"; !strings.Contains(log, want) {
+			if want := "the original file holds " + original.covers + " added to the output, and " + shellescape.Quote(tmp.path) + " can not be used: " + tmp.cause + "\n"; !strings.Contains(log, want) {
 				t.Errorf("expected %q in:\n%s", want, log)
 			}
 			if n := strings.Count(log, tmp.path); n != 1 {

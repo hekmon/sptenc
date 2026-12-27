@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/hekmon/sptenc/mkvtoolnix"
 )
 
 // rat returns the rational of text, failing the test when it is none.
@@ -677,14 +679,14 @@ func TestHDRSideDataClips(t *testing.T) {
 		for _, set := range sets {
 			args = append(args, "--set", set)
 		}
-		if output, err := exec.CommandContext(ctx, "mkvpropedit", args...).CombinedOutput(); err != nil {
+		if output, err := exec.CommandContext(ctx, mkvtoolnix.MKVPropEdit, args...).CombinedOutput(); err != nil {
 			t.Fatalf("mkvpropedit: %s\n%s", err, output)
 		}
 	}
 	needMKVPropEdit := func(t *testing.T) {
 		t.Helper()
-		if _, err := exec.LookPath("mkvpropedit"); err != nil {
-			t.Skipf("mkvpropedit not found: %s", err)
+		if _, err := exec.LookPath(mkvtoolnix.MKVPropEdit); err != nil {
+			t.Skipf("%s not found: %s", mkvtoolnix.MKVPropEdit, err)
 		}
 	}
 

@@ -521,7 +521,7 @@ func TestEncodePreSplitCodecHeaders(t *testing.T) {
 				for line := range strings.Lines(log) {
 					switch cuda := strings.Count(line, "-hwaccel cuda"); {
 					case !strings.Contains(line, "Count frames with:") && !strings.Contains(line, "Compute VMAF with:"):
-					case strings.Contains(line, "/source_segments_merged.mkv"):
+					case strings.Contains(line, string(filepath.Separator)+"source_segments_merged.mkv"):
 						merge++
 						want := 0
 						if strings.Contains(line, "Compute VMAF with:") { // the merge of the encodes
@@ -530,7 +530,7 @@ func TestEncodePreSplitCodecHeaders(t *testing.T) {
 						if cuda != want {
 							t.Errorf("expected the merge of the segments decoded in software, %d inputs by NVDEC, got %d in: %s", want, cuda, line)
 						}
-					case strings.Contains(line, "/seg_0"):
+					case strings.Contains(line, string(filepath.Separator)+"seg_0"):
 						segments++
 						if cuda != strings.Count(line, " -i ") {
 							t.Errorf("expected the segments and their encodes decoded by NVDEC in: %s", line)

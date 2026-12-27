@@ -339,7 +339,7 @@ func TestRemuxSwapVideoLateUntyped(t *testing.T) {
 			t.Fatalf("%d audio streams in the output, the file read %d times, %d refused, %d silent, %d unread, want the AC-3 and once: %s",
 				len(run.audio), run.read, len(run.refused), len(run.silent), len(run.unread), run.command)
 		}
-		if strings.Contains(run.command, "-skip_initial_bytes") || strings.Count(run.command, "-i "+original) != 1 {
+		if strings.Contains(run.command, "-skip_initial_bytes") || strings.Count(run.command, original) != 1 {
 			t.Errorf("want the original read by one input: %s", run.command)
 		}
 	})

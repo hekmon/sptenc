@@ -20,6 +20,7 @@ import (
 
 	"github.com/hekmon/sptenc/core"
 	"github.com/hekmon/sptenc/ffmpeg"
+	"github.com/hekmon/sptenc/mkvtoolnix"
 	"github.com/hekmon/sptenc/pipeline"
 
 	"github.com/hekmon/liveterm/v2"
@@ -517,7 +518,7 @@ func TestBitstreamColorsWarnings(t *testing.T) {
 // ffmpeg, ffprobe, libx265 or mkvpropedit.
 func TestVerifyHDRMetadata(t *testing.T) {
 	ctx := context.Background()
-	for _, bin := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary, "mkvpropedit"} {
+	for _, bin := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary, mkvtoolnix.MKVPropEdit} {
 		if _, err := exec.LookPath(bin); err != nil {
 			t.Skipf("%s not found: %s", bin, err)
 		}
@@ -531,7 +532,7 @@ func TestVerifyHDRMetadata(t *testing.T) {
 		"-c:v", "libx265", "-x265-params", "log-level=error", clip).CombinedOutput(); err != nil {
 		t.Fatalf("failed to encode %s: %s\n%s", clip, err, output)
 	}
-	if output, err := exec.CommandContext(ctx, "mkvpropedit", clip, "--edit", "track:v1",
+	if output, err := exec.CommandContext(ctx, mkvtoolnix.MKVPropEdit, clip, "--edit", "track:v1",
 		"--set", "max-content-light=1000", "--set", "max-frame-light=400",
 		"--set", "chromaticity-coordinates-red-x=0.68", "--set", "chromaticity-coordinates-red-y=0.32",
 		"--set", "chromaticity-coordinates-green-x=0.265", "--set", "chromaticity-coordinates-green-y=0.69",
@@ -1227,9 +1228,9 @@ func finalVMAFLines(log string) (lines []string) {
 // measuring an HDR model's score and the banding at once, the final VMAF measuring the banding read
 // with the PQ transfer in a pass of its own, and the end check of the HDR metadata reading the
 // output's bitstream and saying nothing; and an RGB clip declaring PQ and BT.2020's primaries is
-// encoded whole, its passes relabelled with the bt2020nc matrix it is converted with. Without them
-// (ffmpeg 9.0.2), the first clip is refused
-// with what the HDR models need, before its scenes are detected and its master written. On either
+// encoded whole, its passes relabelled with the bt2020nc matrix it is converted with. Where ffmpeg can
+// not run them (see hdrModels), the first clip is refused with its reason and what the HDR models
+// need, before its scenes are detected and its master written. On either
 // build, refused before anything is written, naming the file: a clip declaring HLG's transfer, and
 // the PQ clip with an SDR model forced, a v1 one and a v0 one; with the HDR models, a clip declaring
 // BT.709's transfer with an HDR model forced. Each refusal leaves the temporary directory of the
@@ -1237,7 +1238,7 @@ func finalVMAFLines(log string) (lines []string) {
 // without a word of HDR, nothing of its HDR side data read, at the start nor at the end.
 func TestEncodeRefusesHDR(t *testing.T) {
 	encodeTools(t)
-	hdr := hdrModelsRun(t)
+	hdr := hdrModels(t)
 	ctx := context.Background()
 	clips := t.TempDir()
 	run := func(clip string, args ...string) (log, work string, err error) {
@@ -1293,11 +1294,11 @@ func TestEncodeRefusesHDR(t *testing.T) {
 		log, work, err := run(tc.clip, tc.args...)
 		refused(tc.name, log, work, err, tc.refusal)
 	}
-	if !hdr {
+	if !hdr.runs {
 		// the HDR model is probed before the source's scenes are detected and its master written
 		log, work, err := run(pq)
 		refused("PQ without the HDR models", log, work, err,
-			"the VMAF model hdr_vmaf_v1.1.8_3d0h can not score this source: this ffmpeg's libvmaf has no HDR model")
+			"the VMAF model hdr_vmaf_v1.1.8_3d0h can not score this source: "+hdr.refusal)
 	} else {
 		log, work, err := run(sdr, "--"+vmafModelFlagName, string(ffmpeg.VMAFModelHDRUHD))
 		refused("BT.709, an HDR model forced", log, work, err,
@@ -1409,9 +1410,7 @@ func TestEncodeRefusesHDR(t *testing.T) {
 // directory too, and must have run both.
 func TestEncodeClassifiedHDRModel(t *testing.T) {
 	encodeTools(t)
-	if !hdrModelsRun(t) {
-		t.Skip("the libvmaf of ffmpeg has no HDR model")
-	}
+	needsHDRModels(t)
 	const alias = "sptenc_test_hdr"
 	_, dir, calls := aliasFFmpeg(t, alias+"="+string(ffmpeg.VMAFModelHDRFHD))
 	ctx := context.Background()
@@ -1488,9 +1487,7 @@ func TestEncodeClassifiedHDRModel(t *testing.T) {
 // clip declaring BT.709's colours, an SDR source, which gets the lookahead.
 func TestEncodeHDRNVEnc(t *testing.T) {
 	encodeTools(t)
-	if !hdrModelsRun(t) {
-		t.Skip("the libvmaf of ffmpeg has no HDR model")
-	}
+	needsHDRModels(t)
 	ctx := context.Background()
 	clips := t.TempDir()
 	pq := testClipTransfer(t, ctx, clips, "pq.mkv", "smpte2084")
@@ -1727,7 +1724,7 @@ func TestVMAFScoresPQFiles(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	reference := testClipTransfer(t, ctx, dir, "reference.mkv", "smpte2084")
-	hdr := hdrModelsRun(t)
+	hdr := hdrModels(t)
 	other := testSegmentDeclaring(t, ctx, dir, "smpte432.mkv",
 		"testsrc2=size=320x192:rate=24:duration=0.5,setparams=color_primaries=smpte432:color_trc=smpte2084:colorspace=bt2020nc:range=tv",
 		"-pix_fmt", "yuv420p10le", "-c:v", "ffv1")
@@ -1743,14 +1740,14 @@ func TestVMAFScoresPQFiles(t *testing.T) {
 	run := func(reference, distorted string) (string, error) {
 		return runSptenc(t, nil, "--"+debugFlagName, "vmaf", "--"+tmpDirFlagName, t.TempDir(), reference, distorted)
 	}
-	if !hdr {
+	if !hdr.runs {
 		for _, files := range [][2]string{{reference, other}, {reference, noTransfer}, {noTransfer, reference}} {
 			log, err := run(files[0], files[1])
-			want := "FATAL ERROR: the VMAF model hdr_vmaf_v1.1.8_3d0h can not score the reference: this ffmpeg's libvmaf has no HDR model: HDR files need an ffmpeg built from its master from commit 58584087 (2026-10-27) on, " +
+			want := "FATAL ERROR: the VMAF model hdr_vmaf_v1.1.8_3d0h can not score the reference: " + hdr.refusal + ": HDR files need an ffmpeg built from its master from commit 58584087 (2026-10-27) on, " +
 				"whose libvmaf filter passes the frames' colours to a libvmaf carrying the HDR models, built with zimg; SDR files work with this ffmpeg\n"
 			way := "\nThe files can be scored with an SDR model all the same, whose scores on HDR pictures are not meaningful: --" + vmafModelFlagName + " vmaf_v1.0.16_3d0h\n"
 			if err == nil || !strings.Contains(log, want) || !strings.Contains(log, way) {
-				t.Errorf("an ffmpeg without the HDR models, %s against %s: want the run refused with\n%s\nand\n%s\ngot %v\n%s",
+				t.Errorf("an ffmpeg that can not run the HDR models, %s against %s: want the run refused with\n%s\nand\n%s\ngot %v\n%s",
 					filepath.Base(files[0]), filepath.Base(files[1]), want, way, err, log)
 			}
 			if strings.Contains(log, "Counting the frames") {
@@ -1838,9 +1835,7 @@ func TestVMAFRefusesTheDistortedColors(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	reference := testClipTransfer(t, ctx, dir, "reference.mkv", "smpte2084")
-	if !hdrModelsRun(t) {
-		t.Skip("the libvmaf of ffmpeg has no HDR model")
-	}
+	needsHDRModels(t)
 	hlg := testClipTransfer(t, ctx, dir, "hlg.mkv", "arib-std-b67")
 	for _, tc := range []struct{ reference, distorted, want string }{
 		{reference, hlg, "FATAL ERROR: the VMAF model hdr_vmaf_v1.1.8_3d0h can not score the distorted video: libvmaf does not take the transfer (arib-std-b67) the distorted video declares, which the HDR model converts its pictures from\n"},
@@ -1865,9 +1860,7 @@ func TestVMAFHDRModelOnOtherPictures(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	pq := testClipTransfer(t, ctx, dir, "pq.mkv", "smpte2084")
-	if !hdrModelsRun(t) {
-		t.Skip("the libvmaf of ffmpeg has no HDR model")
-	}
+	needsHDRModels(t)
 	sdr := testClipTransfer(t, ctx, dir, "sdr.mkv", "bt709")
 	const (
 		model   = "WARNING: hdr_vmaf_v1.1.8_3d0h is an HDR model, made for pictures coded with the PQ transfer, and "
@@ -1969,7 +1962,7 @@ func TestVMAFSDROrder(t *testing.T) {
 		var probed []string
 		for i, line := range lines {
 			if strings.HasPrefix(line, probe) {
-				probed = append(probed, lines[i-1]+" / "+filepath.Base(strings.TrimSpace(line[strings.LastIndex(line, " "):])))
+				probed = append(probed, lines[i-1]+" / "+filepath.Base(strings.Trim(line[strings.LastIndex(line, " "):], " '")))
 			}
 		}
 		if want := []string{"Counting the frames of the reference file... / " + name, "Counting the frames of the distorted file... / " + distorted}; !slices.Equal(probed, want) {

@@ -69,9 +69,7 @@ func TestDroppedDynamicMetadata(t *testing.T) {
 // thresholds at -1 the run measures no banding: no CAMBI tag, the transfer included.
 func TestEncodePQTags(t *testing.T) {
 	encodeTools(t)
-	if !hdrModelsRun(t) {
-		t.Skip("the libvmaf of ffmpeg has no HDR model")
-	}
+	needsHDRModels(t)
 	ctx := context.Background()
 	pq := testClipTransfer(t, ctx, t.TempDir(), "pq.mkv", "smpte2084")
 	for _, tc := range []struct {

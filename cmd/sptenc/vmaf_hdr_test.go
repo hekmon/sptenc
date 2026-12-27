@@ -19,31 +19,55 @@ import (
 	"github.com/hekmon/sptenc/ffmpeg"
 )
 
-// hdrModelsRun reports whether the libvmaf of ffmpeg has the HDR models, skipping the test without
-// ffmpeg: the tests below expect what each build does. Any failure of the probe but the models
-// missing (ffmpeg.ErrVMAFModelUnavailable) fails the test: a libvmaf holding the HDR models and
-// refusing pictures declaring PQ's colours is no build the tests expect.
-func hdrModelsRun(t *testing.T) bool {
+// hdrBuild is what the ffmpeg of the tests does with the HDR models: it runs them, or it can not and
+// sptenc must say why (refusal, the start of its sentence, and cause, the error it wraps).
+type hdrBuild struct {
+	runs    bool
+	refusal string
+	cause   error
+}
+
+// hdrModels tells which build the ffmpeg of the tests is, skipping the test without ffmpeg: one
+// running the HDR models, one whose libvmaf has none (9.0.2), or one whose libvmaf filter does not
+// pass the frames' colours to a libvmaf having them (gyan.dev's 9.1). Any other answer fails the test.
+//
+// The command is the test's own, two synthetic frames declared HDR10 right before libvmaf, and none of
+// sptenc's code builds it: sptenc losing the colours of its passes fails the tests on a build that runs
+// the models, and is not taken for a build that does not.
+func hdrModels(t *testing.T) hdrBuild {
 	t.Helper()
 	if _, err := exec.LookPath(ffmpeg.FFMPEGBinary); err != nil {
 		t.Skipf("%s not found: %s", ffmpeg.FFMPEGBinary, err)
 	}
-	_, err := ffmpeg.VMAFProbe(context.Background(), ffmpeg.VMAFProbeConfig{Model: ffmpeg.VMAFModelHDRFHD,
-		Measures: ffmpeg.VMAFMeasures{Original: true}, Width: 320, Height: 192, Colors: ffmpeg.VMAFHDRProbeColors,
-		ReportDir: t.TempDir()})
-	if err != nil && !errors.Is(err, ffmpeg.ErrVMAFModelUnavailable) {
-		t.Fatalf("%s has the HDR models and can not run them on pictures declaring %+v: %s", ffmpeg.FFMPEGBinary,
-			ffmpeg.VMAFHDRProbeColors, ffmpeg.VMAFHDRModelError(ffmpeg.VMAFHDRProbeColors, err))
+	output, err := exec.CommandContext(t.Context(), ffmpeg.FFMPEGBinary, "-nostdin", "-nostats", "-f", "lavfi", "-i", "testsrc2=size=320x192:rate=24",
+		"-frames:v", "2", "-filter_complex", "format=yuv420p10le,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,"+
+			"split[distorted][reference];[distorted][reference]libvmaf=model=version=hdr_vmaf_v1.1.8_3d0h", "-f", "null", "-").CombinedOutput()
+	switch {
+	case err == nil && strings.Contains(string(output), "VMAF score: "):
+		return hdrBuild{runs: true}
+	case err != nil && strings.Contains(string(output), "could not load libvmaf model with version: hdr_vmaf_v1.1.8_3d0h"):
+		return hdrBuild{refusal: "this ffmpeg's libvmaf has no HDR model", cause: ffmpeg.ErrVMAFModelUnavailable}
+	case err != nil && strings.Contains(string(output), "has unspecified: range primaries trc matrix"):
+		return hdrBuild{refusal: "this ffmpeg's libvmaf filter does not pass the frames' colours to libvmaf", cause: ffmpeg.ErrVMAFColorimetry}
 	}
-	return err == nil
+	t.Fatalf("%s neither runs an HDR model nor refuses it in a way known here (%v):\n%s", ffmpeg.FFMPEGBinary, err, output)
+	return hdrBuild{}
+}
+
+// needsHDRModels skips the test where ffmpeg can not run the HDR models (see hdrModels), saying why.
+func needsHDRModels(t *testing.T) {
+	t.Helper()
+	if build := hdrModels(t); !build.runs {
+		t.Skipf("no score of an HDR model: %s", build.refusal)
+	}
 }
 
 // TestCheckLibVMAFHDR runs the preflight of libvmaf for real on a forced model: an HDR model, which
 // refuses the probe's pictures declaring no colours, is probed again on PQ pictures and taken for an
-// HDR one, the context returned saying so, where an ffmpeg without the HDR models says what they
-// need; an SDR model forced is not classified.
+// HDR one, the context returned saying so, where an ffmpeg that can not run the HDR models has its
+// reason and what they need said; an SDR model forced is not classified.
 func TestCheckLibVMAFHDR(t *testing.T) {
-	hdr := hdrModelsRun(t)
+	hdr := hdrModels(t)
 	run := func(model ffmpeg.VMAFModel) (classified ffmpeg.VMAFModel, err error) {
 		cmd := &cli.Command{
 			Name:  "test",
@@ -58,16 +82,20 @@ func TestCheckLibVMAFHDR(t *testing.T) {
 		return
 	}
 	classified, err := run(ffmpeg.VMAFModelHDRFHD)
-	if hdr {
+	if hdr.runs {
 		if err != nil || classified != ffmpeg.VMAFModelHDRFHD {
 			t.Errorf("want %s probed again and classified HDR, got %q, %v", ffmpeg.VMAFModelHDRFHD, classified, err)
 		}
 	} else {
+		because := ": " // libvmaf does not know the model
+		if errors.Is(hdr.cause, ffmpeg.ErrVMAFColorimetry) {
+			because = " refuses pictures declaring no colours, as an HDR model does, and " // it does, and was probed again
+		}
 		want := "the VMAF model hdr_vmaf_v1.1.8_3d0h forced by --" + vmafModelFlagName +
-			": this ffmpeg's libvmaf has no HDR model: HDR sources need an ffmpeg built from its master"
-		if err == nil || !errors.Is(err, ffmpeg.ErrVMAFModelUnavailable) || !strings.HasPrefix(err.Error(), want) ||
+			because + hdr.refusal + ": HDR sources need an ffmpeg built from its master"
+		if err == nil || !errors.Is(err, hdr.cause) || !strings.HasPrefix(err.Error(), want) ||
 			strings.Count(err.Error(), string(ffmpeg.VMAFModelHDRFHD)) != 1 {
-			t.Errorf("an ffmpeg without the HDR models: want what they need, the model named once, got %v", err)
+			t.Errorf("an ffmpeg that can not run the HDR models: want %q, the model named once, got %v", want, err)
 		}
 		if classified != "" {
 			t.Errorf("nothing should be classified, got %q", classified)
@@ -205,23 +233,23 @@ func TestSetupVMAFHDRModelOnSDRPictures(t *testing.T) {
 // CAMBI, its fidelity said without the claim of 100 (hdr_vmaf_v1.1.8_3d0h scores the banded
 // gradient 99.45963 against itself, clipped), the passes of the run probed on pictures declaring
 // the source's colours, its range among them, and its passes relabelled with its primaries, transfer
-// and matrix alone; an ffmpeg without the HDR models stops there, saying what they need, the model
-// named once.
+// and matrix alone; an ffmpeg that can not run the HDR models stops there, its reason and what
+// they need said, the model named once.
 func TestSetupVMAFHDR(t *testing.T) {
-	hdr := hdrModelsRun(t)
+	hdr := hdrModels(t)
 	full := ffmpeg.VMAFColors{Range: "pc", Primaries: "bt2020", Transfer: "smpte2084", Matrix: "bt2020nc"}
 	setup, out, err := runSetupVMAF(t, context.Background(), ffmpeg.VMAFModelHDRFHD, vmafPQ{bandingPQ: true, colors: full})
-	if !hdr {
-		if err == nil || !errors.Is(err, ffmpeg.ErrVMAFModelUnavailable) ||
-			!strings.HasPrefix(err.Error(), "the VMAF model hdr_vmaf_v1.1.8_3d0h can not score this source: this ffmpeg's libvmaf has no HDR model") ||
+	if !hdr.runs {
+		if err == nil || !errors.Is(err, hdr.cause) ||
+			!strings.HasPrefix(err.Error(), "the VMAF model hdr_vmaf_v1.1.8_3d0h can not score this source: "+hdr.refusal+": HDR sources need") ||
 			strings.Count(err.Error(), string(ffmpeg.VMAFModelHDRFHD)) != 1 {
-			t.Errorf("an ffmpeg without the HDR models: want what they need, the model named once, got %v", err)
+			t.Errorf("an ffmpeg that can not run the HDR models: want %q, what they need, the model named once, got %v", hdr.refusal, err)
 		}
 		// vmaf, which compares two files: the reference named, what the HDR models need said of files
 		_, _, err = runSetupVMAFGate(t, context.Background(), ffmpeg.VMAFModelHDRFHD, vmafPQ{bandingPQ: true, colors: full}, false)
-		if want := "the VMAF model hdr_vmaf_v1.1.8_3d0h can not score the reference: this ffmpeg's libvmaf has no HDR model: HDR files need an ffmpeg"; err == nil ||
-			!errors.Is(err, ffmpeg.ErrVMAFModelUnavailable) || !strings.HasPrefix(err.Error(), want) || !strings.HasSuffix(err.Error(), "; SDR files work with this ffmpeg") {
-			t.Errorf("vmaf, an ffmpeg without the HDR models: want %q, what HDR and SDR files need, got %v", want, err)
+		if want := "the VMAF model hdr_vmaf_v1.1.8_3d0h can not score the reference: " + hdr.refusal + ": HDR files need an ffmpeg"; err == nil ||
+			!errors.Is(err, hdr.cause) || !strings.HasPrefix(err.Error(), want) || !strings.HasSuffix(err.Error(), "; SDR files work with this ffmpeg") {
+			t.Errorf("vmaf, an ffmpeg that can not run the HDR models: want %q, what HDR and SDR files need, got %v", want, err)
 		}
 		return
 	}
@@ -397,7 +425,7 @@ func aliasFFmpeg(t *testing.T, aliases ...string) (fake, dir, calls string) {
 // for an SDR source, each before setupVMAF starts ffmpeg; each taken for a source of its family.
 // Neither name starts as the HDR models' names do: only libvmaf's answer tells them apart.
 func TestSetupVMAFRefusesTheOtherFamily(t *testing.T) {
-	hdr := hdrModelsRun(t)
+	hdr := hdrModels(t)
 	const sdrAlias, hdrAlias = "vmaf_sptenc_test_sdr", "sptenc_test_hdr"
 	fake, _, calls := aliasFFmpeg(t, sdrAlias+"="+string(ffmpeg.VMAFModelFHD), hdrAlias+"="+string(ffmpeg.VMAFModelHDRFHD))
 	binary := ffmpeg.FFMPEGBinary
@@ -437,11 +465,11 @@ func TestSetupVMAFRefusesTheOtherFamily(t *testing.T) {
 	}{
 		{sdrAlias, true, false, pqColors, vmafPQ{},
 			"the VMAF model vmaf_sptenc_test_sdr scores pictures declaring no colours, as an SDR model does, whose scores on HDR pictures are not meaningful, and the source declares the smpte2084 transfer (PQ): an HDR model scores it (hdr_vmaf_v1.1.8_3d0h for its height)"},
-		{hdrAlias, hdr, true, vmafPQ{}, pqColors,
+		{hdrAlias, hdr.runs, true, vmafPQ{}, pqColors,
 			"the VMAF model sptenc_test_hdr refuses pictures declaring no colours and scores PQ ones, as an HDR model does, and the source does not declare the PQ transfer: an SDR model scores it (vmaf_v1.0.16_3d0h for its height)"},
 	} {
 		if !tc.run {
-			t.Logf("%s: not run, the libvmaf of ffmpeg has no HDR model", tc.alias)
+			t.Logf("%s: not run: %s", tc.alias, hdr.refusal)
 			continue
 		}
 		ctx := preflight(tc.alias)

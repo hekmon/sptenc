@@ -111,8 +111,11 @@ func TestGenerateMKVStatsSaysWhy(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%s: expected the statistics of a file that is not Matroska to fail", name)
 		}
-		if want := "Error: The file '" + file + "' is not a Matroska file or it could not be found"; !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: expected mkvpropedit's error line (%q) in the error, got %q", name, want, err)
+		// mkvpropedit speaks the language of the session: its line is told by the file it names and by
+		// the words around it (Error: The file '…' is not a Matroska file or it could not be found)
+		_, line, _ := strings.Cut(err.Error(), "\n")
+		if before, after, named := strings.Cut(line, file); !named || !strings.Contains(before, ":") || !strings.Contains(after, "Matroska") {
+			t.Errorf("%s: expected mkvpropedit's error line, whole, in the error, got %q", name, err)
 		}
 		if len(percents) != 0 {
 			t.Errorf("%s: reported progress %v from an error line", name, percents)
@@ -125,7 +128,7 @@ func TestGenerateMKVStatsSaysWhy(t *testing.T) {
 // reported, every other line kept, in order, and a last line without its line break kept too. A
 // '%' in a line that is not progress, a file name holding "50%" in an error line, is text of that
 // line: nothing reported, the line kept whole, and so is a '%' after a second colon. A translated
-// label is read as progress.
+// label is read as progress, as in the whole output of v100.0 on a French Windows.
 func TestMKVPropStatsProgress(t *testing.T) {
 	for _, tc := range []struct {
 		name, output string
@@ -153,6 +156,13 @@ func TestMKVPropStatsProgress(t *testing.T) {
 			"Progression : 24%\rProgression : 100%\n",
 			[]int{24, 100},
 			""},
+		{"v100.0 on a French Windows",
+			"Le fichier est en cours d'analyse.\r\nLe fichier est lu afin de créer des statistiques de piste.\r\n" +
+				"Progression : 0%\rProgression : 98%\rProgression : 100%\r\n" +
+				"Les modifications ont été écrites dans le fichier.\r\nEffectué.\r\n",
+			[]int{0, 98, 100},
+			"\nLe fichier est en cours d'analyse.\r\nLe fichier est lu afin de créer des statistiques de piste.\r\n\r\n" +
+				"Les modifications ont été écrites dans le fichier.\r\nEffectué."},
 	} {
 		var percents []int
 		said := &outputTail{max: outputTailSize}

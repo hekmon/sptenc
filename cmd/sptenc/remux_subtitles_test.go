@@ -173,7 +173,7 @@ func TestRemuxTracksInTmpDir(t *testing.T) {
 					remux = append(remux, line)
 				}
 			}
-			if len(read) != 1 || !strings.Contains(read[0], " "+temporary+string(filepath.Separator)) || !strings.Contains(read[0], "sptenc-remux-") {
+			if len(read) != 1 || !strings.Contains(read[0], temporary+string(filepath.Separator)) || !strings.Contains(read[0], "sptenc-remux-") {
 				t.Errorf("want the tracks read once into a directory of %s, got %q", temporary, read)
 			}
 			if len(remux) != 1 || strings.Contains(remux[0], "-max_interleave_delta") {

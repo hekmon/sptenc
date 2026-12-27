@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -184,11 +185,13 @@ func TestDeclaredFrameRateRefused(t *testing.T) {
 		t.Skipf("%s not found: %s", ffmpeg.FFMPEGBinary, err)
 	}
 	clip := declaredRateClip(t, ctx, work, "declared.mkv", "29579/1215")
-	const refusal = "while it declares a frame rate of 29579/1215 fps (41.076ms a frame): its master, numbered at the declared rate, would end 75.194ms early"
+	// 74.904 ms where ffmpeg writes the clip at the millisecond, its audio included (9.0.2 and 9.1),
+	// 75.194 at 10 µs (its master of 2026-12)
+	refusal := regexp.MustCompile(`while it declares a frame rate of 29579/1215 fps \(41\.076ms a frame\): its master, numbered at the declared rate, would end (75\.194|74\.904)ms early`)
 	// master
 	master := filepath.Join(work, "master.mkv")
 	log, err := runSptenc(t, nil, "master", clip, master)
-	if err == nil || !strings.Contains(log, refusal) || strings.Contains(log, "Creating a ffv1") {
+	if err == nil || !refusal.MatchString(log) || strings.Contains(log, "Creating a ffv1") {
 		t.Errorf("master: want the source refused before its master (%q), got %v\n%s", refusal, err, log)
 	}
 	if _, err := os.Stat(master); !errors.Is(err, os.ErrNotExist) {
@@ -197,7 +200,7 @@ func TestDeclaredFrameRateRefused(t *testing.T) {
 	// split, writing segments
 	segments := filepath.Join(work, "segments")
 	log, err = runSptenc(t, []string{sptencBrightnessScorerEnv + "=1"}, "split", clip, segments)
-	if err == nil || !strings.Contains(log, refusal) || strings.Contains(log, "Creating the ffv1") {
+	if err == nil || !refusal.MatchString(log) || strings.Contains(log, "Creating the ffv1") {
 		t.Errorf("split: want the source refused before its master (%q), got %v\n%s", refusal, err, log)
 	}
 	if written, _ := filepath.Glob(filepath.Join(segments, "*")); len(written) != 0 {
@@ -219,7 +222,7 @@ func TestDeclaredFrameRateRefused(t *testing.T) {
 	log, err = runSptenc(t, []string{sptencBrightnessScorerEnv + "=1"}, "encode",
 		"--"+encoderFlagName, string(ffmpeg.HEVCEncoderLibx265), "--"+statsCacheDirFlagName, filepath.Join(work, "cache"),
 		"--"+cacheProfileFlagName, "test", "--"+tmpDirFlagName, encodeTmp, clip, output)
-	if err == nil || !strings.Contains(log, refusal) || strings.Contains(log, "Creating the ffv1") {
+	if err == nil || !refusal.MatchString(log) || strings.Contains(log, "Creating the ffv1") {
 		t.Errorf("encode: want the source refused before its master (%q), got %v\n%s", refusal, err, log)
 	}
 	if _, err := os.Stat(output); !errors.Is(err, os.ErrNotExist) {

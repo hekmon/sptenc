@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hekmon/sptenc/mkvtoolnix"
 )
 
 // testHDR10PlusPayload is the payload of an HDR10+ SEI message of application version version
@@ -234,7 +236,7 @@ func testMaxScl0(payload []byte) int {
 // the metadata of testHDR10PlusFramesJSON. It skips the test without ffmpeg's libx265 or mkvmerge.
 func testHDR10PlusClip(t *testing.T, ctx context.Context, dir string, frames int) string {
 	t.Helper()
-	for _, bin := range []string{FFMPEGBinary, FFProbeBinary, "mkvmerge"} {
+	for _, bin := range []string{FFMPEGBinary, FFProbeBinary, mkvtoolnix.MKVMerge()} {
 		if _, err := exec.LookPath(bin); err != nil {
 			t.Skipf("%s not found: %s", bin, err)
 		}
@@ -249,7 +251,7 @@ func testHDR10PlusClip(t *testing.T, ctx context.Context, dir string, frames int
 			fmt.Sprintf("testsrc2=size=64x64:rate=24:duration=%g,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv", float64(frames)/24),
 			"-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-x265-params",
 			"log-level=error:bframes=4:b-pyramid=1:keyint=24:hdr10=1:dhdr10-info=hdr10plus.json", raw},
-		{"mkvmerge", "-q", "-o", clip, "--default-duration", "0:24p", raw},
+		{mkvtoolnix.MKVMerge(), "-q", "-o", clip, "--default-duration", "0:24p", raw},
 	} {
 		// in dir, the JSON named relative to it: the colon of a Windows path would end the option in
 		// x265-params
@@ -388,7 +390,7 @@ func testHDR10PlusSuffixClip(t *testing.T, ctx context.Context, dir string, fram
 	if err = os.WriteFile(raw, rewritten, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if output, err := exec.CommandContext(ctx, "mkvmerge", "-q", "-o", suffixClip, "--default-duration", "0:24p", raw).CombinedOutput(); err != nil {
+	if output, err := exec.CommandContext(ctx, mkvtoolnix.MKVMerge(), "-q", "-o", suffixClip, "--default-duration", "0:24p", raw).CombinedOutput(); err != nil {
 		t.Fatalf("mkvmerge: %s\n%s", err, output)
 	}
 	return suffixClip

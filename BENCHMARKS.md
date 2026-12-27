@@ -1898,6 +1898,13 @@ On 2026-12-14, Windows 10.0.26300, Windows Terminal the default terminal. A mach
 - **Stopping.** `CTRL_C_EVENT` and `CTRL_BREAK_EVENT` sent to sptenc during the detection of `split --list-scenes`, during the master of `encode` (once each) and during its first `libx265` encode (three times each), with the flag and without: status 1, 11 to 32 ms after the event, and no process of sptenc left 10 ms after its end. `concurrency-check`, which handles no signal, interrupted during an encode: no ffmpeg left 1 s after its end, both ways. A key pressed in a terminal, and a console closed, were not run.
 - **The results** did not change with the flag: the same lines from `split --list-scenes --debug`, the same MD5 of the video of an `encode` with `libx265`.
 
+### The live progress and a stop in a Windows console
+
+On 2026-12-27, sptenc `539470f` on Windows 10.0.26300, ffmpeg 9.1 (gyan.dev), the runs started from WSL2 through its interop. The console is a hidden one of 120 columns, held by the console host; Windows Terminal was not run. The source: 288 frames of a synthetic clip at 1280×720, 6 scenes.
+
+- **The live progress:** `encode -e hevc_nvenc -C 2`, the console's text read back ten times during the run and once after it. The bars were refreshed in place, and none was left on the screen at the end; status 0.
+- **Stops:** `CTRL_C_EVENT` and `CTRL_BREAK_EVENT` sent by a program during the detection, the master, the first `libx265` encode and the VMAF probe of the start, and `CTRL_C_EVENT` during a VMAF pass with `--debug`, once each. Status 1, 7 to 77 ms after the event, `Interrupted: interrupt signal received`, no output file, and no process of sptenc left 10 ms after its end. The temporary directory was emptied, or kept and said so with `--debug`. A key pressed in a terminal was not run.
+
 ### A run stopped by a signal
 
 - **An encode**, on 2026-12-15: a built sptenc given a signal during its first `libx265` encode, SIGINT, SIGTERM and SIGQUIT on linux/amd64, SIGINT and SIGTERM on darwin/arm64 (the M4 Max, macOS 27.2.1, ffmpeg 9.1). Standard error held one line, `Interrupted: interrupt signal received` for SIGINT; status 1, no output file, the working directory removed. With `--debug` the error the run stopped on followed, and the directory was kept and said so. SIGQUIT was not run on darwin, nor a Ctrl+C typed in a terminal, which on Unix reaches the children too.
@@ -2146,7 +2153,7 @@ What reading the tracks apart needs to put every line and packet in its place, a
 - **The delay of the video in whole seconds, given on its input.** On the output alone, a video starting 17 s late was read 17 s too soon and written up to 7.4 s away.
 - **The time of the read:** on originals of up to 445 MB in the page cache, the remux took no longer in all than without it.
 - **Left as it is:** an MPEG-TS file made of two joined ones. An audio track read apart, holding less than the others of the first one, has its part of the second 16 s early, and a hole of 20 s in it is closed. Without the read apart both come out worse, with packets on one timestamp.
-- **The order of the packets**, the times right, is worse on a few shapes: beside a lone audio track starting 60 s in, the last subtitle line, at 20 s, was written after 30 s more of a video at 20 Mb/s (9.0.2; the master build when the output was read slowly; not with the audio 8, 12 or 30 s in, nor at 2 Mb/s); one of two audio tracks starting after the end of everything else, up to 15 s; and a new video file of two videos, one ending early, given to `remux`, 100 s.
+- **The order of the packets**, the times right, is worse on a few shapes: beside a lone audio track starting 60 s in, the last subtitle line, at 20 s, was written after 30 s more of a video at 20 Mb/s (9.0.2; the master build when the output was read slowly; not with the audio 8, 12 or 30 s in, nor at 2 Mb/s); one of two audio tracks starting after the end of everything else, up to 15 s; and a new video file of two videos, one ending early, given to `remux`, 100 s. On Windows, ffmpeg 9.1, the last of two forced subtitle lines, at 3.3 s, was written after 1.4 to 3.2 s more of the output in 21 remuxes of 490, on three shapes of a synthetic 30 s original; in none of 440 on Linux, with the master build and 9.0.2, on one of them. Why was not found.
 
 ## Block durations of the remuxed video
 

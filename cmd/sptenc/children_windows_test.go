@@ -55,9 +55,11 @@ func childrenOf(t *testing.T, parent ownProcess) []ownProcess {
 }
 
 // processGone reports whether p is gone: OpenProcess on its PID fails with
-// ERROR_INVALID_PARAMETER (no process of that PID, nor any handle holding one that ended), or the
-// process it opens was created at another time than p. Any other failure to open it fails the
-// test. Otherwise its state is returned: running, or ended while a handle still holds it.
+// ERROR_INVALID_PARAMETER (no process of that PID, nor any handle holding one that ended), the
+// process it opens was created at another time than p, or it has ended: another program of the
+// machine can hold a handle on it for longer than the test waits (its executable just built, more
+// than 5 s after it ended with status 0), and its parent, which would have waited for it, ended
+// first, as a zombie of Linux counts as gone. Any other failure to open it fails the test.
 func processGone(t *testing.T, p ownProcess) (gone bool, state string) {
 	t.Helper()
 	h, gone, err := openProcess(p.id)
@@ -82,11 +84,7 @@ func processGone(t *testing.T, p ownProcess) (gone bool, state string) {
 	if event == syscall.WAIT_TIMEOUT {
 		return false, "running"
 	}
-	var code uint32
-	if err = syscall.GetExitCodeProcess(h, &code); err != nil {
-		t.Fatalf("the exit code of the process %s: %s", p, err)
-	}
-	return false, fmt.Sprintf("ended with status %d, a handle still holding it", code)
+	return true, ""
 }
 
 // killIfSame terminates p while its PID is still p's (killIfStill).

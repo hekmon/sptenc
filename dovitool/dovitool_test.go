@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/hekmon/sptenc/ffmpeg"
+	"github.com/hekmon/sptenc/mkvtoolnix"
 )
 
 // TestCheckVersion reads the output of dovi_tool --version: 2.3.5 taken, later versions taken
@@ -112,7 +113,7 @@ func TestRPUFiles(t *testing.T) {
 func testClip(t *testing.T, ctx context.Context, dir string) (dv, raw, rpus string) {
 	t.Helper()
 	const frames = 24
-	for _, bin := range []string{Binary, ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary, "mkvmerge"} {
+	for _, bin := range []string{Binary, ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary, mkvtoolnix.MKVMerge()} {
 		if _, err := exec.LookPath(bin); err != nil {
 			t.Skipf("%s not found: %s", bin, err)
 		}
@@ -148,7 +149,7 @@ func testClip(t *testing.T, ctx context.Context, dir string) (dv, raw, rpus stri
 		t.Fatal(err)
 	}
 	dv = filepath.Join(dir, "dv.mkv")
-	run("mkvmerge", "-q", "-o", dv, "--default-duration", "0:24p", filepath.Join(dir, "dv.hevc"))
+	run(mkvtoolnix.MKVMerge(), "-q", "-o", dv, "--default-duration", "0:24p", filepath.Join(dir, "dv.hevc"))
 	return
 }
 

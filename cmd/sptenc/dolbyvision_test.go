@@ -46,9 +46,7 @@ func dvTools(t *testing.T) {
 func dvEncodeTools(t *testing.T) {
 	t.Helper()
 	dvTools(t)
-	if !hdrModelsRun(t) {
-		t.Skip("the libvmaf of ffmpeg has no HDR model")
-	}
+	needsHDRModels(t)
 }
 
 // dvKind is a kind of Dolby Vision source dvSource makes.

@@ -63,9 +63,7 @@ func hpTools(t *testing.T) {
 func hpEncodeTools(t *testing.T) {
 	t.Helper()
 	hpTools(t)
-	if !hdrModelsRun(t) {
-		t.Skip("the libvmaf of ffmpeg has no HDR model")
-	}
+	needsHDRModels(t)
 }
 
 // hpSource makes in dir a source of the kind given (see dvSource), named name, carrying HDR10+ on

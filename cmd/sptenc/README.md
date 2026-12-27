@@ -74,7 +74,7 @@ Limits:
 - A run that fails by itself while a signal arrives says `Interrupted:` too: `--debug` shows its error.
 - After a cancellation, an encode that `core` could not remove is no longer reported. The directory it lies in is removed all the same.
 - A second signal during the cleanup does nothing (read in `os/signal`, not run).
-- A Windows console holding the live progress was not run.
+- On Windows, the live progress was run in a console, not in Windows Terminal ([run](../../BENCHMARKS.md#the-live-progress-and-a-stop-in-a-windows-console)).
 
 ## Constant frame rate only
 

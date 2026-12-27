@@ -15,6 +15,8 @@ import (
 
 	"github.com/hekmon/sptenc/ffmpeg"
 	"github.com/hekmon/sptenc/metadata"
+
+	"al.essio.dev/pkg/shellescape"
 )
 
 // testHDRMasteringOther and testHDRLightLevelOther are a mastering display and a light level other
@@ -659,7 +661,7 @@ func TestConcatHDRMetadata(t *testing.T) {
 			}
 			counts := map[string]int{}
 			for line := range strings.SplitSeq(strings.TrimSpace(string(output)), "\n") {
-				counts[strings.Trim(line, ",")]++
+				counts[strings.Trim(line, ",\r")]++ // ffprobe ends its lines with CRLF on Windows
 			}
 			return counts
 		}
@@ -700,7 +702,7 @@ func TestConcatHDRMetadata(t *testing.T) {
 		for _, name := range []string{first, filepath.Join(dir, "seg_02.mkv"), filepath.Join(dir, "seg_03.mkv")} {
 			lines := 0
 			for line := range strings.SplitSeq(log, "\n") {
-				if strings.Contains(line, read) && strings.HasSuffix(line, " "+name) {
+				if strings.Contains(line, read) && strings.HasSuffix(line, " "+shellescape.Quote(name)) {
 					lines++
 				}
 			}
@@ -826,9 +828,7 @@ func TestEncodePreSplitOriginalDynamicMetadata(t *testing.T) {
 		return log, dir, video.Tags
 	}
 	t.Run("PQ", func(t *testing.T) {
-		if !hdrModelsRun(t) {
-			t.Skip("the libvmaf of ffmpeg has no HDR model")
-		}
+		needsHDRModels(t)
 		log, dir, tags := run(t, "smpte2084")
 		if strings.Count(log, warning) != 1 {
 			t.Errorf("want %q once, got\n%s", warning, log)

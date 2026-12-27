@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hekmon/sptenc/mkvtoolnix"
 )
 
 // reportFrameDVHeaders holds the header keys of the Dolby Vision Metadata entry of a first frame as
@@ -175,7 +177,7 @@ func TestParseFrameMD5(t *testing.T) {
 func dvTestClip(t *testing.T, ctx context.Context, dir string) (dv, base string, rpus [][]byte) {
 	t.Helper()
 	const frames = 24
-	for _, bin := range []string{FFMPEGBinary, FFProbeBinary, "dovi_tool", "mkvmerge"} {
+	for _, bin := range []string{FFMPEGBinary, FFProbeBinary, "dovi_tool", mkvtoolnix.MKVMerge()} {
 		if _, err := exec.LookPath(bin); err != nil {
 			t.Skipf("%s not found: %s", bin, err)
 		}
@@ -206,8 +208,8 @@ func dvTestClip(t *testing.T, ctx context.Context, dir string) (dv, base string,
 	run("dovi_tool", "generate", "-j", filepath.Join(dir, "generate.json"), "-o", bin)
 	run("dovi_tool", "inject-rpu", "-i", raw, "-r", bin, "-o", filepath.Join(dir, "dv.hevc"))
 	dv, base = filepath.Join(dir, "dv.mkv"), filepath.Join(dir, "base.mkv")
-	run("mkvmerge", "-q", "-o", dv, "--default-duration", "0:24p", filepath.Join(dir, "dv.hevc"))
-	run("mkvmerge", "-q", "-o", base, "--default-duration", "0:24p", raw)
+	run(mkvtoolnix.MKVMerge(), "-q", "-o", dv, "--default-duration", "0:24p", filepath.Join(dir, "dv.hevc"))
+	run(mkvtoolnix.MKVMerge(), "-q", "-o", base, "--default-duration", "0:24p", raw)
 	data, err := os.ReadFile(bin)
 	if err != nil {
 		t.Fatal(err)

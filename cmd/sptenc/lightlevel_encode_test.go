@@ -142,12 +142,10 @@ func testCheckMeasuredOutput(t *testing.T, ctx context.Context, name, log, outpu
 // declared on the output, its container, its keyframes and every encode, and tagged; the pair
 // holding a 0 is said replaced whole, and the MaxCLL above the mastering display's maximum said.
 // A clip declaring a pair of two values above 0 keeps it: nothing measured, said, declared by an
-// option, nor tagged. Skipped where libvmaf does not run the HDR models (ffmpeg 9.0.2).
+// option, nor tagged. Skipped where ffmpeg can not run the HDR models (see hdrModels).
 func TestEncodeMeasuresTheLightLevel(t *testing.T) {
 	encodeTools(t)
-	if !hdrModelsRun(t) {
-		t.Skip("the libvmaf of ffmpeg has no HDR model")
-	}
+	needsHDRModels(t)
 	ctx := context.Background()
 	clips := t.TempDir()
 	const halfWhite = "if(lt(Y,H/2),940,64)"
@@ -233,9 +231,7 @@ func TestEncodeMeasuresTheLightLevel(t *testing.T) {
 // original file is not counted, and the segments are measured all the same.
 func TestEncodePreSplitMeasuresTheLightLevel(t *testing.T) {
 	encodeTools(t)
-	if !hdrModelsRun(t) {
-		t.Skip("the libvmaf of ffmpeg has no HDR model")
-	}
+	needsHDRModels(t)
 	ctx := context.Background()
 	dir := t.TempDir()
 	testClipPQCodes(t, ctx, dir, "seg_01.mkv", "if(lt(X,W/2)*lt(Y,H/2),940,64)", "", nil)

@@ -67,12 +67,12 @@ func TestEncodePreSplitPixelFormat(t *testing.T) {
 // of it, and no output. Segments declaring the PQ transfer and BT.2020's primaries and matrix are
 // encoded with the HDR model of their height where libvmaf runs the HDR models, the end check of the
 // HDR metadata reading the output's bitstream and saying nothing, and refused with what those
-// need before their frames are counted otherwise (ffmpeg 9.0.2). Segments declaring BT.709's
+// need before their frames are counted otherwise (see hdrModels). Segments declaring BT.709's
 // transfer with an original file declaring PQ complete as any SDR directory: the original file is
 // not what is encoded.
 func TestEncodePreSplitRefusesHDR(t *testing.T) {
 	encodeTools(t)
-	hdr := hdrModelsRun(t)
+	hdr := hdrModels(t)
 	ctx := context.Background()
 	run := func(dir, original string) (log, work string, err error) {
 		t.Helper()
@@ -125,9 +125,9 @@ func TestEncodePreSplitRefusesHDR(t *testing.T) {
 	// the segments declaring PQ
 	dir = segments("smpte2084")
 	log, work, err = run(dir, original)
-	if !hdr {
+	if !hdr.runs {
 		refused("PQ without the HDR models", log, work, err,
-			"the VMAF model hdr_vmaf_v1.1.8_3d0h can not score this source: this ffmpeg's libvmaf has no HDR model")
+			"the VMAF model hdr_vmaf_v1.1.8_3d0h can not score this source: "+hdr.refusal)
 	} else {
 		if err != nil {
 			t.Fatalf("PQ: expected the directory encoded, got %s\n%s", err, log)

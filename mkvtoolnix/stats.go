@@ -127,8 +127,7 @@ func (w *outputTail) lines() string {
 // progress line is therefore read at a '%' ending the text read since the start of the line or the
 // last progress line, when that text is a carriage return or nothing, then a label, a colon and a
 // whole number: the label holds no colon, no quote and no line break, which keeps the label of
-// another language ("Progression : 24%", the form this code named before; no translated
-// mkvpropedit was run, this machine having no locale but C and POSIX) and leaves out a message
+// another language ("Progression : 98%", v100.0 on a French Windows) and leaves out a message
 // holding a '%' ("Error: The file 'take 50%.mkv' is not a Matroska file…"), which was reported as
 // progress at 50 and cut out of the error at its '%'. Any other '%' is text of its line.
 func mkvPropStatsProgress(mkvpropOutput io.ReadCloser, said io.Writer, progress func(percent int), runtimeError func(error)) {
