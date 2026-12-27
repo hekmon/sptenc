@@ -16,6 +16,9 @@
 // AX: the panels of the group, R8 to R11 the start of each of its 4 panels. BX: pb. CX: the rows
 // of c of the group. DX: k*16, the bytes of a panel and of pb. SI: j*4. DI: kk*16. R12: the
 // groups left. R13: the row being stored.
+//
+// Of its 86 instructions, 6 need no AVX-512: the five VMOVUPS of 16 bytes through an X register and
+// VZEROUPPER, VEX forms of plain AVX. 39 are AVX512F ones at 512 bits, 41 general-purpose ones.
 TEXT ·kernelAVX512(SB), NOSPLIT, $0-88
 	MOVQ a_base+0(FP), AX
 	MOVQ pb_base+24(FP), BX

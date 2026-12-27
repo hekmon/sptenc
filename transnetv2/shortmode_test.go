@@ -25,7 +25,7 @@ import (
 // time. go test's -timeout limits the run of the child's test binaries, not its build: a child
 // whose build takes longer than those 10 seconds can still be running at the parent's deadline,
 // where the parent's own limit stops the parent, its panic naming the parent alone, and the child
-// runs on alone until its own limit.
+// runs on alone until its own limit (forced with GOFLAGS='-a -race -p=1' and a parent given 40 s).
 func childTimeout(deadline time.Time, hasDeadline bool, now time.Time) string {
 	if !hasDeadline {
 		return "-timeout=0"

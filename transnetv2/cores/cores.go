@@ -3,7 +3,11 @@
 // cores), for a program choosing the DetectConfig.Threads of the package
 // github.com/hekmon/sptenc/transnetv2. It is a package of its own because it depends on
 // github.com/shirou/gopsutil/v4, which transnetv2 does not import: that package probes nothing of
-// the system but the CPU's vector features, and takes the number of threads from its caller.
+// the system but the CPU's vector features, and takes the number of threads from its caller. This
+// package and ffmpeg are the only ones of the module importing gopsutil's cpu package.
+//
+// It has run on linux/amd64 and windows/amd64 (an AMD Ryzen 9 9950X3D: 16) and on darwin/arm64 (an
+// Apple M4 Max: 14, its performance and efficiency cores counted alike).
 package cores
 
 import (
@@ -27,12 +31,14 @@ import (
 // logical CPU the process may use, and a process held to both logical CPUs of a few cores gets one
 // thread per logical CPU from it, two of them on each of those cores.
 //
-// It is a hint for DetectConfig.Threads, not a default. Measured on one machine, an AMD Ryzen 9
-// 9950X3D (16 cores, 32 logical CPUs) under WSL2 (BENCHMARKS.md, TransNetV2's threads): alone, the
-// network ran about 10% faster on every logical CPU than on one thread per physical core; with
-// ffmpeg decoding the frames beside it, the whole detection ran about 21% faster on one thread per
-// physical core. One thread per physical core suits a program running something else on the CPU
-// while the network computes, as sptenc's child process does with the frames ffmpeg decodes.
+// It is a hint for DetectConfig.Threads, not a default. Measured on an AMD Ryzen 9 9950X3D (16
+// cores, 32 logical CPUs) under WSL2 (BENCHMARKS.md, TransNetV2's threads): alone, the network ran
+// about 10% faster on every logical CPU than on one thread per physical core; with ffmpeg decoding
+// the frames beside it, the whole detection ran about 21% faster on one thread per physical core.
+// On an Apple M4 Max, whose cores have one logical CPU each, that count was the fastest of those
+// measured for the whole detection. One thread per physical core suits a program running something
+// else on the CPU while the network computes, as sptenc's child process does with the frames ffmpeg
+// decodes.
 func Physical() (int, error) {
 	count, err := cpu.Counts(false)
 	return lowered(count, err, runtime.GOMAXPROCS(0))

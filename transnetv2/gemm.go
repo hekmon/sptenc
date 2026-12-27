@@ -68,7 +68,8 @@ var kernelAsm func(a, pb []float32, c [][]float32, k, j int)
 // digits only (NEON on arm64; AVX512 or AVX on amd64), and on an amd64 CPU without AVX, where
 // kernelAsm holds none, AVX: the kernel that CPU cannot run. The init of the architecture's kernel
 // file sets it, together with kernelAsm, and nothing else writes it; it stays empty where the build
-// holds no kernel.
+// holds no kernel. The reason Kernel gives is made from these two: a third variable holding it was
+// rejected, as it could contradict them and would be one more thing for each init to set right.
 var kernelName string
 
 // Kernel tells which code computes the network's matrix products in this process, as kernel
@@ -77,13 +78,16 @@ var kernelName string
 // the reason the Go code computes them alone: the CPU lacks the instructions of the kernel it would
 // need (an amd64 CPU without AVX), or the build holds no kernel for the architecture. Exactly one of
 // the two is not empty. All give the same bits; the Go code is slower (BENCHMARKS.md, TransNetV2's
-// speed).
+// speed). It reports the choice, kernelAsm, not that kernel follows it: that is read in the source
+// of kernel, not tested, and nothing is measured.
 func Kernel() (name, reason string) {
 	return kernelReport(kernelAsm != nil, kernelName, runtime.GOARCH)
 }
 
 // kernelReport is what Kernel returns, given whether kernelAsm holds a kernel, kernelName and the
-// architecture.
+// architecture. An architecture without a kernel and a build tagged transnetv2_nokernels get the same
+// reason: telling them apart would take a file selected by the tag and one more variable, for a build
+// no release ships.
 func kernelReport(asm bool, name, goarch string) (string, string) {
 	switch {
 	case asm:

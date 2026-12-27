@@ -43,7 +43,9 @@ func (g *guardedMemory) guardedFloats(s []float32, atEnd bool) []float32 {
 // of a, pb, c and every row of c is placed in turn so that it ends on the last byte before a page
 // without access, then so that it starts on the first byte after one, the others in Go's memory.
 // A fault is recovered as a panic (debug.SetPanicOnFault) and reported with the slice placed; the
-// rows of c must also hold kernelGo's results.
+// rows of c must also hold kernelGo's results. That the pages are guarded was checked by handing a
+// kernel one term more than its slices hold: it faulted, on linux/amd64 and windows/amd64, and the
+// fault was reported as this test's failure.
 func TestKernelReadsInsideItsPages(t *testing.T) {
 	if len(testedKernels) == 0 {
 		t.Skip("no assembly kernel of this build runs on this CPU")

@@ -51,15 +51,17 @@ type DetectConfig struct {
 	// effect when Scorer is set. The bits of the probabilities do not depend on it: each output is
 	// computed whole by one goroutine, in a fixed order.
 	//
-	// The package does not look at the machine to choose it: the right number depends on what
-	// else runs while the network computes, which only the calling program knows. Measured on one
-	// machine, an AMD Ryzen 9 9950X3D (16 cores, 32 logical CPUs) under WSL2 (BENCHMARKS.md,
-	// TransNetV2's threads): alone, the network ran about 10% faster on every logical CPU than on
-	// one thread per physical core; with ffmpeg decoding the frames beside it, as a feed does, the
-	// whole detection ran about 21% faster on one thread per physical core than on every logical
-	// CPU, the second logical CPU of each core being worth more to the decoder than to the
-	// network. So: one thread per physical core when something else needs the CPU while the
-	// network computes, which is the case of a feed decoding the frames, and 0 otherwise.
+	// The package does not look at the machine to choose it: the right number depends on what else
+	// runs while the network computes, which only the calling program knows. Measured on an AMD
+	// Ryzen 9 9950X3D (16 cores, 32 logical CPUs) under WSL2 (BENCHMARKS.md, TransNetV2's threads):
+	// alone, the network ran about 10% faster on every logical CPU than on one thread per physical
+	// core; with ffmpeg decoding the frames beside it, as a feed does, the whole detection ran
+	// about 21% faster on one thread per physical core than on every logical CPU, the second
+	// logical CPU of each core being worth more to the decoder than to the network. On an Apple M4
+	// Max, whose cores have one logical CPU each, one thread per core was the fastest of the counts
+	// measured, the frames decoded beside it. So: one thread per physical core when something else
+	// needs the CPU while the network computes, which is the case of a feed decoding the frames,
+	// and 0 otherwise.
 	//
 	// The function Physical of the package github.com/hekmon/sptenc/transnetv2/cores counts the
 	// physical cores of the machine, never more than the logical CPUs the process may use (a process

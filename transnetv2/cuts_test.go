@@ -7,6 +7,9 @@ import (
 	"testing"
 )
 
+// TestCuts: the runs and their cuts on literal probabilities, ties and plateaus inside a run, runs
+// touching either end of the source, float32 values on both sides of the floor, and the rounding of
+// the scores.
 func TestCuts(t *testing.T) {
 	below := math.Nextafter32(0.3, 0) // float32's largest value under 0.3: 0.29999998
 	above := math.Nextafter32(0.3, 1) // the float32 after float32's 0.3: 0.30000004

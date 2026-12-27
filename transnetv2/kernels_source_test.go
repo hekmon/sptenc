@@ -586,7 +586,8 @@ const (
 // refuses the register form of VBROADCASTSS, which is AVX2 where its memory form is AVX. Not
 // listed, among others:
 // VPERMPS, VPBROADCASTD and the other moves of bits AVX2 adds; the aligned moves, the kernel being
-// given no alignment; every fused multiply-add.
+// given no alignment; every fused multiply-add. The list is written by hand from the instruction
+// set's reference, as avx512Mnemonics is: nothing checks it against the reference.
 var avxMnemonics = map[string]string{
 	"VMOVUPS":      "AVX",
 	"VBROADCASTSS": "AVX",
@@ -1107,8 +1108,7 @@ store:
 // kernel's (avxKernelProblems) and the AVX-512 kernel's (avx512KernelProblems), hold one list and
 // one switch each, since what each kernel may compute with is its own policy; the mechanics of the
 // Go assembler and of the reading itself are the same for both sources, and this holds that both
-// refuse every one of them. The AVX-512 kernel's reading was written from the AVX kernel's and let
-// each of these through for a year: a /* */ comment, which the assembler takes wherever a token
+// refuse every one of them: a /* */ comment, which the assembler takes wherever a token
 // separator may go and which hides what it holds from a reading of the text, one spanning lines
 // hiding the operands of a statement behind the // of the next line; a macro and an include, which
 // can put an instruction into the source without writing it there; a ; on the TEXT line of the
@@ -1367,8 +1367,7 @@ func encodedInstructionProblems(source, goarch string) (problems []string, words
 // one listed, 0x4f911215 fmla v21.4s, v16.4s, v17.s[0] and 0x4e22d420 fadd v0.4s, v1.4s, v2.4s.
 // BYTE, LONG and QUAD are no arm64 directive, hence their cases under amd64, where each assembles,
 // alone on its line and after a label, to one, four and eight 0x90 bytes. Every case but the three
-// files was seen failing with its own rule reverted in the reading, or the reading of its line not
-// stopped, and passing once it was restored.
+// files fails with its own rule taken out of the reading, or the reading of its line not stopped.
 func TestEncodedInstructionReading(t *testing.T) {
 	const listed = "\tWORD $0x4f919215 // fmul v21.4s, v16.4s, v17.s[0]"
 	type readingCase struct {
@@ -1472,7 +1471,9 @@ func TestEncodedInstructionReading(t *testing.T) {
 // which would hide it from (a). (b) runs on every architecture, (a) on the machine's own alone. The
 // forms the texts of the two amd64 kernels may hold are read by TestAVXKernelForms and
 // TestAVX512KernelForms. The order of the terms of each output is held by TestKernelEqualsGo and by
-// the SHA-256 of the fixture's probabilities. Needs the go command in the PATH for (a).
+// the SHA-256 of the fixture's probabilities. Needs the go command in the PATH for (a). A limit of
+// (a): go tool objdump of go1.27.4 lists the VZEROUPPER of the amd64 kernels and the RET after it as
+// one instruction of 4 bytes, so that RET is not seen by it.
 func TestKernelsNotFused(t *testing.T) {
 	// (b) the encoded instructions of every kernel source, whatever the architecture
 	files, err := filepath.Glob("*.s")
