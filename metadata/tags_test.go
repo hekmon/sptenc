@@ -24,6 +24,10 @@ func tagsOf(t *testing.T, flags ffmpeg.FFMEGTags) map[string]string {
 	return tags
 }
 
+// TestGenerateTags holds the tags of an SDR encode of a pre-split directory, for each score gated and
+// each state of the CAMBI gate: fidelity or the model's original score, the other one's harmonic mean
+// beside it, a model without CAMBI with the gate off (exactly the tags of v0.1.0) and with it on, and
+// the counts left out when they are zero.
 func TestGenerateTags(t *testing.T) {
 	vmafChecker, err := core.NewVMAFChecker(core.VMAFOffValue, core.VMAFOffValue, core.VMAFOffValue, core.VMAFOffValue,
 		core.VMAFOffValue, core.VMAFOffValue, 93, core.VMAFOffValue)
@@ -280,7 +284,8 @@ func TestGenerateTagsSDRGolden(t *testing.T) {
 // writes, the HDR model named in sptenc_vmaf_model, and on top of them, each at its place,
 // sptenc_cambi_eotf=pq among the CAMBI tags when the gate is on (none with it off, the banding not
 // measured) and sptenc_hdr_dynamic_metadata_dropped after the encoder when the source carried Dolby
-// Vision or HDR10+, then sptenc_hdr_dolby_vision when the output keeps its Dolby Vision.
+// Vision or HDR10+, then sptenc_hdr_dolby_vision and sptenc_hdr_hdr10plus when the output keeps them,
+// and sptenc_hdr_content_light_level when the light level was measured on the source.
 func TestGenerateTagsHDR(t *testing.T) {
 	vmafChecker, err := core.NewVMAFChecker(core.VMAFOffValue, core.VMAFOffValue, core.VMAFOffValue, core.VMAFOffValue,
 		core.VMAFOffValue, core.VMAFOffValue, 93, core.VMAFOffValue)

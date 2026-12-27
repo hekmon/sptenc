@@ -8,7 +8,8 @@ import (
 
 // TestSceneThreshold: a threshold is a probability from the floor of the cuts, 0.3, to 1, bounds
 // included, 0.3 by default; a threshold prints with every decimal it has, a score with the 4 it is
-// rounded to, so that two scores a ten-thousandth apart print apart.
+// rounded to, so that two scores a ten-thousandth apart print apart. The name tagged for the detector
+// is pinned too: tools reading the tags of an output tell the scale of its threshold by it.
 func TestSceneThreshold(t *testing.T) {
 	if SceneThresholdMin != 0.3 || SceneThresholdMax != 1 || SceneThresholdDefault != 0.3 {
 		t.Errorf("expected the range 0.3-1 and the default 0.3, got %v-%v and %v", SceneThresholdMin, SceneThresholdMax, SceneThresholdDefault)

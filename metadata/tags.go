@@ -1,3 +1,13 @@
+// Package metadata builds the tags sptenc writes into an output: which encoder, model and thresholds
+// made it, how its segments were cut, the QPs kept, the VMAF and the banding of the whole file, and
+// what became of the HDR of its source.
+//
+// GenerateTags returns them as the -metadata flags of the ffmpeg command writing the output, all on
+// its video stream: they go in ffmpeg.RemuxSwapVideoConfig. It computes nothing, it assembles what
+// core and ffmpeg found.
+//
+// It is a package apart so that every program making files with sptenc's packages, a command line or a
+// graphical one, tags them alike. MANUAL.md, Metadata tags, lists the tags.
 package metadata
 
 import (

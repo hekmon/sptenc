@@ -295,11 +295,11 @@ func sptencGoroutines() map[string]string {
 // TestDetectScenesTransNetV2Cancel cancels for real the detection of a clip while a window is being
 // scored (the scorer blocked until released): the detection waits for that window, then ends with
 // the context's error, the scorer is not called again, ffmpeg is reaped (processLeft: ps does not
-// know its PID anymore, not even as a zombie; on windows OpenProcess does not open it) and no
-// goroutine is left: neither more goroutines than before the clip was made (taken after it, the
-// count held a goroutine of its ffmpeg run still ending, which hid one left by the detection), nor
-// any goroutine running code of sptenc or started by it that was not there before. Skipped on Unix
-// without pgrep and ps.
+// know its PID anymore, not even as a zombie; on windows no process has its PID, or it ended and the
+// test holds no handle on it) and no goroutine is left: neither more goroutines than before the clip
+// was made (taken after it, the count held a goroutine of its ffmpeg run still ending, which hid one
+// left by the detection), nor any goroutine running code of sptenc or started by it that was not
+// there before. Skipped on Unix without pgrep and ps.
 func TestDetectScenesTransNetV2Cancel(t *testing.T) {
 	needsProcessTools(t)
 	goroutines := runtime.NumGoroutine()

@@ -21,14 +21,16 @@ const SceneDetectorName = "transnetv2"
 //
 // # WHY THE FLOOR BY DEFAULT
 //
-// The default keeps every cut the network finds: the owner's decision (2026-12-03), recall first.
-// Every cut is a segment boundary (no minimum segment length, no merge): a missed cut puts two
-// shots under one quality gate, where one of them can fall under it unseen, while a false cut costs
-// a keyframe and a search, the gate still held on each side. Its basis:
-//   - seedvr2x's labelled study (seedvr2x/research/docs/scene-detection.md: the owner's blind labels
-//     of 130 candidates, 84 animated and 46 live action, drawn where the detectors disagree), on its
-//     own contents and for an upscaler: at 0.3, a recall of 0.90 and a precision of 0.82 on
-//     animation, 0.98 and 0.84 on live action, against 0.87 and 0.89, 0.92 and 0.86 at 0.5;
+// The default keeps every cut the network finds: the maintainer's decision, recall first. Every cut
+// is a segment boundary (no minimum segment length, no merge): a missed cut puts two shots under
+// one quality gate, where one of them can fall under it unseen, while a false cut costs a keyframe
+// and a search, the gate still held on each side. Its basis:
+//   - seedvr2x's labelled study (seedvr2x/research/docs/scene-detection.md: the maintainer's blind
+//     labels of 130 candidates, 84 animated and 46 live action, drawn where the detectors
+//     disagree), on its own contents and for an upscaler: at 0.3, a recall of 0.90 and a precision
+//     of 0.82 on animation, 0.98 and 0.84 on live action, against 0.87 and 0.89, 0.92 and 0.86 at
+//     0.5. It estimates the cuts missed per hour at 92 instead of 122 on animation, 19 instead of
+//     70 on live action;
 //   - the check by eye of BENCHMARKS.md (TransNetV2's cuts checked by eye): 14 real boundaries of
 //     the 19 rows scoring 0.3 to 0.5, 15 of 19 from 0.5 to 0.7, one labeller, still frames;
 //   - the sizes of BENCHMARKS.md (TransNetV2 at 0.3 against 0.5, without a minimum): -3.9% and

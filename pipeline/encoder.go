@@ -1,3 +1,24 @@
+// Package pipeline puts the packages of sptenc together: the encoders of ffmpeg behind the interface
+// the QP search of core asks for, and the scene detection, ffmpeg's frames through TransNetV2.
+//
+// EncoderAdapter is the core.SegmentEncoder of sptenc. It chooses, for the encoder it is given, the
+// function of ffmpeg, its preset and its device, and scores with the VMAF model of its fields. A run
+// takes one, filled once, and shares it between the segments searched at once.
+//
+// DetectScenesTransNetV2 returns the shot boundaries of a file as ffmpeg.Scene values, every one
+// scoring at or above the threshold it is given (SceneThresholdMin to SceneThresholdMax,
+// SceneThresholdDefault for every cut the network finds). The caller gives it the function running
+// the network: transnetv2.Detect computes in the process calling it, on every core and at its
+// priority, where sptenc runs it in a child process.
+//
+//	scenes, err := pipeline.DetectScenesTransNetV2(ctx, pipeline.TransNetV2ScenesConfig{
+//		Path:       source,
+//		Threshold:  pipeline.SceneThresholdDefault,
+//		FrameRate:  "24000/1001", // the r_frame_rate of the source's video
+//		RunNetwork: transnetv2.Detect,
+//	})
+//
+// The source must have a constant frame rate: the time of a scene is computed from its frame.
 package pipeline
 
 import (
