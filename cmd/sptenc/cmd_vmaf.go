@@ -478,11 +478,12 @@ func pqFiles(referenceTransfer, distortedTransfer string) bool {
 // setupVMAFHDRModel sets up a vmaf run scoring with an HDR model (see vmafHDRModelRun), before any
 // frame is counted: the model, the colors each file is relabelled with (see planVMAFColors), then
 // the model probed on pictures declaring the reference's colors (see setupVMAF) and on pictures
-// declaring the distorted video's (see probeDistortedColors). An ffmpeg whose libvmaf has no HDR
-// model is refused with what the HDR models need and the way out of forcing an SDR one, which the
-// run then warns does not score HDR pictures meaningfully. Once the probe has told whether the run
-// measures the banding, a run whose files are not both PQ ones says that the banding is not
-// meaningful either (see vmafColors.sayBandingNotPQ).
+// declaring the distorted video's (see probeDistortedColors). An ffmpeg that can not run the HDR
+// models (none in its libvmaf, no zimg, or a filter that does not pass the frames' colours, as 9.1's)
+// is refused with what they need and the way out of forcing an SDR one, which the run then warns
+// does not score HDR pictures meaningfully; so is a reference whose colours libvmaf does not take.
+// Once the probe has told whether the run measures the banding, a run whose files are not both PQ
+// ones says that the banding is not meaningful either (see vmafColors.sayBandingNotPQ).
 //
 // # WHY THE WAY OUT IS NOT KEPT FROM A FORCED MODEL
 //
@@ -497,7 +498,7 @@ func setupVMAFHDRModel(ctx context.Context, cmd *cli.Command, out io.Writer, ref
 		return
 	}
 	if setup, err = setupVMAF(ctx, cmd, out, model, reference, false, vmafPQ{bandingPQ: pq, colors: colors.referenceTags}); err != nil {
-		if errors.Is(err, ffmpeg.ErrVMAFModelUnavailable) {
+		if errors.Is(err, ffmpeg.ErrVMAFModelUnavailable) || errors.Is(err, ffmpeg.ErrVMAFWithoutZimg) || errors.Is(err, ffmpeg.ErrVMAFColorimetry) {
 			sdr := ffmpeg.SelectVMAFModel(reference.Height, false)
 			err = fmt.Errorf("%w\nThe files can be scored with an SDR model all the same, whose scores on HDR pictures are not meaningful: --%s %s",
 				err, vmafModelFlagName, sdr)
