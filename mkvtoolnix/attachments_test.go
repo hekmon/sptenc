@@ -52,7 +52,7 @@ func TestAddAttachmentsRefusals(t *testing.T) {
 // its content when none is given.
 // Given on mkvpropedit's command line, an argument starting with '@' is read as the name of an
 // option file ("The file 'x' could not be opened for reading", exit status 2). A file mkvpropedit
-// can not edit fails with its output in the error.
+// can not edit fails with its output in the error, which names the file whatever its language.
 func TestAddAttachments(t *testing.T) {
 	for _, bin := range []string{MKVPropEdit, ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary} {
 		if _, err := exec.LookPath(bin); err != nil {
@@ -129,15 +129,15 @@ func TestAddAttachments(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = AddAttachments(ctx, AddAttachmentsConfig{Path: notMatroska, Attachments: attachments[1:], OptionsDir: dir})
-	if err == nil || !strings.Contains(err.Error(), "Error:") {
+	if err == nil || !strings.Contains(err.Error(), notMatroska) {
 		t.Errorf("expected mkvpropedit's error on a file that is not Matroska, got %v", err)
 	}
 }
 
 // TestAddAttachmentsPathsStartingWithAt attaches for real an image to a Matroska file, the file,
 // the image and the directory of the option file each given as a relative path starting with '@':
-// the image is attached. mkvpropedit takes the first '@' of its one argument off and reads the
-// rest as the option file's name, the paths inside the file as they are written.
+// the image is attached (see AddAttachments), the paths inside the option file read as they are
+// written.
 func TestAddAttachmentsPathsStartingWithAt(t *testing.T) {
 	for _, bin := range []string{MKVPropEdit, ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary} {
 		if _, err := exec.LookPath(bin); err != nil {

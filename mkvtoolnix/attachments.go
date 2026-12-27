@@ -45,9 +45,10 @@ type AddAttachmentsConfig struct {
 // the JSON array of strings mkvpropedit reads from an option file (mkvmerge(1), OPTION FILES),
 // UTF-8 whatever the platform, and given as its only argument: the same description, and a name
 // holding '@', a space, an accented letter and quotes, were attached as they were written. That
-// argument is '@' and the option file's path, a path starting with '@' included: mkvpropedit
-// takes the first '@' off and reads the rest as the file's name (@@options/attachments.json read
-// @options/attachments.json), and the paths inside the file as they are written.
+// argument is '@' and the option file's path, one starting with '@' given from the current
+// directory (pathArgument): mkvpropedit v82.0 reads @@options/attachments.json as the option file
+// @options/attachments.json, v100.0 as a file to edit named @options/attachments.json ("Nothing to
+// do", exit status 2). The paths inside the file are read as they are written.
 //
 // Refusing or rewriting such names and descriptions was rejected: they are the original's to keep.
 // Run with mkvpropedit v82.0; the oldest version reading JSON option files is not known.
@@ -96,9 +97,9 @@ func AddAttachments(ctx context.Context, config AddAttachmentsConfig) (err error
 		return fmt.Errorf("failed to write the option file of %s: %w", MKVPropEdit, err)
 	}
 	if config.Debug != nil {
-		config.Debug(fmt.Sprintf("Add attachments with: %s \"@%s\", %s holding %s", MKVPropEdit, optionsFile, optionsFile, options))
+		config.Debug(fmt.Sprintf("Add attachments with: %s \"@%s\", %s holding %s", MKVPropEdit, pathArgument(optionsFile), optionsFile, options))
 	}
-	cmd := childprocess.CommandContext(ctx, MKVPropEdit, "@"+optionsFile)
+	cmd := childprocess.CommandContext(ctx, MKVPropEdit, "@"+pathArgument(optionsFile))
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
