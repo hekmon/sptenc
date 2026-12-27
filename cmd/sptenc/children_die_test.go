@@ -139,9 +139,13 @@ func requireGone(t *testing.T, watched []ownProcess, output string) {
 //   - the TransNetV2 process of a detection (split --list-scenes), held inside its first window by
 //     the blocking scorer: without it, the process ends by itself once its input ends.
 //
-// Each was seen failing on its own: on Linux with the configuration of its start removed alone
-// (cmd.SysProcAttr set to nil after childprocess built the command), on Windows with the set-up
-// removed from main.
+// Each fails on its own: on Linux without the configuration of its start (cmd.SysProcAttr set to
+// nil after childprocess built the command), on Windows without the set-up in main.
+//
+// The end of the ffmpeg feeding the detection proves nothing: its pipe is broken, and it ends by
+// itself either way. The other starts, those of encode among them, are not killed over here:
+// childprocess's TestNoDirectStart requires each to go through the package, and its
+// TestCommandsAskForTheKill the package to configure them.
 func TestChildrenEndWithSptenc(t *testing.T) {
 	clip := longClip(t)
 	for _, c := range []struct {
@@ -195,11 +199,11 @@ func TestChildrenEndWithSptenc(t *testing.T) {
 // as sptenc (sptencParentEnv), which starts it as the tests do (sptencCommand) on the FFV1 master
 // of a clip of 30 minutes, ends that parent without notice once the ffmpeg of the master runs, and
 // requires the process acting as sptenc and every child it had then gone within 5 seconds: a test
-// binary ending by its own timeout no longer leaves a sptenc encoding behind it. On Linux the start
-// of sptencCommand asks for SIGKILL on the death of its parent, on Windows TestMain places the test
+// binary ending by its own timeout leaves no sptenc encoding behind it. On Linux the start of
+// sptencCommand asks for SIGKILL on the death of its parent, on Windows TestMain places the test
 // binary in a job killing its processes when it ends, the parent's jobs nesting those of the
-// processes it started. Seen failing on Linux with sptencCommand building its command with os/exec
-// directly, and on Windows with the set-up removed from TestMain.
+// processes it started. It fails on Linux with sptencCommand building its command with os/exec
+// directly, and on Windows without the set-up of TestMain.
 func TestTestsOwnSptencEndsWithTheTestBinary(t *testing.T) {
 	clip := longClip(t)
 	dir := t.TempDir()

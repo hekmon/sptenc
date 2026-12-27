@@ -491,10 +491,9 @@ var encodeCommand = &cli.Command{
 				return
 			}
 			// The segments take the frame rate of the original file when it is theirs up to
-			// Matroska's rounding (see core.QPSearchConfig.SourceFrameRate). The original can
-			// also be another version of the content, only there for its audio and subtitles
-			// (segments cut from a copy converted to another frame rate): its rate is not used
-			// then, as before.
+			// Matroska's rounding (see core.QPSearchConfig.SourceFrameRate). The original can also
+			// be another version of the content, only there for its audio and subtitles (segments
+			// cut from a copy converted to another frame rate): its rate is not used then.
 			//
 			// An original file ffprobe can not read is refused here, whatever
 			// --skip-original-frame-check says: the remux takes the audio, subtitles and other
@@ -519,10 +518,10 @@ var encodeCommand = &cli.Command{
 			// directory whose segments do not go together: RGB pictures among YUV ones or the
 			// reverse, a segment holding no video stream, an interlaced one, and a segment
 			// declaring another codec, picture size, pixel format, color range, matrix,
-			// primaries, transfer, HDR metadata (PQ segments) or frame rate than the first, and,
-			// where their merge is the reference of the final VMAF, a segment whose video packets
-			// that merge would not decode to what the segment decodes to alone (see
-			// probePreSplitSegments)
+			// primaries, transfer, chroma location, HDR metadata (PQ segments) or frame rate than
+			// the first, and, where their merge is the reference of the final VMAF, a segment whose
+			// video packets that merge would not decode to what the segment decodes to alone, or
+			// holding other codec headers (see probePreSplitSegments)
 			fmt.Fprintln(bypass, "Calculating total duration of segments...")
 			var fullChroma, headersDiffer bool
 			firstSegmentFrame = readOnce(firstFrameSideData(segmentsPaths[0], cmd.Bool(debugFlagName)))

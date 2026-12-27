@@ -605,6 +605,8 @@ func TestPlanHDR10PlusSuffixAlone(t *testing.T) {
 //   - its extraction ending with status 3 and an error, before reading the stream;
 //   - its extraction reading 1000 bytes and ending with status 0, the read of the stream going on
 //     for Dolby Vision (a write to a consumer that is gone fails that consumer alone);
+//   - its extraction closing its input and ending with status 0 without reading anything, the
+//     parameter sets it is given first included;
 //   - its extraction writing an entry fewer than the packets, and writing a file that is no JSON;
 //   - a source carrying HDR10+ on its first 24 frames of 48, where hdr10plus_tool would fill the
 //     others with the metadata of other frames;

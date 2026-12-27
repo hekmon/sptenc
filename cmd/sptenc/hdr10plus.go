@@ -373,7 +373,8 @@ func (s *setsFirst) Write(p []byte) (int, error) {
 // ffmpeg's HEVC decoder gives a frame the HDR10+ of its prefix SEI NAL units alone, so such a
 // source showed no HDR10+ in the side data of its first frame, where encode tells a source carries
 // it, and its HDR10+ was dropped without a word: no warning, no tag. sptenc keeps the HDR10+ of
-// prefix SEI NAL units alone, those hdr10plus_tool reads.
+// prefix SEI NAL units alone, those hdr10plus_tool reads. The files of a pre-split run, whose HDR10+
+// is dropped either way, are not read for it.
 func hdr10PlusSuffixAlone(ctx context.Context, w io.Writer, path string) (bool, error) {
 	packet, err := ffmpeg.FirstPacketMetadata(ctx, path, func(err error) { printRuntimeError(ctx, w, "", err) })
 	if err != nil {

@@ -2,6 +2,8 @@ package main
 
 import "testing"
 
+// TestFormatSearchFigure: a mean, a standard deviation or a ratio of the search summary is printed
+// with two decimals, rounded to the nearest, its zeros kept.
 func TestFormatSearchFigure(t *testing.T) {
 	for _, tc := range []struct {
 		in   float64

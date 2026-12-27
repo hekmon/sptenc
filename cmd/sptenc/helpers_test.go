@@ -182,6 +182,9 @@ func TestSetupVMAF(t *testing.T) {
 // behind: both stop before anything is written in it, so each removes it for being empty, under
 // --debug as well, and says nothing of it. The error of the check wraps the probe's, starts with
 // it, and says what a run computing no CAMBI is.
+//
+// What a run writes is looked for by a pattern going through its temporary directory, not in that
+// directory by its name, so that the check holds whether the directory is there or not.
 func TestPicturesCAMBIWindowRefused(t *testing.T) {
 	encodeTools(t)
 	work := t.TempDir()
@@ -902,7 +905,7 @@ const (
 )
 
 // TestCheckHDRSource holds what encode does with a source, on literal streams and first frames:
-// an SDR source read as before, its first frame never read; the refusals of an HDR one, in their
+// an SDR source taken, its first frame never read; the refusals of an HDR one, in their
 // order; and the PQ sources taken, with the warning of the dynamic metadata they carry.
 func TestCheckHDRSource(t *testing.T) {
 	stream := func(fields string, sideData ...string) string {
@@ -1402,8 +1405,8 @@ func TestEncodeRefusesHDR(t *testing.T) {
 // by the preflight, the model scores the run as hdr_vmaf_v1.1.8_3d0h would, its score and the
 // banding measured apart wherever a pass asks for both, in the search and in the final VMAF. The
 // CAMBI gate at a mean of 0 makes the search walk, the passes of the walk measuring both. sptenc
-// is given the fakes of ffmpeg and ffprobe first in its PATH and as its working directory, where it
-// finds them on Windows, and must have run both.
+// is given the fakes of ffmpeg and ffprobe first in its PATH, their directory as its working
+// directory too, and must have run both.
 func TestEncodeClassifiedHDRModel(t *testing.T) {
 	encodeTools(t)
 	if !hdrModelsRun(t) {
@@ -1417,8 +1420,8 @@ func TestEncodeClassifiedHDRModel(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(work, "tmp"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// the fakes first in the PATH, and in the working directory, where sptenc finds its programs on
-	// Windows
+	// the fakes first in the PATH, where sptenc looks its programs up on every platform; the working
+	// directory is theirs too
 	cmd := sptencCommand(t.Context(), []string{sptencBrightnessScorerEnv + "=1", "PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")},
 		"--"+debugFlagName, "encode", "--"+encoderFlagName, string(ffmpeg.HEVCEncoderLibx265),
 		"--"+statsCacheDirFlagName, filepath.Join(work, "cache"), "--"+cacheProfileFlagName, "test",
@@ -1430,7 +1433,7 @@ func TestEncodeClassifiedHDRModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("want the clip encoded, got %s\n%s", err, log)
 	}
-	// sptenc ran the fakes, ffprobe's too, which stands in the working directory for the real one
+	// sptenc ran the fakes, ffprobe's too, which stands beside the fake ffmpeg for the real one
 	ran, err := os.ReadFile(calls)
 	if err != nil {
 		t.Fatal(err)
@@ -1893,10 +1896,9 @@ func TestVMAFHDRModelOnOtherPictures(t *testing.T) {
 }
 
 // TestVMAFSDROrder runs vmaf for real on two SDR files, with debug: the model is set up once the
-// reference's frames are counted and before the distorted video's, as before vmaf read the files'
-// transfers first, and nothing is said of an HDR model. Each file is probed once, its ffprobe command
-// printed once, right after the line announcing the count of its frames, where the count probed it
-// before the transfers were read: so it is when the files declare no transfer, the distorted video then
+// reference's frames are counted and before the distorted video's, and nothing is said of an HDR
+// model. Each file is probed once, its ffprobe command printed once, right after the line announcing
+// the count of its frames: so it is when the files declare no transfer, the distorted video then
 // probed before the counts, a PQ one making an HDR run. The runs of ffprobe are counted through a
 // fake recording them (see aliasFFmpeg): one probe of each file for its count, then the VMAF pass's
 // own probe of each input (ffmpeg.VMAFCompute, the distorted video first, printing nothing), where the
@@ -1956,7 +1958,7 @@ func TestVMAFSDROrder(t *testing.T) {
 			}
 			last += at + len(line)
 		}
-		// each line once: the model set up once, after the reference is counted, as before; each file
+		// each line once: the model set up once, after the reference is counted; each file
 		// probed once, by the line after the one announcing its count
 		for _, line := range []string{"Counting the frames of the reference file...\n", "VMAF model ", "Scoring fidelity: "} {
 			if n := strings.Count(log, line); n != 1 {
@@ -2353,7 +2355,7 @@ func TestPQFiles(t *testing.T) {
 // counted: when the reference declares the PQ transfer or none, either of which with a PQ distorted
 // video makes an HDR run, and when an HDR model is forced; not for a reference declaring another
 // transfer with no model or an SDR model forced, the distorted video then probed when its frames are
-// counted, as before vmaf read the transfers, nor for a reference that could not be read.
+// counted, nor for a reference that could not be read.
 func TestVMAFReadsDistortedFirst(t *testing.T) {
 	stream := func(transfer string) *ffmpeg.FFProbeBinaryStream {
 		return &ffmpeg.FFProbeBinaryStream{ColorTransfer: transfer}
@@ -2484,7 +2486,7 @@ func TestProbePreSplitSegments(t *testing.T) {
 	}
 }
 
-// TestConvertRGBSegments converts real RGB segments: their masters are named as the segments of a
+// TestWriteSegmentsMasters converts real RGB segments: their masters are named as the segments of a
 // source, hold their frames, and declare the matrix they were converted with.
 func TestWriteSegmentsMasters(t *testing.T) {
 	ctx := context.Background()
@@ -2715,6 +2717,10 @@ func TestProbePreSplitSegmentsRefusalOrder(t *testing.T) {
 // range each segment declares, not the range it is read in: a segment declaring none is said to
 // declare none, and that such a segment is read as limited is told only where one of the two
 // segments declares no range.
+//
+// Not covered: the value unknown. ffprobe leaves out of its report a property the file does not
+// declare (it prints unknown under -show_optional_fields, which sptenc does not pass), so these
+// segments reach the reserved case of declaredColors alone.
 func TestProbePreSplitSegmentsColors(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -3065,6 +3071,9 @@ func TestProbePreSplitSegmentsInterlaced(t *testing.T) {
 // declarations only differ in a container that keeps the exact one, MP4 here. FFV1 segments, whose
 // codec headers hold no rate: MPEG-4 Part 2 ones hold the unit their times are counted in, another
 // at each rate, and are refused for it (see TestConcatCodecHeaders).
+//
+// Not covered: a rate core.SameFrameRate can not read, refused too. Every file ffmpeg wrote declared
+// one it reads.
 func TestProbePreSplitSegmentsFrameRate(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

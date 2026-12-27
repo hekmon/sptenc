@@ -419,26 +419,26 @@ var concatCommand = &cli.Command{
 // concatSameDeclarations compares what a file declares with what the first file of the directory
 // declares, and returns why the two can not be concatenated, nil when they agree: the index of its
 // video stream among its streams, its video codec, its picture size, its pixel format, its color
-// range, matrix, primaries and transfer, the HDR metadata of files declaring the PQ transfer (the
-// mastering display and the content light level each file decodes with, and a Dolby Vision
-// configuration record), and its frame rate. video and first are the first video stream of each
-// file, path and firstPath their paths. Nothing is decoded but the first frame of a PQ file, given by
+// range, matrix, primaries and transfer, its chroma location where the pixel format subsamples the
+// chroma, the HDR metadata of files declaring the PQ transfer (the mastering display and the
+// content light level each file decodes with, and a Dolby Vision configuration record), its frame
+// rate, and the time base of its video. video and first are the first video stream of each file,
+// path and firstPath their paths. Nothing is decoded but the first frame of a PQ file, given by
 // firstFrame (see concatFirstFrames), once the comparisons before the HDR metadata have passed: an
 // SDR file is compared on what its stream declares alone.
 //
 // # WHY EVERY FILE MUST DECLARE WHAT THE FIRST ONE DECLARES
 //
-// The command copies the packets of its files as they are and writes one video track, which
-// carries one value of each property: the first file's, the concat demuxer taking them from its
-// first input. A file declaring anything else is written under the first file's declaration, and
-// until this check every such difference was merged with status 0, no warning and no error line,
-// measured on three synthetic files per case: the odd file's declaration simply lost (the color
-// range, the matrix, the primaries, the transfer, the field order: the same pictures read another
-// way), its pictures garbage (the picture size, the pixel format, the chroma subsampling), or its
-// packets never decoded at all (the codec). The odd file placed first damages two thirds of the
-// output instead of one. A stream copy converts nothing, so there is no right output to make of
-// files that differ: the command that converts is encode. Hence a refusal, before anything is
-// written.
+// The command copies the packets of its files as they are and writes one video track, which carries
+// one value of each property: the first file's, the concat demuxer taking them from its first
+// input. A file declaring anything else would be written under the first file's declaration, with
+// status 0, no warning and no error line, measured on three synthetic files per case: the odd
+// file's declaration simply lost (the color range, the matrix, the primaries, the transfer, the
+// field order: the same pictures read another way), its pictures garbage (the picture size, the
+// pixel format, the chroma subsampling), or its packets never decoded at all (the codec). The odd
+// file placed first damages two thirds of the output instead of one. A stream copy converts
+// nothing, so there is no right output to make of files that differ: the command that converts is
+// encode. Hence a refusal, before anything is written.
 //
 // The refusal names both files and what each declares: a directory whose first file is the odd one
 // is refused on the second file, which is the first that differs from the reference, and naming
@@ -487,9 +487,9 @@ var concatCommand = &cli.Command{
 //
 // The output's container declares the first file's mastering display, light level and Dolby Vision
 // configuration record, and a decoded frame takes its container's values where its bitstream holds
-// none (see ffmpeg.FirstFrameSideData), while values held in the bitstream (an HEVC SEI) travel with
-// their packets. Measured on 64x64 PQ files of 12 frames (ffmpeg's master build of 2026-12,
-// N-130592), merged by this command when it compared what their streams declare alone:
+// none (see ffmpeg.FirstFrameSideData), while values held in the bitstream (an HEVC SEI) travel
+// with their packets. Measured on 64x64 PQ files of 12 frames (ffmpeg's master build of 2026-12,
+// N-130592), merged with what their streams declare compared alone:
 //   - Two FFV1 files declaring a mastering display and a light level in their Matroska colour, of
 //     1000 and of 4000 cd/m²: status 0, the output's stream declaring 1000 and its 24 frames decoded
 //     with 1000, the second file's 4000 lost.
@@ -532,8 +532,7 @@ var concatCommand = &cli.Command{
 // default of 1/16000, merged with status 0 and no warning into an output whose second 144 packets
 // all lay on one timestamp (5.881 s). Matroska files written by ffmpeg's master build of 2026-12
 // (N-130592) hold their video at 1/100000 beside audio and at 1/1000 alone, where 9.0.2 wrote both
-// at 1/1000. It is compared last, after the frame rate, so that every refusal made before it keeps
-// its place.
+// at 1/1000. It is compared last, after the frame rate.
 //
 // # EDGE CASES
 //
@@ -543,8 +542,7 @@ var concatCommand = &cli.Command{
 //     that file declares none.
 //   - The frame rate is compared between the files whether or not the original file is given: two
 //     files may both be at the original's rate up to Matroska's rounding without being at each
-//     other's. The original's own comparison stays where it is, before this one, so that a run
-//     given it keeps that message.
+//     other's. The comparison with the original comes before this one.
 //   - A frame rate that can not be read is refused, as a difference is: nothing can be said of
 //     the file's duration either.
 //   - Two files declaring the same properties can still hold codec headers that disagree: they are
@@ -787,15 +785,17 @@ const concatFilePlacementMargin = 1050 * time.Microsecond
 //
 // # WHERE A FILE IS PLACED
 //
-// The merge holds the video of the files and nothing else, one file after the other, so picture k of
-// the file, in presentation order, is frame k after the frames of the files before it. The durations of
-// the list put its first frame there (see concatPlaces), and the snap to the frame grid (see
-// ffmpeg.Concat) puts each picture on the frame nearest to it. So the pictures need only lie within
-// half a frame of their frames, and the time returned is the one that leaves the furthest of them the
-// nearest: halfway between the earliest and the latest place the pictures give their first frame. It is
-// the first picture's where they lie a frame apart, to half the rounding of their timestamps. Where an
-// MP4 edit list starts inside a picture (ffmpeg -ss X -i clip -c copy), the mov demuxer shows that one
-// late, by up to a frame, and the others on their frames: the time is half as late.
+// The merge holds the video of the files and nothing else, one file after the other, so picture k
+// of the file, in presentation order, is frame k after the frames of the files before it. The
+// durations of the list put its first frame there (see concatPlaces), and the snap to the frame
+// grid (see ffmpeg.Concat) puts each picture on the frame nearest to it. So the pictures need only
+// lie within half a frame of their frames, and the time returned is the one that leaves the
+// furthest of them the nearest: halfway between the earliest and the latest place the pictures give
+// their first frame. It is the first picture's where they lie a frame apart, to half the rounding
+// of their timestamps. Where an MP4 edit list starts inside a picture (ffmpeg -ss X -i clip -c
+// copy), the mov demuxer shows that one late, by up to a frame, and the others on their frames: the
+// time is half as late. Taking the first picture's own time instead would carry the whole of it to
+// every frame, and halve how late such a picture can be and the file still be merged.
 //
 // What the file holds beside its video, and where the demuxer has the file start, do not count.
 //
@@ -1053,10 +1053,11 @@ func concatNoTimestampRefusal(path string, noTimestamp, packets int) error {
 // file, the decoder has pictures to decode them against, the other file's, and gives frames that
 // are in neither file. 6 s of H.264 at 24000/1001 with two B-frames cut between two keyframes with
 // the packets before the first one kept (-copyinkf), merged after the whole clip, gave 266 frames
-// where the two files decode to 264. Merged first, those packets come before the first
-// keyframe of the output, and ffmpeg's stream copy leaves them out: that file is taken. A stream
-// copy converts nothing, so there is no right output to make of the others (see
-// concatSameDeclarations).
+// where the two files decode to 264. Merged first, those packets come before the first keyframe of
+// the output, and ffmpeg's stream copy leaves them out: that file is taken. A stream copy converts
+// nothing, so there is no right output to make of the others (see concatSameDeclarations). No right
+// merge is refused so: two cuts of one clip made one after the other, its first 2 s then the rest,
+// gave the clip's pictures but not its timestamps.
 func concatCutFileRefusal(path string) error {
 	return fmt.Errorf("%s does not start its video on a keyframe (a stream copy cut between two keyframes starts on packets that decode against pictures before the cut): copied after another file, its first packets would be decoded against that file's pictures, so only the first file may start so",
 		shellescape.Quote(filepath.Base(path)))
@@ -1067,16 +1068,17 @@ func concatCutFileRefusal(path string) error {
 //
 // # WHY A REFUSAL
 //
-// The mov demuxer reads the packets of an edit list ending before the media up to the keyframe after
-// its end (and the next one where the video reorders its pictures), and flags those after the end to
-// be discarded (mov_fix_index, libavformat/mov.c of 9.0.2): a file trimmed at its end without
-// re-encoding, by rewriting its edit list. Played alone it shows none of them, and the concat demuxer
-// gives them to the stream copy, which writes them: 6 s of H.264 with two B-frames at 24000/1001
-// remuxed to MP4 and its edit list ended at 2 s, 73 packets of which 25 after its last picture, 48
-// frames shown, merged before the clip remuxed whole by the build before this refusal with status 0
-// into 217 frames where the two files show 192. Placing them right would mean leaving them out of a stream copy, which the concat demuxer does not do for one file of
-// many: refused, naming the file. None of 17,423 MP4 files written by
-// ffmpeg (cuts, segments and merges of synthetic clips) holds such a packet.
+// The mov demuxer reads the packets of an edit list ending before the media up to the keyframe
+// after its end (and the next one where the video reorders its pictures), and flags those after the
+// end to be discarded (mov_fix_index, libavformat/mov.c of 9.0.2): a file trimmed at its end
+// without re-encoding, by rewriting its edit list. Played alone it shows none of them, and the
+// concat demuxer gives them to the stream copy, which writes them: 6 s of H.264 with two B-frames
+// at 24000/1001 remuxed to MP4 and its edit list ended at 2 s, 73 packets of which 25 after its
+// last picture, 48 frames shown, would be merged before the clip remuxed whole with status 0 into
+// 217 frames where the two files show 192. Placing them right would mean leaving them out of a
+// stream copy, which the concat demuxer does not do for one file of many: refused, naming the file.
+// None of 17,423 MP4 files written by ffmpeg (cuts, segments and merges of synthetic clips) holds
+// such a packet.
 func concatHiddenEndRefusal(path string, hidden int) error {
 	noun := "packets"
 	if hidden == 1 {

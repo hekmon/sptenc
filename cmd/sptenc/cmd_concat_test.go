@@ -222,10 +222,10 @@ func TestConcatPlaces(t *testing.T) {
 	}
 }
 
-// TestConcatPlacesRounding: over 20,000 files of one frame at 24000/1001 fps, each with a gap of its own,
-// the durations as the list holds them, to the microsecond, put each first frame within a microsecond of
-// its exact place (seen failing, 6.7 ms off at the last, with each duration rounded by itself: the third of a
-// microsecond each one loses adds up).
+// TestConcatPlacesRounding: over 20,000 files of one frame at 24000/1001 fps, each with a gap of
+// its own, the durations as the list holds them, to the microsecond, put each first frame within a
+// microsecond of its exact place (with each duration rounded by itself, the last is 6.7 ms off: the
+// third of a microsecond each one loses adds up).
 func TestConcatPlacesRounding(t *testing.T) {
 	files := make([]concatFileVideo, 20000)
 	for i := range files {
@@ -305,9 +305,9 @@ func TestConcatMergeError(t *testing.T) {
 	}
 }
 
-// TestConcatReadsTheMergeBack merges for real a file twice: right, its output is kept; the second one put
-// a frame late, or a frame more expected than the files hold, it is an error saying what is off and the
-// output is removed (seen failing with the merge not read back).
+// TestConcatReadsTheMergeBack merges for real a file twice: right, its output is kept; the second
+// one put a frame late, or a frame more expected than the files hold, it is an error saying what is
+// off and the output is removed.
 func TestConcatReadsTheMergeBack(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()

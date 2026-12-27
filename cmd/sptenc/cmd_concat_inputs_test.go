@@ -36,7 +36,9 @@ func concatSourceOf(width, height int, rate string) string {
 
 // concatFile makes a file of concatSource in dir, written with the ffmpeg output options given, and
 // returns its path and the first video stream of its probe: every case asserts what its files
-// declare before it relies on it (see testSegmentDeclaring for which properties stick).
+// declare before it relies on it (see testSegmentDeclaring for which properties stick). MP4 files
+// merged to test another property are written in the time base of the files they are merged with
+// (-video_track_timescale), a different one being refused.
 func concatFile(t *testing.T, ctx context.Context, dir, name string, options ...string) (string, *ffmpeg.FFProbeBinaryStream) {
 	t.Helper()
 	return concatFileOf(t, ctx, dir, name, concatSource, options...)
@@ -715,12 +717,13 @@ func TestConcatInterlaced(t *testing.T) {
 // TestConcatRefusalOrder checks that one condition decides a refusal, the first that holds in the
 // order of the chain: a file with no video stream before anything else, the frame rate against the
 // original file before the comparisons with the first file, those in the order index of the video
-// stream, codec, picture size, pixel format, color range, matrix, primaries, transfer, frame rate,
-// and the frame rate between the files before the scan type. The ends of the chain are checked by running the command, the
-// comparisons between them on probe reports, each declaring another value than the first file from
-// the step named on. The original file before the index of the video stream is checked on a file
-// breaking both, which only a run reaches: the index is compared by concatSameDeclarations, called
-// after that check.
+// stream, codec, picture size, pixel format, color range, matrix, primaries, transfer, chroma
+// location, HDR metadata of PQ files, frame rate, time base, and the frame rate between the files
+// before the scan type. The ends of the chain are checked by running the command, the comparisons
+// between them on probe reports, each declaring another value than the first file from the step
+// named on. The original file before the index of the video stream is checked on a file breaking
+// both, which only a run reaches: the index is compared by concatSameDeclarations, called after
+// that check.
 //
 // The last condition of the chain, a duration that can not be computed, is not reached here: it
 // takes a frame rate core.FramesDuration can not read, which is this chain's own refusal for every

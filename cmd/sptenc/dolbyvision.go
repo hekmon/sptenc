@@ -377,6 +377,10 @@ type packetTime struct {
 // stream drops the RASL pictures after it, all with timestamps; an MP4 edit list starting after a
 // keyframe drops the pictures before its start. Matched against the frames' timestamps, every one
 // of these is a packet whose timestamp no frame has.
+//
+// Rejected: telling the pictures not shown by the type of their NAL units (the RASL ones after the
+// first CRA picture). It is wrong of the leading pictures a segment muxer gave a timestamp, and
+// follows neither a BLA picture in the middle of a stream nor an edit list.
 func shownPackets(packets []packetTime, timeBase string, frames []time.Duration, withoutPTS int) (order []int, leftOut int, err error) {
 	if withoutPTS > 0 {
 		return nil, 0, fmt.Errorf("%s decoded without a presentation timestamp", countNoun(withoutPTS, "frame was", "frames were"))
@@ -498,8 +502,8 @@ func checkDolbyVisionOutput(ctx context.Context, w io.Writer, path, workingDir s
 }
 
 // dynamicMetadataCarrier is dynamic metadata of the source the merged encodes are given back after
-// the search (see carryDynamicMetadata): Dolby Vision, and next HDR10+, each kept or dropped on its
-// own, with its own program, checks and cause.
+// the search (see carryDynamicMetadata): HDR10+, then Dolby Vision (hdrSource.carriers), each kept or
+// dropped on its own, with its own program, checks and cause.
 type dynamicMetadataCarrier interface {
 	// name is what the messages call it
 	name() string
@@ -835,8 +839,9 @@ const (
 // metadata, holds anything but their access units with what the carriers add: read NAL unit by
 // NAL unit (ffmpeg.VideoNALUnits), the same time base, and for every access unit in decode order
 // the same timestamps and keyframe flag and the same NAL units in the same order, but for those a
-// carrier adds (see dynamicMetadataCarrier.adds) on either side; and, before the first one only,
-// units of the decoder configuration record of reference (see compareAccessUnits).
+// carrier adds (see dynamicMetadataCarrier.adds) on either side; and, before a keyframe whose packet
+// holds no parameter set, those of the decoder configuration record of reference, its SEI messages
+// too before the first access unit (see compareAccessUnits).
 func sameAccessUnits(ctx context.Context, reference, other string, carriers []dynamicMetadataCarrier, debug func(string), runtimeError func(error)) error {
 	read := func(path string) (ffmpeg.NALUnitsStream, error) {
 		return ffmpeg.VideoNALUnits(ctx, ffmpeg.VideoNALUnitsConfig{Path: path, Debug: debug, RuntimeError: runtimeError})
@@ -861,7 +866,7 @@ func sameAccessUnits(ctx context.Context, reference, other string, carriers []dy
 // parameter set or an SEI message another carrier or a tool rewrote (the mastering display, the
 // light level) would leave the pictures decoded the same and declare something else of them. Each
 // carrier tells the units it adds, by their type and their first bytes (Dolby Vision its RPU, of
-// type 62, and the access unit delimiter dovi_tool writes; HDR10+ would tell a prefix SEI holding
+// type 62, and the access unit delimiter dovi_tool writes; HDR10+ a prefix SEI starting with
 // its ITU-T T.35 message), so that every other unit is compared byte for byte.
 //
 // # WHY THE DECODER CONFIGURATION BEFORE KEYFRAMES

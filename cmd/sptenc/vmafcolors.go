@@ -636,7 +636,8 @@ func sameTransfer(a, b string) bool {
 	return canonical(a) == canonical(b)
 }
 
-// isHDRTransfer reports whether a transfer, as ffprobe names it, is an HDR one.
+// isHDRTransfer reports whether a transfer, as ffprobe names it, is an HDR one. A transfer added
+// here is refused by encode (see checkHDRSource) and warned of by vmaf until a model is meant for it.
 func isHDRTransfer(transfer string) bool {
 	return transfer == "smpte2084" || transfer == "arib-std-b67"
 }

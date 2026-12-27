@@ -51,6 +51,8 @@ func TestSegmentCandidatesRender(t *testing.T) {
 	expect("reset", "")
 }
 
+// TestSegmentDoneLine: the line of a finished segment, its nouns after their counts. The other counts
+// the commands print follow theirs without a test.
 func TestSegmentDoneLine(t *testing.T) {
 	for _, tc := range []struct {
 		segment     core.SegmentResult

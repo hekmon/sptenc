@@ -50,9 +50,9 @@ func init() {
 }
 
 func main() {
-	// Before any process is started: on Windows, the job that ends every process sptenc starts
-	// when sptenc ends, killed without notice included (on Linux each start carries it, see
-	// childprocess). Without it the run goes on as before, its children outliving a kill.
+	// Before any process is started: on Windows, the job that ends every process sptenc starts when
+	// sptenc ends, killed without notice included (on Linux each start carries it, see
+	// childprocess). Without it the run goes on, its children outliving a kill.
 	if setsUpProcess(os.Args) {
 		if err := childprocess.SetUpProcess(); err != nil {
 			fmt.Fprintf(os.Stderr, "Failed to make the processes sptenc starts end with it: %v\n", err)
@@ -88,7 +88,11 @@ func main() {
 // child died first. The status stays 1, what scripts and the runs measured on Windows see. The error
 // is printed below that line with --debug alone, prefixed "DEBUG: ": a run that failed on its own
 // while a signal arrived (a crash racing the Ctrl+C, a Ctrl+C during the cleanup of a failure) prints
-// "Interrupted: " too, and --debug is how its error is still seen.
+// "Interrupted: " too, and --debug is how its error is still seen. The prefix covers the first line
+// of the error alone: the ffmpeg command line the encoder functions add to theirs follows without it.
+//
+// Rejected: a status of 130 (128 + SIGINT) for an interruption. It would change what the scripts
+// running sptenc see, for a convention Windows does not have.
 func reportRunEnd(ctx context.Context, w io.Writer, err error, debug bool) (status int) {
 	switch {
 	case err == nil, errors.Is(err, errLicensesPrinted):
@@ -119,6 +123,10 @@ func setsUpProcess(args []string) bool {
 // command, but has no such hook for a flag of ours: an error returned by a Before is the one way to
 // stop before the command it would run, and an error the library takes for an exit code (cli.Exit)
 // would end the process from inside Run.
+//
+// The library calls that Before once the flags of the command given are parsed: a run whose parsing
+// ends there (the help of a command, a flag it does not know, a value a flag refuses) prints no
+// licence.
 var errLicensesPrinted = errors.New("licences printed")
 
 // rootCommand returns the sptenc command, its subcommands included.
@@ -299,8 +307,10 @@ func printVersion(cmd *cli.Command) {
 // kernelSentence tells which code computes TransNetV2, from what transnetv2.Kernel returns: the
 // name of its assembly kernel, or the reason it runs on its Go code alone. The Go code gives the
 // same results, more slowly: running on it is the normal state of a platform without a kernel, so
-// the sentence is a plain line, not a warning. It is printed by --version and before every
-// detection.
+// the sentence is a plain line, not a warning, and it gives no figure: the ratios measured are those
+// of two machines (BENCHMARKS.md, TransNetV2's speed) and say nothing of another. It is printed by
+// --version and before every detection, not by check, which lists the programs sptenc runs and names
+// no detector.
 func kernelSentence(name, reason string) string {
 	if name != "" {
 		return "TransNetV2 runs on its " + name + " assembly kernel"

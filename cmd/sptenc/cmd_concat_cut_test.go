@@ -74,8 +74,8 @@ func concatOnTheGrid(t *testing.T, ctx context.Context, outputPath, rate string,
 // their keyframes by ffmpeg's segment muxer, their timestamps kept and reset: each segment after the
 // first starts on a keyframe whose leading pictures are shown before it, and Matroska stores no decoding
 // time. The merge holds the clip, frame for frame. Then, the first file cut before a keyframe, its
-// packets before it kept, followed by the clip: the frames from that keyframe on, then the clip. Seen
-// failing with the files given an inpoint in the list: the keyframe and its two leading pictures on one
+// packets before it kept, followed by the clip: the frames from that keyframe on, then the clip. An
+// inpoint in the list for each file would put that keyframe and its two leading pictures on one
 // timestamp.
 func TestConcatOpenGOPMPEG2(t *testing.T) {
 	ctx := t.Context()
@@ -133,13 +133,13 @@ func TestConcatOpenGOPMPEG2(t *testing.T) {
 // start or starts on packets that decode to no frame:
 //   - a stream copy of 6 s of H.264 at 24000/1001 (two B-frames, a keyframe every 24 frames) cut at
 //     0.4 s with the packets before its first keyframe kept, then the whole clip: every frame of
-//     the output on the frame grid, the cut's from its first keyframe on, where the clip came 125 ms
-//     after the cut's last frame with each file given its packets (seen failing so);
+//     the output on the frame grid, the cut's from its first keyframe on, where the clip came 125
+//     ms after the cut's last frame with each file given its packets;
 //   - the whole clip then that cut: refused naming the cut, nothing written;
 //   - 6 s of open-GOP libx265 cut on its keyframes by ffmpeg's segment muxer, its segments but the
 //     first starting on a CRA picture whose leading pictures are presented before it: the output on
 //     the source's timestamps, packet for packet, and its pictures, where with each file given its
-//     packets one timestamp was carried by three frames and frames lasted 83 ms (seen failing so).
+//     packets one timestamp is carried by three frames and frames last 83 ms.
 func TestConcatCutFiles(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -164,7 +164,7 @@ func TestConcatCutFiles(t *testing.T) {
 			pictures := frameSums(t, ctx, clip)
 			concatOnTheGrid(t, ctx, outputPath, "24000/1001", append(slices.Clone(pictures[24:]), pictures...))
 			// the total printed is the time those frames span, 11.011 s, not the durations of the
-			// list, 11.428 s (seen failing so)
+			// list, 11.428 s
 			if total := "with a total duration of 11.011s"; !strings.Contains(log, total) {
 				t.Errorf("expected %q in:\n%s", total, log)
 			}
@@ -210,10 +210,9 @@ func TestConcatCutFiles(t *testing.T) {
 // TestConcatFilesOfDifferentGaps runs concat for real on the segments ffmpeg's segment muxer cuts
 // from 6 s of open-GOP H.264 at 24000/1001 with its AAC audio (-map 0:v -map 0:a -c copy -f segment
 // -segment_time 1): their videos start from 0 to about 175 ms after their files, which the concat
-// demuxer places from their audio, and every file but the first holds leading
-// pictures presented before its start. The output must hold the clip's 144 frames, on the frame grid:
-// with each file given its packets, the join after the first file was a gap of 90 ms (seen failing
-// so).
+// demuxer places from their audio, and every file but the first holds leading pictures presented
+// before its start. The output must hold the clip's 144 frames, on the frame grid: with each file
+// given its packets, the join after the first file is a gap of 90 ms.
 func TestConcatFilesOfDifferentGaps(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -259,7 +258,7 @@ func TestConcatFilesOfDifferentGaps(t *testing.T) {
 // muxer cuts from 6 s of open-GOP H.264 with -reset_timestamps 1: the leading pictures of a segment
 // fall before 0, where Matroska gives them no presentation timestamp. Refused before anything is
 // written, naming the first such file; the merge failed inside ffmpeg ("Can't write packet with
-// unknown timestamp") after writing the files before it (seen failing so).
+// unknown timestamp") after writing the files before it.
 func TestConcatRefusesPacketsWithoutTimestamp(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -293,8 +292,7 @@ func TestConcatRefusesPacketsWithoutTimestamp(t *testing.T) {
 // TestConcatRefusesAnotherTimeBase runs concat for real on two MP4 copies of one H.264 clip, the
 // first counting its video's timestamps at 1/100000 (-video_track_timescale) and the second at
 // ffmpeg's default of 1/16000: refused naming both, where the merge wrote the second file's 144
-// packets on one timestamp, the demuxer reading them in the first file's time base (seen failing
-// so).
+// packets on one timestamp, the demuxer reading them in the first file's time base.
 func TestConcatRefusesAnotherTimeBase(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -339,10 +337,11 @@ func concatShortSegments(t *testing.T, ctx context.Context, short, bFrames int, 
 }
 
 // TestConcatStartsOnLeadingPictures merges, for H.264 and HEVC of open GOPs, a stream copy cut on a
-// keyframe whose leading pictures are kept, then the whole clip: every packet of the output is on its
-// frame from 0, the leading pictures too, which Matroska gives no decoding time, and the output ends on
-// the clip's pictures. Seen failing with the decode timestamps not put back: the two pictures HEVC shows
-// before the keyframe raised behind it, H.264's first one a millisecond late, the merge an error.
+// keyframe whose leading pictures are kept, then the whole clip: every packet of the output is on
+// its frame from 0, the leading pictures too, which Matroska gives no decoding time, and the output
+// ends on the clip's pictures. With the decode timestamps not put back, the two pictures HEVC shows
+// before the keyframe are raised behind it, H.264's first one comes a millisecond late, and the
+// merge is an error.
 func TestConcatStartsOnLeadingPictures(t *testing.T) {
 	ctx := t.Context()
 	for _, tc := range []struct {
@@ -466,9 +465,9 @@ func TestConcatCopiesOfOpenGOPs(t *testing.T) {
 // TestConcatShortVideo runs concat for real on the segments of concatShortSegments with their AAC
 // audio, of 24, then 1 to 6, then 48 and the rest of the frames: ffprobe gives the video of the
 // short one the start of its file, where its first packet is presented 49 ms after it with two
-// B-frames, 44 ms before it without. The output must hold the source's 144 frames, on the frame grid:
-// each file placed from its start and that one, two frames came on one timestamp and a step lasted 84
-// ms (seen failing so).
+// B-frames, 44 ms before it without. The output must hold the source's 144 frames, on the frame
+// grid: each file placed from its start and that one, two frames come on one timestamp and a step
+// lasts 84 ms.
 func TestConcatShortVideo(t *testing.T) {
 	ctx := t.Context()
 	for _, tc := range []struct{ bFrames, short int }{{2, 1}, {2, 2}, {2, 3}, {0, 1}, {0, 2}, {0, 6}} {
@@ -496,13 +495,14 @@ func TestConcatShortVideo(t *testing.T) {
 	}
 }
 
-// TestConcatVideoAloneWithoutStart runs concat for real on the segments of concatShortSegments holding
-// their video alone, cut without -reset_timestamps, whose short one gets no start from ffprobe, nor
-// does its file, which the concat demuxer has start at 0, 1.001 s or 1.084 s before its first frame: the
-// output must hold the source's 144 frames, on the frame grid. With the gap left out, that segment
-// came 1.043 s late and the 24 first frames of the next one on one timestamp (seen failing so). With two
-// B-frames the first segment starts 83 ms after 0 on its clock, and the short one would have to start 83
-// ms before it: refused, and the directory merged right once the refusal's command has gone over it.
+// TestConcatVideoAloneWithoutStart runs concat for real on the segments of concatShortSegments
+// holding their video alone, cut without -reset_timestamps, whose short one gets no start from
+// ffprobe, nor does its file, which the concat demuxer has start at 0, 1.001 s or 1.084 s before
+// its first frame: the output must hold the source's 144 frames, on the frame grid. With the gap
+// left out, that segment comes 1.043 s late and the 24 first frames of the next one on one
+// timestamp. With two B-frames the first segment starts 83 ms after 0 on its clock, and the short
+// one would have to start 83 ms before it: refused, and the directory merged right once the
+// refusal's command has gone over it.
 func TestConcatVideoAloneWithoutStart(t *testing.T) {
 	ctx := t.Context()
 	for _, tc := range []struct{ bFrames, short int }{{0, 1}, {0, 2}, {0, 6}, {2, 1}, {2, 2}, {2, 3}} {
@@ -571,7 +571,7 @@ func TestConcatWhateverTheAudio(t *testing.T) {
 // segments of TestConcatRefusesPacketsWithoutTimestamp, which ffmpeg fails on after writing part of
 // its output (exit status 234): the merge of encode, written in its working directory, which is
 // left for inspection when the run fails, keeps what ffmpeg wrote; the concat command's, written at
-// the user's path, leaves nothing there (seen failing with liveConcat removing it).
+// the user's path, leaves nothing there.
 func TestFailedMergeLeftWhereItIsInspected(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -634,13 +634,13 @@ func TestConcatHelpNamesItsRefusals(t *testing.T) {
 }
 
 // TestConcatMP4SeekCut runs concat for real on 6 s of 320x180 H.264 at 24000/1001 (two B-frames,
-// b-pyramid off, a keyframe every 24 frames) remuxed whole to MP4 and on its cut by an input seek at
-// 1.1 s (ffmpeg -ss 1.1 -i clip -c copy), in both orders. The mov demuxer starts the cut's video at 0,
-// the start of its edit list and of its file, where its first presented packet in decode order is a
-// P picture presented 26 ms after a B picture presented at 0. The output must be on the frame grid and
-// hold the pictures of both, those the cut's edit list hides included (see concatOnTheGrid): with the
-// cut's start taken from that packet the join came with steps of 26 and 57 ms, frames 15.6 ms off
-// (seen failing so).
+// b-pyramid off, a keyframe every 24 frames) remuxed whole to MP4 and on its cut by an input seek
+// at 1.1 s (ffmpeg -ss 1.1 -i clip -c copy), in both orders. The mov demuxer starts the cut's video
+// at 0, the start of its edit list and of its file, where its first presented packet in decode
+// order is a P picture presented 26 ms after a B picture presented at 0. The output must be on the
+// frame grid and hold the pictures of both, those the cut's edit list hides included (see
+// concatOnTheGrid): with the cut's start taken from that packet the join comes with steps of 26 and
+// 57 ms, frames 15.6 ms off.
 func TestConcatMP4SeekCut(t *testing.T) {
 	ctx := t.Context()
 	whole, _, cuts := concatSeekCuts(t, ctx, false, "1.1")
@@ -718,9 +718,8 @@ func concatShortenedBy(t *testing.T, ctx context.Context, path string, frame tim
 //     ended with status 0, frames on one timestamp and steps of 83 ms;
 //   - with AAC audio at 1.1 s, 15.58 ms taken off its first picture, with that clip delayed by 0.1 s
 //     against its audio, where the merge ended with status 0, frames 15.8 and 16.2 ms off the grid;
-//   - at 1.0836 s, 0.4 ms before the end of its first picture: refused naming the cut, first or second,
-//     before anything is written, where that merge put two frames on one timestamp (seen failing with
-//     the refusal removed).
+//   - at 1.0836 s, 0.4 ms before the end of its first picture: refused naming the cut, first or
+//     second, before anything is written, where that merge would put two frames on one timestamp.
 //
 // The mov demuxer of ffmpeg 9.0.2 hides the picture the edit list starts inside, where the one of its
 // master build of 2026-12 shows the rest of it: the next one is then shown whole, and the third cut
@@ -878,12 +877,12 @@ func TestConcatMP4CutOfOnePicture(t *testing.T) {
 
 // TestConcatRefusesAMissingPicture runs concat for real on files cut by -t from the clip of
 // concatCutClip with two B-frames, each keeping a picture presented after one it leaves out, merged
-// between two copies of the clip: the clip cut to Matroska by -t 0.05 (pictures at 0, 42 and 125 ms),
-// and to MP4 by -ss 0.459 -t 0.02 and by -ss 0.40 -t 0.01 (25 ms taken off its first picture, the next
-// presented 59 ms after it, by ffmpeg's master build of 2026-12): each refused naming it and its two
-// pictures too far apart, where each merge ended with status 0, two frames on one timestamp and a step
-// of 83 ms (seen failing with the refusal removed). The first is refused last of its directory and
-// alone too, its gap being the output's.
+// between two copies of the clip: the clip cut to Matroska by -t 0.05 (pictures at 0, 42 and 125
+// ms), and to MP4 by -ss 0.459 -t 0.02 and by -ss 0.40 -t 0.01 (25 ms taken off its first picture,
+// the next presented 59 ms after it, by ffmpeg's master build of 2026-12): each refused naming it
+// and its two pictures too far apart, where each merge would end with status 0, two frames on one
+// timestamp and a step of 83 ms. The first is refused last of its directory and alone too, its gap
+// being the output's.
 func TestConcatRefusesAMissingPicture(t *testing.T) {
 	ctx := t.Context()
 	clip, whole := concatCutClip(t, ctx, "2")

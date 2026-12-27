@@ -90,8 +90,11 @@ func waitForEncode(t *testing.T, acting ownProcess, stdout, stderr string) {
 // by its command line: an ffmpeg signalled during the master or a count would not exercise the
 // progress pipe of the encodes, reported through the search's callback.
 //
-// Seen failing with main printing "FATAL ERROR: " whatever the context, and with the runtime error
+// It fails with main printing "FATAL ERROR: " whatever the context, and with the runtime error
 // callbacks printing after the cancel ("ERROR: error reading ffmpeg progress: unexpected end").
+//
+// No output file may be left. One signal is sent, SIGINT, during one step, the first libx265 encode.
+// The test is skipped without mkvpropedit, libx265 or libvmaf.
 func TestInterruptedEncodeSaysSo(t *testing.T) {
 	encodeTools(t)
 	clip := interruptClip(t)

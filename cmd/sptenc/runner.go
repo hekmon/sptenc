@@ -98,6 +98,10 @@ func childNetworkRunner(executable string, runtimeError func(err error), debug f
 // after the last frame, so a child answering it had read every frame and ended after them. It is
 // drawn at random for each call so that no child can write it without having read it.
 //
+// Rejected: asking the operating system, right before the input is closed, whether the child has
+// ended. It takes code of its own on each platform, outside os/exec, and leaves an instant between
+// the question and the close.
+//
 // # WHY THE KILL COMES BEFORE THE CLOSE
 //
 // When config.Feed failed, the child's input ends without the end mark, on which a sound child
@@ -120,7 +124,8 @@ func childNetworkRunner(executable string, runtimeError func(err error), debug f
 // mkvpropedit are (ffmpeg.ProcessPriority, mkvtoolnix.ProcessPriority), by the same call. On
 // Linux the level belongs to each thread (man 2 setpriority) and the call, from the library's
 // v1.1.0, sets the child's first thread then every thread listed for the process, whether or not
-// the child had started them; the library's own limits are in AGENTS.md.
+// the child had started them; the library's own limits are in
+// README.md, The detection's child process.
 // A failed call is given to runtimeError, and the detection goes on.
 //
 // # WHY THE CHILD IS KILLED ON A CANCEL
@@ -138,8 +143,9 @@ func childNetworkRunner(executable string, runtimeError func(err error), debug f
 // the cause returned does not, but in those two cases. The end mark shows that the child read
 // every frame and ended after them, not that its numbers are right. That a sound child whose kill
 // was asked for before its input was closed is ended by the kill rests on the operating system:
-// the tests run it in both orders on Linux alone (TestRunnerCauseOrder, built on Linux only), and
-// on darwin/arm64 only in the order a run takes (the feed failure case of TestRunnerFailures).
+// it was run in both orders on Linux alone (TestRunnerCauseOrder, built on Linux only), and on
+// darwin/arm64 and windows/amd64 in the order a run takes only (the feed failure case of
+// TestRunnerFailures).
 func runNetworkInChild(ctx context.Context, executable string, runtimeError func(err error), debug func(msg string),
 	config transnetv2.DetectConfig) (probabilities []float32, err error) {
 	switch {

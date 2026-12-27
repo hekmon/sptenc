@@ -173,28 +173,24 @@ func segmentsHiddenEnd(t *testing.T, ctx context.Context, clip string, index int
 // packets from its keyframe to the start of its video (where encode failed on "source has 50 frames
 // but encoded output has 41 frames"). And an MP4 segment whose edit list ends before its media,
 // hiding packets after its last picture, which the merge decodes: after the first, a packet of
-// H.264 without B-frames (where encode ran its whole search and failed on "source has 73 frames
-// but encoded output has 72 frames", the chain reading those packets on the first segment alone;
-// seen failing with that refusal removed, the directory accepted), or packets of H.264 with two
-// B-frames, and on the first segment, refused for those packets and not for the frames it decodes
-// to (seen failing so). Accepted, each completing the same way before these checks:
-// closed-GOP HEVC and H.264 cut on their keyframes, by the segment muxer with and without
-// -reset_timestamps 1 and by mkvmerge; a first segment alone holding leading pictures, which the
-// merge drops as the segment alone does; a first segment alone starting between two keyframes; MP4
-// segments counting their timestamps in different time bases; and open-GOP 4:4:4 HEVC, whose
-// segments get masters written from each segment decoded alone, which the merge takes.
+// H.264 without B-frames (where encode ran its whole search and failed on "source has 73 frames but
+// encoded output has 72 frames", were those packets read on the first segment alone), or packets of
+// H.264 with two B-frames, and on the first segment, refused for those packets and not for the
+// frames it decodes to. Accepted, each completing: closed-GOP HEVC and H.264 cut on their
+// keyframes, by the segment muxer with and without -reset_timestamps 1 and by mkvmerge; a first
+// segment alone holding leading pictures, which the merge drops as the segment alone does; a first
+// segment alone starting between two keyframes; MP4 segments counting their timestamps in different
+// time bases; and open-GOP 4:4:4 HEVC, whose segments get masters written from each segment decoded
+// alone, which the merge takes.
 //
 // The first segment: its packets without a timestamp before its first keyframe, which the merge
-// leaves out, are accepted (a directory encode completed with them; seen failing with every packet
-// of the first segment held to a timestamp), and an MP4 edit list hiding packets the decoder gives
-// frames of is refused (where encode ran its whole search and failed on a frame count mismatch, the
-// merge holding a frame for each of those packets; seen failing with the first segment not
-// decoded; the packets it hides said to be before its first picture, as an input seek hides them,
-// seen failing so where the refusal named no place), where one hiding
-// the leading pictures of its keyframe alone, which the merge drops as the segment alone does, is
-// accepted (seen failing with the first segment held to a frame per packet), and so is one whose MP4
-// also holds the samples before the keyframe its edit list starts from, which the merge never gives
-// (seen failing with the first segment counted with its edit list ignored, which gives them).
+// leaves out, are accepted (a directory encode completes with them), and an MP4 edit list hiding
+// packets the decoder gives frames of is refused (where encode ran its whole search and failed on a
+// frame count mismatch, the merge holding a frame for each of those packets; the packets it hides
+// are said to be before its first picture, as an input seek hides them), where one hiding the
+// leading pictures of its keyframe alone, which the merge drops as the segment alone does, is
+// accepted, and so is one whose MP4 also holds the samples before the keyframe its edit list starts
+// from, which the merge never gives.
 func TestProbePreSplitSegmentsPackets(t *testing.T) {
 	ctx := context.Background()
 	clips := t.TempDir()
@@ -357,18 +353,16 @@ func TestProbePreSplitSegmentsPackets(t *testing.T) {
 // -reset_timestamps 1, from closed-GOP H.264 between two keyframes, a directory whose first segment
 // is an MP4 cut by an input seek, its edit list hiding packets the decoder gives frames of, and two
 // directories of MP4 segments of closed-GOP H.264, one whose second segment's edit list ends before
-// its media, hiding a packet after its last picture (no B-frames: where the run made 13 encodes and
-// failed on "source has 73 frames but encoded output has 72 frames", naming no segment; seen failing
-// with the refusal of a segment after the first removed), and one whose first segment's does (two
-// B-frames, refused for its frames before): each is refused before the frames of the segments are counted and before any master or encode,
-// the temporary directory of the run gone with nothing said of it, and no output, where each ran its
-// whole search and failed on the merge of the segments. The same source cut as closed-GOP HEVC
-// completes, and so does closed-GOP H.264 cut between two keyframes with -reset_timestamps 1, its
-// first segment alone starting on packets without a timestamp before its keyframe, which the merge
-// leaves out (where it was refused for them, seen failing so), and a directory whose first segment
-// is an MP4 cut by an input seek on the CRA picture of open-GOP HEVC, its sample table holding the
-// samples before that picture, which the merge never gives (where it was refused counted with its
-// edit list ignored, seen failing so).
+// its media, hiding a packet after its last picture (no B-frames: unrefused, the run makes 13
+// encodes and fails on "source has 73 frames but encoded output has 72 frames", naming no segment),
+// and one whose first segment's does (two B-frames): each is refused before the frames of the
+// segments are counted and before any master or encode, the temporary directory of the run gone
+// with nothing said of it, and no output, where each ran its whole search and failed on the merge
+// of the segments. The same source cut as closed-GOP HEVC completes, and so does closed-GOP H.264
+// cut between two keyframes with -reset_timestamps 1, its first segment alone starting on packets
+// without a timestamp before its keyframe, which the merge leaves out, and a directory whose first
+// segment is an MP4 cut by an input seek on the CRA picture of open-GOP HEVC, its sample table
+// holding the samples before that picture, which the merge never gives.
 func TestEncodePreSplitPackets(t *testing.T) {
 	encodeTools(t)
 	ctx := context.Background()

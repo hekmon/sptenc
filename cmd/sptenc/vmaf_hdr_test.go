@@ -286,8 +286,8 @@ func TestCheckVMAFPicturesHDRModelUnknown(t *testing.T) {
 // fakeFFmpegAliasesEnv makes the test binary, started under the name of ffmpeg or of ffprobe
 // (aliasFFmpeg), that program running the real one: ffmpeg with VMAF models renamed
 // (runFFmpegWithAliases), which gives a model libvmaf knows a name sptenc does not, for the preflight
-// to classify by what libvmaf does with it; ffprobe as it is, for a sptenc that finds its programs in
-// its working directory (Windows: see ffmpeg.FFMPEGBinary), where the fake ffmpeg is. Its value is
+// to classify by what libvmaf does with it; ffprobe as it is, beside the fake ffmpeg, for a sptenc
+// given their directory to find its programs in (see ffmpeg.FFMPEGBinary). Its value is
 // one entry per line: the file every run appends its arguments to ("calls=<path>"), the real program
 // of each name ("program:<name>=<path>"), then each alias and the model it stands for
 // ("alias:<alias>=<model>"). The name a program is started under keeps the variable from turning
@@ -465,8 +465,8 @@ func TestSetupVMAFRefusesTheOtherFamily(t *testing.T) {
 }
 
 // TestCheckListsTheHDRModels runs check for real three times: on the programs of the PATH, then
-// given the fakes of ffmpeg and ffprobe (fakeFFmpegAliasesEnv) first in its PATH and as its working
-// directory, where it finds them on Windows. With the HDR models' names standing for a model no
+// given the fakes of ffmpeg and ffprobe (fakeFFmpegAliasesEnv) first in its PATH, their directory as
+// its working directory too. With the HDR models' names standing for a model no
 // libvmaf knows, both are listed not available, with what they need said once under the table;
 // with their names standing for vmaf_v1.0.16_3d0h, which scores the probe's pictures, both are
 // listed available with the version of libvmaf. Each time the status, its line and the exit

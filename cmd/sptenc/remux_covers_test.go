@@ -812,6 +812,9 @@ func TestEncodeInterruptedAfterTheRemux(t *testing.T) {
 // declaring what the source declares, their bytes the images'; its video and audio packets, in
 // seconds, and the statistics tags of its tracks are those of the second's, which holds the font
 // alone, nothing extracted nor attached for it.
+//
+// The covers are added before the statistics tags are written. Added after them, the tags came out
+// the same but for the date they were written at (mkvextract's tags compared, mkvpropedit v82.0).
 func TestEncodeAddsTheOriginalCovers(t *testing.T) {
 	encodeTools(t)
 	ctx := t.Context()

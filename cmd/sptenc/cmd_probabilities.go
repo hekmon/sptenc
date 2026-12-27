@@ -66,8 +66,10 @@ var probabilitiesCommand = &cli.Command{
 // 472 on 32 (the AVX-512 kernel, medians of 3), the scenes the same. The network alone ran about
 // 10% faster on 32 threads than on 16: the second logical CPU of each core is worth more to ffmpeg
 // than to the network. The rule is one thread per physical core, a rule for any machine, not 20,
-// the best count measured on that machine alone; it is measured on that machine only. What else
-// runs on the CPU (ffmpeg decoding in software, another program) is not looked at.
+// the best count measured on that machine alone. On an Apple M4 Max, whose cores have one logical
+// CPU each, the rule gives every logical CPU, and no lower count was as fast (same section). Two
+// machines were measured. What else runs on the CPU (ffmpeg decoding in software, another program)
+// is not looked at.
 //
 // # WHY GOMAXPROCS WINS
 //
@@ -107,6 +109,13 @@ func processIdentity() string {
 // ("thread" when N is 1): N is threads, or runtime.GOMAXPROCS(0) when threads is 0, the workers
 // the network is given. A failed write of that line is ignored: the probabilities do not depend
 // on it.
+//
+// # WHY THE THREADS ARE SAID
+//
+// Nothing else would show them: a command that dropped the count would give the same probabilities,
+// about 20% slower. The line tells the workers the network is given, not how many compute at once
+// (GOMAXPROCS at most) nor on which cores, and with a scorer in place of the network, as in the
+// tests, it names threads nothing computes on.
 //
 // # WHY EACH WINDOW IS WRITTEN AT ONCE
 //

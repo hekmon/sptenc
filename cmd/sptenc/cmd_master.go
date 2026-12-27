@@ -451,7 +451,7 @@ type rateDrift struct {
 // frame (4.17 ms) after 1,320,000 frames, 3.06 h, so every such file longer than that would be
 // refused for the container's rounding and not for its frames; 59.94 fps drifts 0.189 ms an hour,
 // half a frame after 44 h. Compared with the usual rate, those frames do not drift, and frames of
-// another rate are refused as before, once they add up to more than half a frame against it.
+// another rate are refused once they add up to more than half a frame against it.
 //
 // What is not changed is the master, numbered at the declared rate, and the output with it
 // (core.QPSearchConfig.SourceFrameRate is the source's declared rate): their frames come 1.364 ms

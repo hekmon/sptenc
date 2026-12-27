@@ -149,7 +149,9 @@ func childrenOfProcess(parent testProcess, named string) ([]namedProcess, error)
 }
 
 // childrenOfTest returns the processes whose parent is the test process (processChildren), running:
-// a child that ended and was not waited for is not listed, processLeft sees it from its PID.
+// a child that ended and was not waited for is not listed, processLeft sees it from its PID. The
+// helpers of this file have a copy in each package using them: the test helpers of a package can not
+// be imported by another's.
 func childrenOfTest(t *testing.T) []testProcess {
 	t.Helper()
 	children, err := processChildren("")
@@ -164,8 +166,8 @@ func childrenOfTest(t *testing.T) []testProcess {
 // process has its PID, when the process of that PID was created at another time, or when it ended
 // and no handle of the test process refers to it: another program may hold one, which is no
 // zombie of the test's (on the machine the helpers were measured on, a program other than the
-// test held the handle of a child waited for up to about 1 s after Wait, which program was not
-// established). Any other failure to open it, or to list the handles of the test process, fails the
+// test held the handle of a child waited for up to about 1 s after Wait: it could still be opened in
+// 15 of 26 measures, for 0.10 to 1.0 s, which program held it not established). Any other failure to open it, or to list the handles of the test process, fails the
 // test. Every handle it opens is closed before it returns.
 func processLeft(t *testing.T, p testProcess) (state string, left bool) {
 	t.Helper()
@@ -235,6 +237,8 @@ type processHandleEntry struct {
 // on it, to tell the type of a process handle) aside, refer to the process id: the handles are
 // listed by NtQueryInformationProcess, and GetProcessId gives the process of each handle of the
 // type of own. Either failing is an error, never a count.
+// A handle closed by another goroutine between the listing and GetProcessId, or opened without query
+// access, is such an error without a child left (read, not seen).
 func handlesOfTestOn(own syscall.Handle, id uint32) (int, error) {
 	self, err := syscall.GetCurrentProcess()
 	if err != nil {
@@ -483,7 +487,8 @@ func recordChild(pid int) {
 // again, and kills, once the test ended failed, the processes left as children of the test, listed
 // or recorded: a child of a run that did not return would otherwise outlive the test binary. A
 // process is killed only while its PID is still the one of the process found (killIfStill). A
-// runner that would drop the goroutine waiting for its child calls no hook, and gives no PID.
+// runner that would drop the goroutine waiting for its child calls no hook, and gives no PID: the
+// tests checking their child through nothingLeft alone would not catch it on Windows.
 func killChildrenOnFailure(t *testing.T) {
 	t.Helper()
 	watchedMu.Lock()

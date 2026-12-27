@@ -44,6 +44,8 @@ func TestNoDetectorPathFlag(t *testing.T) {
 
 // pathWithFFmpegOnly sets PATH, for the test, to a directory holding ffmpeg and ffprobe alone (a
 // link to each), and skips the test without them. It returns the directory.
+// On Windows a symbolic link takes developer mode or an administrator: the test is skipped where it
+// is refused.
 func pathWithFFmpegOnly(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -182,6 +184,7 @@ func TestCheckListsNoDetector(t *testing.T) {
 // network is sptenc's own executable, found by os.Executable). The run ends with status 0, prints
 // the line counting the scenes detected and writes its output. The command can not stop after its
 // detection: the whole encode is what runs. Skipped without mkvpropedit, libx265 or libvmaf.
+// The other encoders were not run so.
 func TestEncodeNeedsNoOtherExecutable(t *testing.T) {
 	clip := cutsClip(t, 48, map[int]byte{20: 255})
 	encodeTools(t) // while the PATH is whole

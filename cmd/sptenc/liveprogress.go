@@ -1219,14 +1219,16 @@ func liveFinalVMAF(ctx context.Context, source, distorted string, videoStream *f
  */
 
 // liveRemuxSwapVideo runs ffmpeg.RemuxSwapVideo under a progress bar. newVideoName names the new
-// video in the line printed for each of the color range, the matrix, the transfer and the
-// primaries the output takes from the original file because the new video declares none ("the
-// encoded video" for a pre-split directory, "the new video" for the remux command); empty, nothing
-// is printed, which is the case of an encode of a file, whose encodes are made of the original
-// file itself. durationsFromRate gives the new video's packets the duration of a frame at its rate
-// on the output's clock, for the merged encodes of encode alone (see
-// ffmpeg.RemuxSwapVideoConfig.NewVideoDurationsFromRate). The bar runs twice where the tracks of the
-// original are read first, its name telling which: that read goes to files in tmpDir.
+// video in the line printed for each of the color range, the matrix, the transfer and the primaries
+// the output takes from the original file because the new video declares none ("the encoded video"
+// for a pre-split directory, "the new video" for the remux command); empty, nothing is printed,
+// which is the case of an encode of a file, whose encodes are made of the original file itself.
+// durationsFromRate gives the new video's packets the duration of a frame at its rate on the
+// output's clock, for the merged encodes of encode alone (see
+// ffmpeg.RemuxSwapVideoConfig.NewVideoDurationsFromRate). Those lines are said here because the
+// remux alone knows what it took from which file: verifyColorMetadata, which only encode runs,
+// reads the output. The bar runs twice where the tracks of the original are read first, its name
+// telling which: that read goes to files in tmpDir.
 func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputFile, tmpDir string, encodeToFLAC bool, tags ffmpeg.FFMEGTags,
 	expectedDuration time.Duration, newVideoName string, durationsFromRate, debug bool) (err error) {
 	var currentStats ffmpeg.ProgressStats
@@ -1314,8 +1316,9 @@ func liveRemuxSwapVideo(ctx context.Context, originalFile, newVideoFile, outputF
 // dataStreamsLeftOutLine is the line saying which data streams of the original file the remux
 // leaves out, Matroska holding none (see ffmpeg.RemuxSwapVideo): each by its index in the original
 // and what ffprobe tells of it, its codec (the tag of the codec when ffprobe names none, as for a
-// timecode track, tmcd) and the handler name the file gives it. Printed before ffmpeg runs, as
-// every line of the remux is.
+// timecode track, tmcd) and the handler name the file gives it. A plain line and not a warning, as
+// concat says what it does not copy: Matroska has no place for them, and there is nothing to do.
+// Printed before ffmpeg runs, as every line of the remux is.
 func dataStreamsLeftOutLine(streams []*ffmpeg.FFProbeBinaryStream) string {
 	return "\tLeft out of the output, Matroska holding no data streams: the original file's " +
 		describeStreams("data stream", streams, "handler_name")

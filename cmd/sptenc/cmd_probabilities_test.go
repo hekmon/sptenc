@@ -559,6 +559,8 @@ func TestChildSaysItsThreads(t *testing.T) {
 // physical cores or more, whatever CPUs this process is held to; where the cores can not be
 // counted, the command gives its GOMAXPROCS either way and this case tells nothing apart),
 // otherwise the physical cores cores.Physical counts here, lowered to transnetv2.MaxThreads.
+// Where that count is the child's GOMAXPROCS too, the second case passes whether the command uses
+// the count or not.
 func TestChildCommandSaysItsThreads(t *testing.T) {
 	run := func(t *testing.T, env []string, want string) {
 		t.Helper()

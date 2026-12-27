@@ -62,6 +62,9 @@ func takeGoroutines() goroutinesBefore {
 // nothingLeft fails the test when, within 1 second (polled), there are more goroutines than
 // before or a goroutine of sptenc that was not there before, or when the test process has a child
 // left, even ended and not waited for.
+//
+// The tests checking the child so are skipped on Unix without pgrep and ps (needsProcessTools), and
+// run on Windows through helpers of their own (processes_windows_test.go).
 func nothingLeft(t *testing.T, name string, before goroutinesBefore) {
 	t.Helper()
 	left := func() (stacks []string) {

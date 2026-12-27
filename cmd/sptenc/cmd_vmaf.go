@@ -420,7 +420,7 @@ func (probed *probedVMAFFile) count(ctx context.Context, out io.Writer, debug bo
 // may score with an HDR model or read the banding with the PQ transfer (see vmafHDRModelRun), which
 // takes the distorted video's transfer, that is when an HDR model is forced, or the reference
 // declares the PQ transfer or none. Otherwise the distorted video is probed when its frames are
-// counted, as before the transfers were read: a run failing on the reference does not probe it.
+// counted: a run failing on the reference does not probe it.
 func vmafReadsDistortedFirst(ctx context.Context, cmd *cli.Command, reference *ffmpeg.FFProbeBinaryStream) bool {
 	if reference == nil {
 		return false
@@ -443,9 +443,9 @@ func vmafReadsDistortedFirst(ctx context.Context, cmd *cli.Command, reference *f
 //
 // An HDR model scores PQ pictures, converting each file from the colors it declares (see
 // ffmpeg.VMAFColors). A PQ file against an SDR one, or HLG files, which the HDR models refuse, are
-// scored with an SDR model as before, with the warning of HDR pictures (see hdrWarning): vmaf gates
-// nothing, and comparing two files is what it is asked. A model forced on the other family is
-// warned of, not refused, for the same reason (see planVMAFColors).
+// scored with an SDR model, with the warning of HDR pictures (see hdrWarning): vmaf gates nothing,
+// and comparing two files is what it is asked. A model forced on the other family is warned of, not
+// refused, for the same reason (see planVMAFColors).
 //
 // # WHY A TRANSFER ONE FILE DOES NOT DECLARE IS THE OTHER'S
 //

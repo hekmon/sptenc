@@ -111,13 +111,12 @@ func concatRewriteEditList(t *testing.T, in, out string, durations ...uint32) {
 // TestConcatRefusesCloseLeadingPictures runs concat for real on 6 s of noisy 320x180 libx265 at
 // 24000/1001 (x265's own frame decisions, a keyframe every 24 frames: open GOPs of CRA pictures)
 // remuxed whole to MP4, and on its cut by an input seek (ffmpeg -ss 1.303 -i clip -c copy -t 0.45),
-// which starts on a CRA picture whose leading pictures ffmpeg writes one tick of 1/16000 apart, hidden
-// by its edit list: refused naming the cut, first or last, where both merges ended with status 0, the
-// first into an output declaring 6250/219 fps, 4 of its first 5 packets without a timestamp, and the
-// second into 143 frames decoded where the two files show 158 (seen failing with the refusal
-// removed). And the segments ffmpeg's segment muxer cuts from the
-// clip straight into MP4, whose leading pictures lie a frame apart: merged, the output holding the
-// clip's 144 pictures on the frame grid.
+// which starts on a CRA picture whose leading pictures ffmpeg writes one tick of 1/16000 apart,
+// hidden by its edit list: refused naming the cut, first or last, where both merges would end with
+// status 0, the first into an output declaring 6250/219 fps, 4 of its first 5 packets without a
+// timestamp, and the second into 143 frames decoded where the two files show 158. And the segments
+// ffmpeg's segment muxer cuts from the clip straight into MP4, whose leading pictures lie a frame
+// apart: merged, the output holding the clip's 144 pictures on the frame grid.
 func TestConcatRefusesCloseLeadingPictures(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -172,9 +171,8 @@ func TestConcatRefusesCloseLeadingPictures(t *testing.T) {
 // TestConcatRefusesPacketsHiddenAtTheEnd runs concat for real on 6 s of 320x180 H.264 at 24000/1001
 // with two B-frames remuxed to MP4, its edit list rewritten to end at 2 s: the mov demuxer reads 73
 // packets, 25 of them after the end of the edit, flagged discarded and presented after its 48
-// pictures. Merged before or after the clip remuxed whole, refused naming the file and the 25 packets,
-// where both merges ended with status 0 into 217 frames where the two files show 192 (seen failing
-// with the refusal removed).
+// pictures. Merged before or after the clip remuxed whole, refused naming the file and the 25
+// packets, where both merges would end with status 0 into 217 frames, the two files showing 192.
 func TestConcatRefusesPacketsHiddenAtTheEnd(t *testing.T) {
 	ctx := t.Context()
 	_, whole := concatCutClip(t, ctx, "2")

@@ -55,6 +55,10 @@ func threadNiceValues(t *testing.T, pid int) map[int]int {
 // which the test closes to end it once every reading is done: several of its threads are shown
 // at nice 0 before the call, then all of them at 19. A call lowering the first thread alone, as
 // the library's v1.0.0 did, leaves the others at 0.
+//
+// The test is skipped when its own process is not at nice 0. It holds the child still, so it says
+// nothing of a thread created while the call runs, and no test reads the threads of ffmpeg and
+// mkvpropedit, which are lowered by the same call.
 func TestPriorityLowersEveryThread(t *testing.T) {
 	if own := threadNiceValues(t, os.Getpid())[os.Getpid()]; own != 0 {
 		t.Skipf("the test runs at nice %d: threads started at nice 0 can not be had", own)

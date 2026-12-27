@@ -1025,7 +1025,7 @@ func TestEncodeKeepsDolbyVisionHighPOCCut(t *testing.T) {
 // pictures after it have presentation timestamps, and the decoder skips them. Their RPUs are left
 // out, and the 93 frames get the RPUs of the 93 frames ffprobe decodes, each its own. encode
 // itself refuses such a source before that, its frames lasting 41 ms to 167 ms (a variable frame
-// rate, see "VFR is rejected before encoding"): the mapping is tested alone.
+// rate, see README.md, Constant frame rate only): the mapping is tested alone.
 func TestMapDolbyVisionFramesBLA(t *testing.T) {
 	dvTools(t)
 	ctx := context.Background()
@@ -1163,8 +1163,8 @@ func TestEncodeRefusesDolbyVisionProfile5RPUs(t *testing.T) {
 }
 
 // TestEncodeDolbyVisionOutputChecked runs encode for real (libx265) on the profile 8.1 source, the
-// directory of its output holding a file of the user's named as the temporary name was before it
-// was made unique (".output.mkv.unchecked.mkv"), with an ffmpeg standing in for the remux of the
+// directory of its output holding a file of the user's named as the temporary name is but for its
+// random part (".output.mkv.unchecked.mkv"), with an ffmpeg standing in for the remux of the
 // output carrying Dolby Vision, written under a temporary name of its own beside the output:
 //   - "check fails": the stand-in takes the RPUs out of what the remux wrote: the end check fails,
 //     the run says so and remuxes again from the merged encodes, and the output is HDR10, tagged

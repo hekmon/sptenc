@@ -292,13 +292,14 @@ func onFrameGrid(t *testing.T, ctx context.Context, path string, frames int) {
 	}
 }
 
-// TestConcatReorderedPictures runs concat for real on files that declare another number of reordered
-// pictures (has_b_frames), a file with B-frames after one without above all: Matroska holds no decoding
-// timestamps, and the concat demuxer gives those of a file's first packets for what the first file
-// declares, too late for the pictures that follow. Every picture of every merge must come once, in
-// order and on its time (see concatOnTheGrid): several shared one timestamp before the decode
-// timestamps of the merge were put back (see ffmpeg.Concat; seen failing without it, and the VVC files,
-// whose keyframes are decoded before the 23 pictures shown before them, with them put back 16 frames).
+// TestConcatReorderedPictures runs concat for real on files that declare another number of
+// reordered pictures (has_b_frames), a file with B-frames after one without above all: Matroska
+// holds no decoding timestamps, and the concat demuxer gives those of a file's first packets for
+// what the first file declares, too late for the pictures that follow. Every picture of every merge
+// must come once, in order and on its time (see concatOnTheGrid): several share one timestamp
+// unless the decode timestamps of the merge are put back (see ffmpeg.Concat), and 16 frames back
+// are not enough for the VVC files, whose keyframes are decoded before the 23 pictures shown before
+// them.
 func TestConcatReorderedPictures(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -447,17 +448,17 @@ func TestCodecHeadersRefusalCancelled(t *testing.T) {
 	}
 }
 
-// TestEncodePreSplitCodecHeaders runs encode for real (libx265 but in one case, --debug, scratch cache and temporary
-// directories) on directories of three segments of 24 frames whose second one was encoded with
-// other settings. HEVC with another coding tree is refused before the frames are counted and
-// anything is encoded, nothing left, where the run completed with a fidelity harmonic mean near 2
-// computed against a wrong reference and written into the output (seen so with the comparison
-// removed). H.264 with other settings completes, the merge of the segments holding their pictures,
-// and so do RGB FFV1 segments of another coder, whose masters that merge takes (seen refused with the
-// comparison made for every directory): both with a fidelity harmonic mean at the gate. H.264 with
-// one reference frame then eight completes with hevc_nvenc too, where it encodes: the merge of the
-// segments is decoded in software and said so, the segments and their encodes by NVDEC (with NVDEC for
-// the merge, seen failing at its frame count, "No decoder surfaces left").
+// TestEncodePreSplitCodecHeaders runs encode for real (libx265 but in one case, --debug, scratch
+// cache and temporary directories) on directories of three segments of 24 frames whose second one
+// was encoded with other settings. HEVC with another coding tree is refused before the frames are
+// counted and anything is encoded, nothing left, where the run completed with a fidelity harmonic
+// mean near 2 computed against a wrong reference and written into the output (seen so with the
+// comparison removed). H.264 with other settings completes, the merge of the segments holding their
+// pictures, and so do RGB FFV1 segments of another coder, whose masters that merge takes (seen
+// refused with the comparison made for every directory): both with a fidelity harmonic mean at the
+// gate. H.264 with one reference frame then eight completes with hevc_nvenc too, where it encodes:
+// the merge of the segments is decoded in software and said so, the segments and their encodes by
+// NVDEC (with NVDEC for the merge, its frame count fails, "No decoder surfaces left").
 func TestEncodePreSplitCodecHeaders(t *testing.T) {
 	encodeTools(t)
 	ctx := t.Context()
