@@ -248,6 +248,7 @@ ffmpeg reads its inputs in step with the stream that is the furthest behind, and
 
 - **A stream added to the remux that can stay without a packet takes an input of its own.**
 - **`-max_interleave_delta 0` must not come back** where the streams are read apart: it is no limit at all.
+- **The last line of a subtitle track is followed by a packet that the output drops.** Without it, ffmpeg can hold that line until long after its time, where the muxer is slower than the inputs, and a player reading the file in order misses it ([runs](../BENCHMARKS.md#memory-of-the-remux)).
 
 Rejected: one intermediate file for every track, which would hold gigabytes of lossless audio and still have its tracks wait for each other; and mkvmerge, which the `remux` command does not need today, and for which the conversions and the places above would have to be made again.
 

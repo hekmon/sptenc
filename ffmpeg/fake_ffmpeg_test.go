@@ -90,6 +90,8 @@ const (
 	// fakeFFprobeNoWhole stands in for ffprobe (useFakeFFprobe): it does the same, but when its
 	// arguments are those of a probe of the whole file, where it exits with status 3.
 	fakeFFprobeNoWhole = "ffprobe-no-whole"
+	// fakeFFprobeNoCount does the same when they ask for the packets to be counted.
+	fakeFFprobeNoCount = "ffprobe-no-count"
 	// fakeFFprobePriority stands in for ffprobe: it waits as fakeFFmpegPriority does, and prints the
 	// level its process is at as the name of the format of a report.
 	fakeFFprobePriority = "ffprobe-priority"
@@ -262,10 +264,11 @@ func runFakeFFmpeg(fake, path string, args []string) int {
 			return 3
 		}
 		return 0
-	case fakeFFmpegPeak, fakeFFmpegTracksFail, fakeFFmpegMuxerKilled, fakeFFprobeNoWhole:
+	case fakeFFmpegPeak, fakeFFmpegTracksFail, fakeFFmpegMuxerKilled, fakeFFprobeNoWhole, fakeFFprobeNoCount:
 		switch {
 		case fake == fakeFFmpegTracksFail && slices.Contains(args, "anullsrc=r=8000:cl=mono:d=0.01"),
-			fake == fakeFFprobeNoWhole && slices.Contains(args, "1T"):
+			fake == fakeFFprobeNoWhole && slices.Contains(args, "1T"),
+			fake == fakeFFprobeNoCount && slices.Contains(args, "-count_packets"):
 			return 3
 		case fake == fakeFFmpegMuxerKilled && slices.Contains(args, "matroska") && slices.Contains(args, os.DevNull):
 			if self, err := os.FindProcess(os.Getpid()); err == nil && self.Kill() == nil {

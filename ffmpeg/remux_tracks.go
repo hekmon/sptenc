@@ -38,6 +38,7 @@ type remuxApart struct {
 	args    []string                        // its options and its path, as ffmpeg is given them
 	streams map[*FFProbeBinaryStream]string // what names each in it, as -map takes it
 	carrier string                          // what names there the stream carrying its own, empty for none (see carrierOf)
+	lines   int                             // of a subtitle stream: the packets its file holds, those after them being no line (see readApart)
 }
 
 // readApart gives an input of their own to the streams of the original that would hold back the others
@@ -97,6 +98,26 @@ type remuxApart struct {
 // a subtitle stream without a line. They go together into a file holding a packet of silence, which the
 // output does not take. The file of a subtitle stream holds that stream alone: beside another one, the
 // muxer kept every line in memory for the packets of the other.
+//
+// # WHY A PACKET FOLLOWS THE LAST LINE
+//
+// The filter putting the times of the lines back (setts) holds each packet until the next one, or the
+// end of the stream. ffmpeg tells its muxer that a stream ended only once the queue between its inputs
+// and the muxer is empty (receive_locked, fftools/thread_queue.c of 9.0.2). Where the muxer is slower
+// than the inputs it does not empty, and the last line of the forced subtitles was written up to 17 s
+// after its time on an original of 30 s, 10 s before its end. A player reading the file in order does not
+// show such a line. It came by itself on Windows, and on Linux with a slower muxer.
+//
+// The input is therefore read twice (-stream_loop 1). Its filters keep one packet of the second
+// reading, at the time of the last line, which it frees at once, and the output drops it. The packets of
+// the first reading are counted in the file itself (countLines), and not in the list of those it was
+// given: its muxer puts the segments of a Blu-ray subtitle into one packet (pgs_frame_merge), and an
+// MPEG-TS file can hold a packet a segment. A number too high keeps lines of the second reading in the
+// output, after the last one; one too low drops lines.
+//
+// Rejected: times that need no filter on the output, the decoding time of a line being its start less
+// its duration, for ffmpeg to count it up to its start. The muxer orders the packets by it, and wrote
+// each line early by its duration.
 //
 // # LIMITS
 //
@@ -207,15 +228,22 @@ func (plan *remuxAudio) readApart(ctx context.Context, config RemuxSwapVideoConf
 			without.streams[stream] = "s:" + strconv.Itoa(i)
 			continue
 		}
+		lines, err := countLines(ctx, config, path(stream, ".mkv"))
+		if err != nil {
+			return fail(err)
+		}
 		plan.apart = append(plan.apart, remuxApart{
 			// Its times as they are: ffmpeg would count them from the first line (-seek_timestamp, which
 			// says how to seek, is also what tells it not to). The end of each line goes in place of its
 			// presentation timestamp up to the output (subtitleArgs): ffmpeg reads the inputs in step by
 			// the end of their packets, and the lines shown during a longer one, a sign of some minutes,
-			// were written after it.
-			args: []string{"-seek_timestamp", "1", "-bsf:s", fmt.Sprintf("setts=time_base=1/%[1]d:prescale=1:pts=(PTS+DURATION)/%[2]d-%[3]d:dts=PTS/%[2]d-%[3]d:duration=0", remuxTrackClock, scale, remuxTrackShift*remuxTrackClock),
+			// were written after it. The packet after the last line is the first of the second reading.
+			args: []string{"-stream_loop", "1", "-seek_timestamp", "1", "-bsf:s",
+				fmt.Sprintf(`setts=time_base=1/%[1]d:prescale=1:pts=if(lt(N\,%[4]d)\,(PTS+DURATION)/%[2]d-%[3]d\,PREV_OUTDTS):dts=if(lt(N\,%[4]d)\,PTS/%[2]d-%[3]d\,PREV_OUTDTS):duration=0,noise=drop=gt(n\,%[4]d)`,
+					remuxTrackClock, scale, remuxTrackShift*remuxTrackClock, lines),
 				"-i", path(stream, ".mkv")},
 			streams: map[*FFProbeBinaryStream]string{stream: "s:0"},
+			lines:   lines,
 		})
 	}
 	for i, stream := range attachments {
@@ -256,13 +284,23 @@ func (plan *remuxAudio) readsApart(stream *FFProbeBinaryStream) bool {
 
 // subtitleArgs returns the options of the subtitles of an output whose streams are read apart: copied,
 // those converted having been so when they were written into their files, their timestamps and their
-// durations put back (see readApart).
+// durations put back, and what follows the last line dropped (see readApart). The <n> of -bsf:s:<n>
+// counts the subtitle streams of the output, which are the original's in their order (see maps).
 func (plan *remuxAudio) subtitleArgs() []string {
 	args := []string{"-c:s", "copy"}
-	if slices.ContainsFunc(plan.streams, func(stream *FFProbeBinaryStream) bool {
-		return stream.CodecType == "subtitle" && plan.readsApart(stream)
-	}) {
-		args = append(args, "-time_base:s", "1/"+strconv.Itoa(remuxTrackClock), "-bsf:s", "setts=pts=DTS:dts=DTS:duration=PTS-DTS")
+	n := 0
+	for _, stream := range plan.streams {
+		if stream.CodecType != "subtitle" || !remuxKeeps(stream) {
+			continue
+		}
+		for _, input := range plan.apart {
+			if _, holds := input.streams[stream]; holds && input.lines > 0 {
+				specifier := "s:" + strconv.Itoa(n)
+				args = append(args, "-time_base:"+specifier, "1/"+strconv.Itoa(remuxTrackClock),
+					"-bsf:"+specifier, fmt.Sprintf(`setts=pts=DTS:dts=DTS:duration=PTS-DTS,noise=drop=gte(n\,%d)`, input.lines))
+			}
+		}
+		n++
 	}
 	return args
 }
@@ -298,7 +336,9 @@ func (plan *remuxAudio) startArgs(original, newVideo FFProbeStats) []string {
 	return slices.Concat(carriers, args)
 }
 
-// listsNoPacket tells whether a list the framecrc muxer wrote holds no packet.
+// listsNoPacket tells whether a list the framecrc muxer wrote holds no packet: ffprobe can not tell it
+// from the Matroska file given the same packets, which it does not read without one. How many packets
+// that file holds is not in the list (see countLines).
 func listsNoPacket(path string) (bool, error) {
 	list, err := os.Open(path)
 	if err != nil {
@@ -312,6 +352,19 @@ func listsNoPacket(path string) (bool, error) {
 		}
 	}
 	return true, scanner.Err()
+}
+
+// countLines returns how many packets the file of a subtitle stream holds, as the filters of the remux
+// count them when it reads that file. None is an error, the stream having some.
+func countLines(ctx context.Context, config RemuxSwapVideoConfig, path string) (int, error) {
+	stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: path, CountPackets: true, Debug: config.Debug, RuntimeError: config.RuntimeError})
+	if err != nil {
+		return 0, fmt.Errorf("failed to count the lines of a subtitle track: %w", err)
+	}
+	if len(stats.Streams) != 1 || stats.Streams[0].NbReadPackets == 0 {
+		return 0, fmt.Errorf("failed to count the lines of a subtitle track: no line in %s, written from a track that has some", path)
+	}
+	return stats.Streams[0].NbReadPackets, nil
 }
 
 // runApart runs the read of readApart and measures the audio it lists.

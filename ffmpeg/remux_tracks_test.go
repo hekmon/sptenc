@@ -1,9 +1,12 @@
 package ffmpeg
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -155,20 +158,10 @@ func TestRemuxSwapVideoTracks(t *testing.T) {
 			if strings.HasSuffix(tc.file, ".mp4") {
 				subtitles = "srt"
 			}
-			delay := strings.Join(remuxVideoDelayArgs(videoGap(t, original), false), "\x00")
-			reargs := []string{"-i", original, "-i", newVideo, "-map", "1:V", "-map", "0", "-map", "-0:v", "-c", "copy", "-c:s", subtitles, "-max_interleave_delta", "0"}
-			if delay != "" {
-				reargs = append(reargs, strings.Split(delay, "\x00")...)
-			}
-			remuxStartRun(t, append(reargs, reference)...)
+			remuxTracksReference(t, original, newVideo, reference, subtitles)
 			times, got := remuxTracksPackets(t, output)
 			_, want := remuxTracksPackets(t, reference)
-			var latest, behind float64
-			for _, at := range times {
-				latest = max(latest, at)
-				behind = max(behind, latest-at)
-			}
-			if behind > 0.5 {
+			if behind := remuxTracksBehind(times); behind > 0.5 {
 				t.Errorf("a packet is written after another shown %.3f s later", behind)
 			}
 			slices.Sort(got)
@@ -180,6 +173,150 @@ func TestRemuxSwapVideoTracks(t *testing.T) {
 				t.Errorf("the streams of the output:\n%s\nwant\n%s", got, want)
 			}
 		})
+	}
+}
+
+// remuxTracksReference writes what ffmpeg makes of an original and its new video, waiting for every
+// track without a limit, the subtitles in the codec given.
+func remuxTracksReference(t *testing.T, original, newVideo, reference, subtitles string) {
+	t.Helper()
+	args := []string{"-i", original, "-i", newVideo, "-map", "1:V", "-map", "0", "-map", "-0:v", "-c", "copy", "-c:s", subtitles, "-max_interleave_delta", "0"}
+	remuxStartRun(t, slices.Concat(args, remuxVideoDelayArgs(videoGap(t, original), false), []string{reference})...)
+}
+
+// TestRemuxSwapVideoBlurayPackets remuxes for real originals whose Blu-ray subtitles, four display sets
+// of three segments, are not packed a set a packet: a packet a segment in an M2TS file, as ffmpeg writes
+// it from a .sup file; in Matroska, a set without its END segment, and two sets in one packet, written
+// over the bytes of a regular file, which is all ffmpeg writes. The output holds the packets ffmpeg makes
+// of them, each once. Counted before the muxer of the file they are read from packs them again, the lines
+// were written twice from the M2TS file, one was added without the END segment, and one lost with the two
+// sets.
+func TestRemuxSwapVideoBlurayPackets(t *testing.T) {
+	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	segment := func(kind byte, data []byte) []byte {
+		return append(binary.BigEndian.AppendUint16([]byte{kind}, uint16(len(data))), data...)
+	}
+	composition := func(set byte) []byte { // showing nothing
+		return segment(0x16, []byte{7, 0x80, 4, 0x38, 0x10, 0, set, 0x80, 0, 0, 0})
+	}
+	end := segment(0x80, nil)
+	// a segment of no meaning, as long as an END segment and a composition
+	filler := func(set byte) []byte {
+		return segment(0x17, bytes.Repeat([]byte{0xA0 + set}, len(end)+len(composition(set))-3))
+	}
+	dir := t.TempDir()
+	var pictures []byte
+	for set := range byte(4) {
+		for _, data := range [][]byte{composition(set), filler(set), end} {
+			pictures = binary.BigEndian.AppendUint32(append(pictures, "PG"...), (2+3*uint32(set))*90000)
+			pictures = append(append(pictures, 0, 0, 0, 0), data...)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sets.sup"), pictures, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newVideo := remuxTracksClip(t, dir, "video.mkv")
+	for _, tc := range []struct {
+		name, file string
+		from, to   []byte // the bytes of the file replaced
+		packets    [2]int // of the subtitles, in the original and in the output
+	}{
+		{"a packet a segment", "segments.m2ts", nil, nil, [2]int{12, 4}},
+		{"a set a packet", "sets.mkv", nil, nil, [2]int{4, 4}},
+		{"a set without its END segment", "noend.mkv", slices.Concat(filler(1), end), slices.Concat(filler(1), segment(0x17, nil)), [2]int{4, 3}},
+		{"two sets in one packet", "two.mkv", filler(1), slices.Concat(end, composition(9)), [2]int{4, 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			original, output, reference := filepath.Join(work, tc.file), filepath.Join(work, "output.mkv"), filepath.Join(work, "reference.mkv")
+			remuxStartRun(t, "-i", newVideo, "-i", remuxTracksClip(t, dir, "audio.mka"), "-i", filepath.Join(dir, "sets.sup"),
+				"-map", "0", "-map", "1", "-map", "2", "-c", "copy", original)
+			if tc.from != nil {
+				content, err := os.ReadFile(original)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bytes.Count(content, tc.from) != 1 || len(tc.from) != len(tc.to) {
+					t.Fatalf("% x is %d times in the original, to be replaced by % x", tc.from, bytes.Count(content, tc.from), tc.to)
+				}
+				if err = os.WriteFile(original, bytes.Replace(content, tc.from, tc.to, 1), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := RemuxSwapVideo(t.Context(), RemuxSwapVideoConfig{OriginalFile: original, NewVideoFile: newVideo, OutputFilePath: output, TempDir: work,
+				RuntimeError: func(err error) { t.Errorf("runtime error: %s", err) }}); err != nil {
+				t.Fatalf("remux: %s", err)
+			}
+			remuxTracksReference(t, original, newVideo, reference, "copy")
+			got := [2]int{len(remuxStartTimes(t, t.Context(), original, "s:0", "packet=pts_time")), len(remuxStartTimes(t, t.Context(), output, "s:0", "packet=pts_time"))}
+			if got != tc.packets {
+				t.Errorf("want %d packets of subtitles in the original and %d in the output, got %d", tc.packets[0], tc.packets[1], got)
+			}
+			_, packets := remuxTracksPackets(t, output)
+			_, want := remuxTracksPackets(t, reference)
+			slices.Sort(packets)
+			slices.Sort(want)
+			if !slices.Equal(packets, want) {
+				t.Errorf("%d packets, not those of the reference (%d):\n%s", len(packets), len(want), remuxTracksDifference(packets, want))
+			}
+		})
+	}
+}
+
+// remuxTracksBehind returns the longest time a packet is written after one shown later, in seconds.
+func remuxTracksBehind(times []float64) (behind float64) {
+	latest := math.Inf(-1)
+	for _, at := range times {
+		latest = max(latest, at)
+		behind = max(behind, latest-at)
+	}
+	return
+}
+
+// TestRemuxSwapVideoLastLine remuxes for real an original of 30 s whose forced subtitles end at 4 s,
+// with a muxer slower than the inputs, which a filter keeps busy at each packet of audio: the last line
+// of each subtitle stream is in its place and not after what is shown later, and no line is there
+// twice. Without the packet that follows the last line in its input (see readApart), it was written
+// 17 s late.
+func TestRemuxSwapVideoLastLine(t *testing.T) {
+	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	dir := t.TempDir()
+	original, newVideo := filepath.Join(dir, "original.mkv"), remuxTracksClip(t, dir, "video.mkv")
+	var args []string
+	for _, name := range []string{"video.mkv", "audio.mka", "audio.mka", "full.srt", "forced.srt", "long.srt"} {
+		args = append(args, "-i", remuxTracksClip(t, dir, name))
+	}
+	for i := range len(args) / 2 {
+		args = append(args, "-map", strconv.Itoa(i))
+	}
+	remuxStartRun(t, append(args, "-c", "copy", "-max_interleave_delta", "0", original)...)
+	_, want := remuxTracksPackets(t, original)
+	slices.Sort(want)
+	for i := range 3 {
+		output := filepath.Join(dir, fmt.Sprintf("output%d.mkv", i))
+		if err := RemuxSwapVideo(t.Context(), RemuxSwapVideoConfig{OriginalFile: original, NewVideoFile: newVideo, OutputFilePath: output, TempDir: dir,
+			RuntimeError: func(err error) { t.Errorf("runtime error: %s", err) },
+			// options of the output, as the tags are: a loop of nothing in the thread of the muxer
+			Tags: []string{"-bsf:a", `setts=pts=PTS+st(0\,0)*while(lt(ld(0)\,5000)\,st(0\,ld(0)+1)):dts=DTS`},
+		}); err != nil {
+			t.Fatalf("remux: %s", err)
+		}
+		times, got := remuxTracksPackets(t, output)
+		if behind := remuxTracksBehind(times); behind > 0.5 {
+			t.Errorf("a packet is written after another shown %.3f s later", behind)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%d packets, not those of the original (%d):\n%s", len(got), len(want), remuxTracksDifference(got, want))
+		}
 	}
 }
 
@@ -275,7 +412,7 @@ func TestRemuxSwapVideoMemory(t *testing.T) {
 }
 
 // TestRemuxSwapVideoTracksFailed: an original whose tracks can not be read apart, the temporary
-// directory not being there or ffmpeg failing that read, is remuxed all the same, every packet waiting
+// directory not being there, ffmpeg failing that read or ffprobe the count of the lines, is remuxed all the same, every packet waiting
 // for one of each track, the reason said once; the output holds the streams it holds otherwise, its
 // timed text converted.
 func TestRemuxSwapVideoTracksFailed(t *testing.T) {
@@ -337,11 +474,40 @@ func TestRemuxSwapVideoTracksFailed(t *testing.T) {
 			t.Errorf("%d entries left in the temporary directory (%v)", len(left), err)
 		}
 	})
+	t.Run("the count failing", func(t *testing.T) {
+		temporary := t.TempDir()
+		useFakeFFprobe(t, fakeFFprobeNoCount)
+		check(t, temporary, "failed to count the lines of a subtitle track: ")
+		if left, err := os.ReadDir(temporary); err != nil || len(left) > 0 {
+			t.Errorf("%d entries left in the temporary directory (%v)", len(left), err)
+		}
+	})
 }
 
-// TestRemuxSwapVideoTracksCancelled cancels the context as the read of the tracks starts: the remux
-// returns the cancellation, says nothing, runs no other ffmpeg, and leaves neither an output nor a
-// temporary file.
+// TestCountLines counts the packets of a file of subtitles, and holds that a file without one is an
+// error, as no packet is counted in it.
+func TestCountLines(t *testing.T) {
+	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name, drop string
+		want       int
+	}{{"full.mkv", "0", 14}, {"empty.mkv", "1", 0}} {
+		path := filepath.Join(dir, tc.name)
+		remuxStartRun(t, "-i", remuxTracksClip(t, dir, "full.srt"), "-c", "copy", "-bsf:s", "noise=drop="+tc.drop, path)
+		if got, err := countLines(t.Context(), RemuxSwapVideoConfig{}, path); got != tc.want || (err != nil) != (tc.want == 0) {
+			t.Errorf("%s: want %d lines, and an error for none, got %d, %v", tc.name, tc.want, got, err)
+		}
+	}
+}
+
+// TestRemuxSwapVideoTracksCancelled cancels the context as the read of the tracks starts, then as the
+// count of their lines does: the remux returns the cancellation, says nothing, runs no other ffmpeg, and
+// leaves neither an output nor a temporary file.
 func TestRemuxSwapVideoTracksCancelled(t *testing.T) {
 	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
 		if _, err := exec.LookPath(bin); err != nil {
@@ -351,26 +517,30 @@ func TestRemuxSwapVideoTracksCancelled(t *testing.T) {
 	dir, temporary := t.TempDir(), t.TempDir()
 	original, output := filepath.Join(dir, "original.mkv"), filepath.Join(dir, "output.mkv")
 	remuxStartRun(t, "-i", remuxTracksClip(t, dir, "video.mkv"), "-i", remuxTracksClip(t, dir, "forced.srt"), "-map", "0", "-map", "1", "-c", "copy", original)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	err := RemuxSwapVideo(ctx, RemuxSwapVideoConfig{OriginalFile: original, NewVideoFile: filepath.Join(dir, "video.mkv"), OutputFilePath: output, TempDir: temporary,
-		RuntimeError: func(err error) { t.Errorf("runtime error: %s", err) },
-		Debug: func(msg string) {
-			if strings.HasPrefix(msg, "Read the tracks of the original apart with: ") {
-				cancel()
+	for _, step := range []string{"Read the tracks of the original apart with: ", " -count_packets "} {
+		t.Run(strings.TrimSpace(step), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			err := RemuxSwapVideo(ctx, RemuxSwapVideoConfig{OriginalFile: original, NewVideoFile: filepath.Join(dir, "video.mkv"), OutputFilePath: output, TempDir: temporary,
+				RuntimeError: func(err error) { t.Errorf("runtime error: %s", err) },
+				Debug: func(msg string) {
+					if strings.Contains(msg, step) {
+						cancel()
+					}
+					if strings.HasPrefix(msg, "Remux with: ") {
+						t.Errorf("the remux went on: %s", msg)
+					}
+				}})
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("want the cancellation, got %v", err)
 			}
-			if strings.HasPrefix(msg, "Remux with: ") {
-				t.Errorf("the remux went on: %s", msg)
+			if _, err := os.Stat(output); err == nil {
+				t.Error("an output is left")
 			}
-		}})
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("want the cancellation, got %v", err)
-	}
-	if _, err := os.Stat(output); err == nil {
-		t.Error("an output is left")
-	}
-	if left, err := os.ReadDir(temporary); err != nil || len(left) > 0 {
-		t.Errorf("%d entries left in the temporary directory (%v)", len(left), err)
+			if left, err := os.ReadDir(temporary); err != nil || len(left) > 0 {
+				t.Errorf("%d entries left in the temporary directory (%v)", len(left), err)
+			}
+		})
 	}
 }
 
