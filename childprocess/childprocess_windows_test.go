@@ -75,7 +75,8 @@ func TestConfigureKeepsWhatIsSet(t *testing.T) {
 // (DETACHED_PROCESS), as a GUI program is, which starts it once more through Command, and reads the
 // window of that last process's console: none. Without CREATE_NO_WINDOW a console program started by
 // a process without a console gets a console of its own, with a window: the window the child then
-// reports.
+// reports. Started from the test process itself, which may have a console without a window, the
+// child would share it and report none with the flag or without: hence the start without a console.
 func TestChildHasNoConsoleWindow(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS}

@@ -13,18 +13,19 @@ import (
 // creation flag cmd already has. Its end with the process starting it needs nothing per start: the
 // job of setUpProcess covers every process created after it, by inheritance.
 //
-// WHY: every program the module starts is a console program (ffmpeg, ffprobe, mkvpropedit, and
-// sptenc itself as the TransNetV2 process). Started by a process that has no console, a GUI program
-// importing these packages (built with -H=windowsgui), each one got a console of its own, shown as
-// a window for as long as it ran: a Windows Terminal window for every ffmpeg.CountFrames (closing
-// it killed ffmpeg, as the program that reported the windows saw it; not measured here).
-// CREATE_NO_WINDOW gives it a console without a window. Nothing a child does needs one: its
-// standard output and error are pipes or buffers, and its standard input the NUL device, which
-// os/exec opens when Stdin is nil, or the pipe of the TransNetV2 process. A handle of the starting
-// process's console given as a child's output is no longer one: what the child writes there shows
-// nowhere (measured with ffmpeg -version), so a caller wanting a child's output on its console
-// gives it a writer that is not an *os.File, which os/exec copies through a pipe
-// (cmd/concurrency-check's run).
+// WHY: every program the module starts is a console program (ffmpeg, ffprobe, mkvpropedit,
+// mkvmerge, mkvextract, dovi_tool, hdr10plus_tool, and sptenc itself as the TransNetV2 process).
+// Started by a process that has no console, a GUI program importing these packages (built with
+// -H=windowsgui), each one got a console of its own, shown as a window for as long as it ran: a
+// Windows Terminal window for every ffmpeg.CountFrames (closing it killed ffmpeg, as the program
+// that reported the windows saw it; not measured here). CREATE_NO_WINDOW gives it a console without
+// a window. Nothing a child does needs one: its standard output and error are pipes or buffers, and
+// its standard input the NUL device, which os/exec opens when Stdin is nil, or a pipe (the
+// TransNetV2 process, the extraction of hdr10plus_tool, an ffmpeg counting what another one
+// writes). A handle of the starting process's console given as a child's output is no longer one:
+// what the child writes there shows nowhere (measured with ffmpeg -version), so a caller wanting a
+// child's output on its console gives it a writer that is not an *os.File, which os/exec copies
+// through a pipe (cmd/concurrency-check's run).
 //
 // WHAT IT CHANGES FROM A CONSOLE: the children no longer share the console of the process starting
 // them, so a Ctrl+C or a Ctrl+Break typed there, or that console closed, reaches that process

@@ -278,7 +278,9 @@ func TestExtractAndInject(t *testing.T) {
 
 // TestExtractFailures fails an extraction whose program ends with another status than 0, and one
 // whose program stopped reading its input and ended with status 0 (a write of the stream failed),
-// stand-ins for hdr10plus_tool doing each; and an injection whose program fails.
+// stand-ins for hdr10plus_tool doing each; and an injection whose program fails. The error of each
+// holds the end of what the program said, bounded by tailSize: held with a stand-in writing 10,000
+// lines on its standard error.
 func TestExtractFailures(t *testing.T) {
 	self, err := os.Executable()
 	if err != nil {

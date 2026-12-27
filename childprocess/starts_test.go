@@ -50,6 +50,11 @@ var lockFunctions = map[string][]string{
 // file. The packages are recognised by their
 // import path, whatever name the file gives them; a dot import of one of them is refused, its
 // functions then going by their bare names.
+//
+// It reads the syntax of the file alone. A start reached through a dependency, reflect or
+// go:linkname is not seen. A variable of the file named as one of those imports is taken for it, so
+// a method Command called on it is refused though it starts nothing; and a field named SysProcAttr
+// is refused whatever its type: false refusals, never a missed start.
 func startProblems(fset *token.FileSet, file *ast.File, exempt bool) []string {
 	var problems []string
 	report := func(pos token.Pos, format string, args ...any) {
@@ -297,9 +302,11 @@ func moduleRoot(t *testing.T) string {
 }
 
 // TestNoDirectStart reads every non-test Go file of the module, whatever its build constraints
-// (directories starting with a dot and testdata aside, which the go command ignores), and requires
-// startProblems to find nothing: every process the module starts goes through Command or
-// CommandContext, and no code locks a goroutine to its thread. It also requires the reading to
+// (directories starting with a dot or an underscore and testdata aside, which the go command
+// ignores), and requires startProblems to find nothing. Outside this package: no function starting a
+// process or replacing it by another (startFunctions), no value of exec.Cmd made otherwise than by
+// Command and CommandContext, no assignment to a SysProcAttr. Everywhere: no goroutine locked to its
+// thread. It also requires the reading to
 // have reached this package's files and calls of its constructors elsewhere, so that a walk that
 // read nothing does not pass.
 func TestNoDirectStart(t *testing.T) {

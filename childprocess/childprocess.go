@@ -6,7 +6,9 @@
 // It is public so that a program importing sptenc's packages (ffmpeg, mkvtoolnix) gets what sptenc
 // gets: those packages start every process through Command and CommandContext, which is all a
 // program needs on Linux, and on Windows the program calls SetUpProcess first in its main, as
-// sptenc does, instead of copying that code.
+// sptenc does, instead of copying that code: the job object below is set up once per program, which
+// no package it imports can do for it. What this package exports and what it does on each platform
+// is therefore relied on outside this module too.
 //
 // # USE
 //
@@ -19,7 +21,9 @@
 //
 // A program starting processes of its own starts them with Command or CommandContext, never with
 // os/exec directly, and leaves the SysProcAttr of the command it gets as it is: replacing it drops
-// the configuration below.
+// the configuration below. Inside this module every main calls SetUpProcess so (but in sptenc's
+// TransNetV2 process, which starts none and is in the job already), and so does the TestMain of
+// cmd/sptenc, whose tests start sptenc.
 //
 // # WHAT EACH PLATFORM GETS
 //
@@ -40,7 +44,9 @@
 //     program, otherwise opens a window for as long as it runs. The children then share no console
 //     with the program: a Ctrl+C typed in the program's console reaches the program alone, and
 //     what a child writes to a handle of that console shows nowhere (give it a writer that is not
-//     an *os.File, which os/exec copies through a pipe).
+//     an *os.File, which os/exec copies through a pipe). Each child gets a console without a
+//     window, a conhost.exe of its own, about 7 ms more per start (ffmpeg -version, medians of 40
+//     runs each way).
 //   - Elsewhere (darwin included): nothing, on both counts. The children of a program killed
 //     without notice outlive it there.
 //
@@ -52,7 +58,8 @@
 //
 // The signal follows the thread that started the process, not the program. Go's runtime ends a
 // thread while the program lives when a goroutine locked to it (runtime.LockOSThread) exits, and a
-// process started from that goroutine is then killed while the program runs. A program must not
+// process started from that goroutine is then killed while the program runs (3 runs of 3 of a
+// program written to see it). The job of Windows does not depend on threads. A program must not
 // lock a goroutine to its thread on a path that starts a process; no non-test code of this module
 // locks one (TestNoDirectStart).
 //
@@ -80,14 +87,21 @@
 //   - Linux: Pdeathsig is cleared on fork and when executing a set-user-ID, set-group-ID or
 //     file-capability binary (man 2 prctl): a program in the PATH that is such a binary, or a
 //     launcher forking the real program, leaves the real program running (not run). A child's own
-//     children are not covered on Linux.
+//     children are not covered on Linux: ffprobe, mkvpropedit and sptenc's TransNetV2 process start
+//     none; what ffmpeg, mkvmerge, mkvextract, dovi_tool and hdr10plus_tool do was not read.
 //   - Linux: a dependency locking a thread on a path that starts a child has that child killed
-//     while the program runs: TestNoDirectStart reads this module, not its dependencies.
+//     while the program runs: TestNoDirectStart reads this module, not its dependencies. In the
+//     packages this module's Linux build depends on, Go's runtime alone locks a thread, on
+//     goroutines that start no process.
 //   - Linux: where the process inheriting the orphans does not reap them, a killed child stays a
 //     zombie.
 //   - Windows: when the job can not be set up (a job of the caller forbidding it; never seen),
 //     SetUpProcess returns the error, and the children of that run outlive it. A process given a
-//     handle on the job would keep it open past the program's end; this package gives none away.
+//     handle on the job would keep it open past the program's end; this package gives none away. A
+//     process created with a breakaway flag escapes the job; no start of this module asks for one.
+//   - Windows: run with the program already in a job of its caller, its own nested in it, and with
+//     a Ctrl+C sent by another program. A key pressed in a terminal and a console closed were not
+//     run: on the latter Windows ends the program, and its job with it (read, not run).
 package childprocess
 
 import (
@@ -114,12 +128,12 @@ func CommandContext(ctx context.Context, name string, arg ...string) *exec.Cmd {
 }
 
 // SetUpProcess makes the processes the program starts afterwards end when it ends, where the
-// platform needs that done once per program: on Windows it places the whole program in a job
-// object killing every process of the job when the program ends, every process the program starts
+// platform needs that done once per program: on Windows it places the whole program in a job object
+// killing every process of the job when the program ends, every process the program starts
 // afterwards included, whether through this package or not. Elsewhere it does nothing and returns
 // nil. Call it once, first thing in main, before any process is started: a process started before
 // it is not in the job. A failure leaves the run without that guarantee, the program going on
-// otherwise as before; printing it is the caller's choice.
+// otherwise; printing it is the caller's choice.
 func SetUpProcess() error {
 	return setUpProcess()
 }

@@ -460,6 +460,9 @@ func TestEveryMatrixHolds(t *testing.T) {
 	}
 }
 
+// TestRefusals: New refuses, by name, a configuration it can not measure (a size, a bit depth, a
+// chroma subsampling, a siting, a matrix or a number of threads outside what it takes, an RGB stream
+// with subsampled chroma), and a Write of more than one frame.
 func TestRefusals(t *testing.T) {
 	good := Config{Width: 4, Height: 4, BitDepth: 10, ChromaShiftX: 1, ChromaShiftY: 1, Matrix: MatrixBT2020NC}
 	for name, change := range map[string]func(*Config){
@@ -566,7 +569,8 @@ func TestPQAgainstFloat(t *testing.T) {
 }
 
 // TestStandardLibraryOnly requires the package's files, its tests included, to import the standard
-// library alone, without cgo nor unsafe: as go list reports it for the package.
+// library alone, without cgo nor unsafe: as go list reports it for the package. It needs the go
+// command and the module: a copy of the test binary run outside the module fails on go list.
 func TestStandardLibraryOnly(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {

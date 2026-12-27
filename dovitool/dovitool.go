@@ -5,7 +5,17 @@
 // encoded stream (Inject).
 //
 // Every start goes through childprocess, and the long runs (the summary, the conversion, the
-// injection) ask for ProcessPriority, as ffmpeg's do.
+// injection) ask for ProcessPriority, as ffmpeg's do. A long run whose context is cancelled returns
+// the context's error, not a failure of dovi_tool.
+//
+// Version comes first: it says whether dovi_tool is there and recent enough. The program is
+// optional to sptenc, which drops Dolby Vision with a warning when it is missing or fails.
+//
+// # WHY THE RPUS ARE NOT EXTRACTED BY DOVI_TOOL
+//
+// dovi_tool extract-rpu puts the RPUs in an order it computes from the picture order counts, which
+// comes out wrong on some streams starting on a CRA picture, and it has no option keeping the order
+// of the stream. ffmpeg.PacketRPUs reads them packet by packet instead (see its comment).
 package dovitool
 
 import (
@@ -183,7 +193,9 @@ func Inject(ctx context.Context, stream, rpus, output string, runtimeError func(
 	return
 }
 
-// run runs dovi_tool with args at ProcessPriority and returns what it printed.
+// run runs dovi_tool with args at ProcessPriority and returns what it printed. When ctx is done it
+// returns ctx's error and not the one of the dovi_tool it killed, so that the caller sees a run
+// stopped by its user and not a source dovi_tool could not read.
 func run(ctx context.Context, args []string, runtimeError func(error)) ([]byte, error) {
 	cmd := childprocess.CommandContext(ctx, Binary, args...)
 	var stdout, stderr bytes.Buffer

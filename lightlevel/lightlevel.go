@@ -5,7 +5,9 @@
 // A Measure is given the frames of a stream one after the other, as a decoder writes them raw
 // (planar, no padding, 16-bit samples little-endian), and gives the two values of every frame it
 // was given (Result). It knows nothing of how the frames are decoded: the caller says what they
-// are (Config), and feeds them. It imports the standard library alone.
+// are (Config), and feeds them. It imports the standard library alone, and nothing of sptenc: the
+// measure is a computation on frames, not a command of ffmpeg, so the package ffmpeg does not
+// import it, and what joins the two is in cmd/sptenc (lightlevel.go).
 //
 // # WHAT IS MEASURED
 //
@@ -45,18 +47,22 @@
 // to an integer number of cd/m² (see pqLuminance).
 //
 // MaxFALL needs the light of every pixel. It is read from a table of the EOTF at the 65,536 signals
-// i/65535 (pq_table.bin, evaluated with the same math/big code and committed, each entry rounded up
-// to an integer number of µcd/m²), interpolated linearly between the two entries around the pixel's
-// signal, the position between them rounded up. The EOTF is convex on [0, 1] (TestPQConvex), so the
-// chord between two entries lies above the curve: the light given to a pixel is never below its
-// exact light, and above it by at most 30 µcd/m² (near the top of the curve, where it bends most:
-// TestLuminanceAtOrAbove). The lights of a frame are summed exactly, in µcd/m² (an uint64: pictures
-// of up to 2^30 pixels), and the largest sum is divided by the number of pixels and rounded up
-// once, at the end. MaxFALL is the exact maximum rounded up, or one more where the exact one lies
-// within 30 µcd/m² below an integer.
+// i/65535 (pq_table.bin, evaluated with the same math/big code and committed, its SHA-256 checked
+// when it is loaded, each entry rounded up to an integer number of µcd/m²), interpolated linearly
+// between the two entries around the pixel's signal, the position between them rounded up. The EOTF
+// is convex on [0, 1] (TestPQConvex), so the chord between two entries lies above the curve: the
+// light given to a pixel is never below its exact light, and above it by at most 30 µcd/m² (near
+// the top of the curve, where it bends most: TestLuminanceAtOrAbove). The lights of a frame are
+// summed exactly, in µcd/m² (an uint64: pictures of up to 2^30 pixels), and the largest sum is
+// divided by the number of pixels and rounded up once, at the end. MaxFALL is the exact maximum
+// rounded up, or one more where the exact one lies within 30 µcd/m² below an integer.
 //
 // Both are rounded up because they are integers the metadata declare, and the convention picks a
 // side: a rounded down MaxCLL would declare a pixel brighter than the value.
+//
+// The tests hold both against a reference computing every pixel with math/big
+// (TestAgainstReference), and against pictures computed by hand for every siting (TestHandComputed,
+// TestSitings).
 //
 // # LIMITS
 //

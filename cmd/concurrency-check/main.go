@@ -25,6 +25,16 @@
 // Each encode by its size, the checksum of its decoded pictures, and its numbers of frames and of
 // keyframes. Not the stream itself: VideoToolbox's differs from one lone encode to the next, its
 // pictures and its size do not.
+//
+// # THE PROGRAMS IT RUNS
+//
+// What they print comes out through pipes (run): on Windows a child started without a console would
+// write nowhere otherwise. They end with this program (see the package childprocess). It handles no
+// signal: on Windows, should that set-up fail, a Ctrl+C would end it alone, its encodes running to
+// their end (read, not run).
+//
+// It is not in sptenc's releases. Its verdict must follow what sptenc assumes of each encoder: a
+// change of the lock of an encoder in the package ffmpeg changes it too.
 package main
 
 import (

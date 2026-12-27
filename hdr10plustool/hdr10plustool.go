@@ -5,7 +5,15 @@
 // injected into the encoded stream (Inject).
 //
 // Every start goes through childprocess, and the long runs (the extraction, the injection) ask for
-// ProcessPriority, as ffmpeg's do.
+// ProcessPriority, as ffmpeg's do. A long run whose context is cancelled returns the context's error,
+// not a failure of hdr10plus_tool.
+//
+// Version comes first: it says whether hdr10plus_tool is there and recent enough. Then an Extraction
+// is an io.Writer: the caller writes the source's raw HEVC stream to it as it comes, and ends it with
+// Finish, giving it the failure of its writes if one failed. hdr10plus_tool can stop reading and end
+// with status 0, and that failed write is then all that tells it.
+//
+// The program is optional to sptenc, which drops HDR10+ with a warning when it is missing or fails.
 package hdr10plustool
 
 import (

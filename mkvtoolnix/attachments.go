@@ -49,6 +49,9 @@ type AddAttachmentsConfig struct {
 // takes the first '@' off and reads the rest as the file's name (@@options/attachments.json read
 // @options/attachments.json), and the paths inside the file as they are written.
 //
+// Refusing or rewriting such names and descriptions was rejected: they are the original's to keep.
+// Run with mkvpropedit v82.0; the oldest version reading JSON option files is not known.
+//
 // # WHY ANY STATUS BUT 0 IS A FAILURE
 //
 // Status 1 means warnings, after which "the resulting files might be ok or not" (mkvpropedit(1),
