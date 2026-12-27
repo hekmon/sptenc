@@ -25,30 +25,34 @@ The measurements behind the quality, banding, search time, file size and disk sp
 21. [TransNetV2's input frames](#transnetv2s-input-frames)
 22. [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs)
 23. [Children of a sptenc killed without notice](#children-of-a-sptenc-killed-without-notice)
-24. [Concurrent segments with a CPU encoder](#concurrent-segments-with-a-cpu-encoder)
-25. [VMAF scores from one run to the next](#vmaf-scores-from-one-run-to-the-next)
-26. [Hardware decoding against the software decode](#hardware-decoding-against-the-software-decode)
-27. [Segment durations at the concat](#segment-durations-at-the-concat)
-28. [A source cut between two keyframes at the remux](#a-source-cut-between-two-keyframes-at-the-remux)
-29. [The start of a file at the remux](#the-start-of-a-file-at-the-remux)
-30. [Audio Matroska can not hold](#audio-matroska-can-not-hold)
-31. [Audio starting late in its file](#audio-starting-late-in-its-file)
-32. [A video starting late in its file](#a-video-starting-late-in-its-file)
-33. [Memory of the remux](#memory-of-the-remux)
-34. [Files of a concat holding packets before their start](#files-of-a-concat-holding-packets-before-their-start)
-35. [A declared frame rate against the frames' own](#a-declared-frame-rate-against-the-frames-own)
-36. [CRF against constant QP](#crf-against-constant-qp)
-37. [A lossless HEVC master against FFV1](#a-lossless-hevc-master-against-ffv1)
-38. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
-39. [PQ sources and the HDR models](#pq-sources-and-the-hdr-models)
-40. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
-41. [Chroma locations](#chroma-locations)
+24. [The processes sptenc starts: priorities, windows, signals](#the-processes-sptenc-starts-priorities-windows-signals)
+25. [Concurrent segments with a CPU encoder](#concurrent-segments-with-a-cpu-encoder)
+26. [VMAF scores from one run to the next](#vmaf-scores-from-one-run-to-the-next)
+27. [Hardware decoding against the software decode](#hardware-decoding-against-the-software-decode)
+28. [Segment durations at the concat](#segment-durations-at-the-concat)
+29. [A source cut between two keyframes at the remux](#a-source-cut-between-two-keyframes-at-the-remux)
+30. [The start of a file at the remux](#the-start-of-a-file-at-the-remux)
+31. [Audio Matroska can not hold](#audio-matroska-can-not-hold)
+32. [Audio starting late in its file](#audio-starting-late-in-its-file)
+33. [A video starting late in its file](#a-video-starting-late-in-its-file)
+34. [Memory of the remux](#memory-of-the-remux)
+35. [Block durations of the remuxed video](#block-durations-of-the-remuxed-video)
+36. [Covers and the streams ffmpeg maps](#covers-and-the-streams-ffmpeg-maps)
+37. [Files of a concat holding packets before their start](#files-of-a-concat-holding-packets-before-their-start)
+38. [A declared frame rate against the frames' own](#a-declared-frame-rate-against-the-frames-own)
+39. [Error lines of counting a source off the frame grid](#error-lines-of-counting-a-source-off-the-frame-grid)
+40. [CRF against constant QP](#crf-against-constant-qp)
+41. [A lossless HEVC master against FFV1](#a-lossless-hevc-master-against-ffv1)
+42. [The weight of the cache's seed](#the-weight-of-the-caches-seed)
+43. [PQ sources and the HDR models](#pq-sources-and-the-hdr-models)
+44. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
+45. [Chroma locations](#chroma-locations)
 
 ## Setup
 
 - **Machines:** AMD Ryzen 9 9950X3D (16 cores, 32 threads), NVIDIA RTX 5090, Linux under WSL2 on Windows, ffmpeg n9.0.2 with libvmaf f85a8536 (a September 2026 build), for every run but those whose section names another machine: `hevc_vaapi`'s, on an Intel Core i7-14700T and its integrated GPU (Linux, iHD driver 26.3.2, ffmpeg n9.0.2; see [Encoders](#encoders) and [Two encodes at once](#two-encodes-at-once)), and those on an Apple M4 Max, VideoToolbox's (see [VideoToolbox](#videotoolbox)) and the runs of [Segments of one frame](#segments-of-one-frame) but its `av1_nvenc` run, [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes), [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property), [Pre-split segments holding their video at another index](#pre-split-segments-holding-their-video-at-another-index), [Files of a concat differing in a property](#files-of-a-concat-differing-in-a-property), [The same sizes on an Apple M4 Max](#the-same-sizes-on-an-apple-m4-max), [Scene detectors per shot](#scene-detectors-per-shot), [NEON, Apple M4 Max](#neon-apple-m4-max), the arm64 part of [Fused multiply-adds, on both machines](#fused-multiply-adds-on-both-machines), the second machine's runs in [TransNetV2's threads](#transnetv2s-threads) and [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs), [The counts through a hardware decoder](#the-counts-through-a-hardware-decoder) of [Frames of a pre-split directory against the original file](#frames-of-a-pre-split-directory-against-the-original-file) and [darwin/arm64, 2026-12-15, twice per case](#darwinarm64-2026-12-15-twice-per-case) of [Children of a sptenc killed without notice](#children-of-a-sptenc-killed-without-notice).
 - **Contents:** two 8-bit 1080p Blu-ray remuxes at 23.976 fps. A 26 min anime episode with dark gradients (37,393 frames, cut in 163 segments at threshold 8.0055) and a 101 min live-action film (145,397 frames, 225 segments at threshold 10), both by `scdet` with the 5 s minimum segment length, sptenc's defaults at the time (both since removed: see [Scene detectors per shot](#scene-detectors-per-shot)). Every run of a content on the first machine encoded the very same segments; the runs on the other machines cut the episode from its source, with builds cutting a few segments differently, and are compared on the segments cut the same way. Source files of 4.04 and 23.77 GiB, lossless FFV1 masters of 14.29 and 59.30 GiB (33.0 and 35.2 GiB per hour). A third content, another live-action film, serves the comparison of the scene detectors only (see [Scene detectors per shot](#scene-detectors-per-shot)).
-- **Runs:** `hevc_nvenc` with `-C 6` (in [Encoders](#encoders), `libx265` with `-C 3`, `hevc_vaapi` and `hevc_videotoolbox` with `-C 2`), a cold cache for each run (an empty cache directory), a harmonic mean gate unless said otherwise. sptenc v0.1.0 for the v0 runs, development builds of v0.2.0 for the others. NVENC ran with its adaptive quantization on, which sptenc has since turned off, except in the runs labeled AQ off (see [NVENC adaptive quantization](#nvenc-adaptive-quantization)). The NVENC encodes made by sptenc before 2026-12-24 ran with `-rc-lookahead 32`, which every NVENC encode of sptenc had from its first NVENC support (2026-09-04) and which it has since dropped (see [NVENC lookahead](#nvenc-lookahead)).
+- **Runs:** `hevc_nvenc` with `-C 6` (in [Encoders](#encoders), `libx265` with `-C 3`, `hevc_vaapi` and `hevc_videotoolbox` with `-C 2`), a cold cache for each run (an empty cache directory), a harmonic mean gate unless said otherwise. sptenc v0.1.0 for the v0 runs, development builds of v0.2.0 for the others. NVENC ran with its adaptive quantization on, which sptenc has since turned off, except in the runs labeled AQ off (see [NVENC adaptive quantization](#nvenc-adaptive-quantization)). The NVENC encodes made by sptenc before 2026-12-24 ran with `-rc-lookahead 32`, as those of today do for every source but a PQ one (see [NVENC lookahead](#nvenc-lookahead)).
 - **Scores of the outputs:** each output scored against its source (or its lossless master, the same pictures), the whole file at once, then split back into its segments.
 - **Durations** of the encode runs are wall clock times, read from the timestamps of the logs. The Linux kernel of the first machine had its clock tick adjusted, running from 3% slow to 10% fast depending on the day, and every duration measured on it ran with it, the ones sptenc prints included: only the timestamps follow the host's clock.
 
@@ -399,6 +403,10 @@ That penalty is most of the QP v1 costs against v0 behind the same gate (the v1 
 
 That banding bends the curve of the original score. A 9 s dark scene of the film (source CAMBI 14.0) scores 91.8 against itself, its encodes less banded by CAMBI's measure (9.5 at QP 0, 7.1 at QP 9, 3.5 at QP 20) and scoring above it: a peak of 94.05 at QP 4, 93.65 at QP 0. The search at 93 kept QP 9, where v0 had been satisfied at QP 20 with a stream 15 times smaller.
 
+That curve replayed with the mock encoder of `core`'s tests, gating the original score: a gate above the peak ends as a best effort at the lowest QP, whose score is under the peak's; a gate between the score of QP 0 and the peak ends so from a cold start (QPs 26, 13, 0), though QPs 1 to 6 pass, and at QP 6 from a seed of 21 ± 3.
+
+Adding back to the original score what the source loses against itself does not repair it, as an offset or as a ratio, per segment or per frame: the encode has already shed most of the source's banding, so the corrected score came 4 to 6 points too high at the QPs a gate lands on, passed 100 at low QPs, and kept the peak. Per frame moved the worst frame and not the pooled score (within 0.1 of per segment).
+
 Sampled every 2 QPs from 0 to 40 on 20 segments of both contents (self-scores from 93.5 to 100), fidelity never rose with the QP and is 99.94 to 100 at QP 0. The original score rose on 15 of them, by up to 0.41.
 
 ### Added banding at the QPs the VMAF search picked
@@ -655,6 +663,14 @@ What these runs do not settle:
 - Why the reference of the 8-bit-among-10-bit run shows the previous segment's picture at frame 34 where the reverse case's is corrupt, and why that reverse case printed no decoder line at all, was not established.
 - Whether a mislabelled range or matrix looks wrong in a real player: only the PSNR between the two readings and pictures of a saturated test pattern on one display were looked at.
 
+### The average frame rate short MP4 segments declare
+
+What holding every segment of a directory to the check of a source's declared rates (`r_frame_rate` against `avg_frame_rate`, within 1e-3 fps) would refuse: `encode` makes it on the first segment alone. On darwin/arm64, ffmpeg 9.1; the files were not kept.
+
+- **Two MP4 segments** at 24000/1001 fps and a timescale of 12800, of 24 and 12 frames, were refused: `declares 24000/1001 fps where its average is 153600/6407 fps`. Without the check on every segment the same directory completed, its 36 frames 41 and 42 ms apart, and the measured durations of the segments' frames spread over one tick, 0.078 ms.
+- **Where that average comes from:** it is 24 × 12800 / 12814, a track of 12,814 ticks, where 24 frames last 12,812.8. The two rates are 0.0022453 fps apart on 24 frames; the same error over 120 frames is 4.491e-4 fps, under the check's bound (computed).
+- **At a timescale of 1000**, a segment of 7 frames was refused the same way.
+
 ### Pre-split segments declaring another chroma location
 
 What `encode` did with a pre-split directory whose second segment holds its chroma at another location than the two others, and declares it, before it compared the location. Run on 2026-12-25.
@@ -689,6 +705,8 @@ Luma is the same in every pairing (36.67, 36.73 and 36.60 dB on the odd third): 
 The final VMAF and its tags, fidelity: control `SPTENC_VMAF_RESULT_MIN=92.063484`, `HMEAN=94.045182`, `MEAN=94.056966`; center among left 91.653694, 93.994308, 94.00691; top left among left 90.448119, 93.927037, 93.939366. The odd third of the final pass is within 0.28 of that segment's own pass per frame in the master build's three runs alike (9.0.2's not compared): the reference and the encodes declaring the same location, nothing is converted, and the scores are those of the odd segment's own pictures.
 
 What these runs do not settle: synthetic segments, one encoder, one machine, one run per case and build; the odd segment second, never first or last; 4:2:0 alone (4:2:2 and 4:4:0 not run); "read as declared" is the master build's scaler, a player's upsampling was not run.
+
+libvmaf scored a pair of the same pictures labelled `left` and `center` 100 at 320×192: the chroma features of the v1 models (SpEED) read 0 at that size, so the pair says nothing of what VMAF sees of the chroma (see [VMAF across two locations](#vmaf-across-two-locations) for one that does).
 
 ### Pre-split segments differing in their codec headers
 
@@ -1109,7 +1127,7 @@ ffmpeg 9.0.2 gave the same outcome on the 25 directories run with it, H.264, HEV
 | HEVC, `hevc_nvenc`: none, 3 (middle), 5 (each); `libkvazaar` with GOPs of 4, 8, 16 and none; both and `libx265` mixed | 0, 1, 2, 15 |
 | MPEG-2, `-bf` 0, 1, 2, 4 and 16; MPEG-4 Part 2, 0, 1, 2 and 4; VVC, `libvvenc` | 1; 0, 1; 1 |
 
-8,373 merges with ffmpeg's master build and 5,414 with 9.0.2 (24000/1001 alone): every picture on its time in each, and the pictures of the files in their order but in 297 and 198 of them, which hold a file cut from an open GOP. MPEG-4 Part 2 files with B-frames and without are refused for their codec headers, whichever comes first; merged by a build without that refusal, each picture is on its time. `libxvid` files with B-frames are refused, their second picture coming 120 ms after the first at 25 fps. The VVC files, whose keyframes come 23 pictures after the first one shown, had their first frame at 292 ms with the decoding times put back 16 frames.
+8,373 merges with ffmpeg's master build and 5,414 with 9.0.2 (24000/1001 alone): every picture on its time in each, and the pictures of the files in their order but in 297 and 198 of them, which hold a file cut from an open GOP. MPEG-4 Part 2 files with B-frames and without are refused for their codec headers, whichever comes first; merged by a build without that refusal, each picture is on its time. `libxvid` files with B-frames are refused, their second picture coming 120 ms after the first at 25 fps. The VVC files, whose keyframes come 23 pictures after the first one shown, had their first frame at 292 ms with the decoding times put back 16 frames; a plain `ffmpeg -c copy` of such a file into Matroska gives 47 of its 48 frames.
 
 **The copies into MP4.** Files of 1 to 60 frames in Matroska, each stream-copied into MP4, declared another frame rate than theirs at up to 14 frames at 24000/1001 (24/1, 145/6), 8 at 24, 14 at 30000/1001, 18 at 30 and 16 at 60000/1001 fps, at no length at 25 and 50 (60 files per rate): `concat` refuses those for their frame rate. Longer ones merged right at 24000/1001, 24, 25 and 50 fps.
 
@@ -1366,7 +1384,7 @@ The shots of every per-shot figure above are TransNetV2's own cuts. On 2026-12-0
   - `scdet` only: the markers of `scdet` with no TransNetV2 cut scoring 0.3 or more within 2 frames, 12 rows on the film, 6 on the episode.
   - Controls: frames 24 frames or more away from any boundary of either list, 10 on the film, 6 on the episode.
 - **Rows:** 8 consecutive frames, N−4 to N+3, as tiles of 320×180 pixels side by side, the boundary at N falling on the line between tiles 4 and 5 (N the first frame of the new scene, where sptenc cuts). A row could be opened at full width; no playback. Every frame shown was checked to be the right one: the CRC of each of the 880 frames equals the CRC of the same frame in a full decode from the start.
-- **Labels:** one of four per row, a hard cut at the line, a gradual transition (fade, dissolve, wipe), no cut, and unsure or a cut elsewhere in the row. One labeller, the owner, the rows shuffled within each content under opaque ids. The question, as stated to the labeller during the check: whether the picture breaks at the line (a shot boundary), not whether the scene changes. One row where the camera does not change but the picture is entirely replaced within one frame was labelled a hard cut on that basis.
+- **Labels:** one of four per row, a hard cut at the line, a gradual transition (fade, dissolve, wipe), no cut, and unsure or a cut elsewhere in the row. One labeller, the maintainer, the rows shuffled within each content under opaque ids. The question, as stated to the labeller during the check: whether the picture breaks at the line (a shot boundary), not whether the scene changes. One row where the camera does not change but the picture is entirely replaced within one frame was labelled a hard cut on that basis.
 - **Excluded:** one control, at frame 5 of the film (its row shows frames 1 to 8, all black: nothing to judge), labelled unsure: 109 rows scored.
 
 | Stratum | Film: population, rows scored | Episode: population, rows scored |
@@ -1430,7 +1448,7 @@ What they do not settle:
 - 6 to 12 rows per band and content: on the film one row of the band from 0.7 to 0.9 stands for 67.5 cuts (810 for 12 rows), and moves the share at 0.5 or more by about four points between the two passes.
 - The second pass is not blind.
 - A stratified sample: the pooled tables are not rates over the detections, only the weighted ones are.
-- Misses are barely sampled: only where `scdet` marked something TransNetV2 scored under 0.3 (18 rows, one real boundary in the second pass) and in the 15 controls. A cut both detectors miss is not sampled. On recall, the source remains the seedvr2x study cited in AGENTS.md.
+- Misses are barely sampled: only where `scdet` marked something TransNetV2 scored under 0.3 (18 rows, one real boundary in the second pass) and in the 15 controls. A cut both detectors miss is not sampled. On recall, the source remains the seedvr2x study cited in the comment of `SceneThresholdDefault` (`pipeline/detector.go`).
 - The two contents of this section, and TransNetV2 through its Python stand-in.
 
 The frames shown, the sampling key, the frame checks and both lists of labels are kept with the raw files of the runs, outside the repository.
@@ -1803,7 +1821,7 @@ What they do not settle:
 
 ## Children of a sptenc killed without notice
 
-What becomes of the processes sptenc started when sptenc itself is killed without a chance to end them (see [The processes sptenc starts end with it](AGENTS.md#the-processes-sptenc-starts-end-with-it)). Two parts, each with its own machine, date, commands and run count: the Linux and Windows runs of 2026-12-09, which compare sptenc with a control built without the mechanism, and the darwin runs of 2026-12-15, which have no control, `childprocess` doing nothing on darwin.
+What becomes of the processes sptenc started when sptenc itself is killed without a chance to end them (see the package doc of [`childprocess`](childprocess/childprocess.go)). Two parts, each with its own machine, date, commands and run count: the Linux and Windows runs of 2026-12-09, which compare sptenc with a control built without the mechanism, and the darwin runs of 2026-12-15, which have no control, `childprocess` doing nothing on darwin.
 
 ### Linux and Windows, 2026-12-09, once per case
 
@@ -1845,9 +1863,9 @@ On darwin `childprocess` does nothing (`childprocess/childprocess_other.go`), so
 
 What the master's orphan wrote: 22,282,240 bytes at the kill and 73,138,176 bytes 5.039 s after it, 48.5 MiB while its parent did not exist; the second run 27,525,120 then 87,293,952 bytes, whose orphan the script killed at +5 s. The first run's was left on purpose: it was read still running 30.168 s after the kill with 197,132,288 bytes written, and the `kill -9` sent by hand then stopped it, the file settling at 197,394,432 bytes. So no run let a master's orphan end by itself, and how far it would have gone is arithmetic, not a measurement. Nothing of the step was left afterwards.
 
-What the encode's orphan wrote: the whole encode of its segment, 4,127,337 bytes, 240 frames of a 240-frame segment, the same byte size in both runs, a sound HEVC file ffprobe reads as `hevc`, 1280×720, `yuv420p10le`, 10.010000 s. In run A it was the only descendant sptenc had at the instant of the kill, and the machine-wide listing of every ffmpeg, ffprobe, mkvpropedit and sptenc, made at each of that run's readings and once in run B, held that one process and nothing beside it while it lived, and nothing at all once it had ended; run B's 0.25 s polls read the orphan's PID alone. The run's working directory was left whole under its scratch `--tmp-dir`: the six FFV1 masters sptenc had announced as 122.41 MiB (128,352,511 bytes) and that encode beside them, where the same `encode` stopped by SIGINT or SIGTERM had removed that directory itself and left its scratch `--tmp-dir` empty (see [The processes sptenc starts end with it](AGENTS.md#the-processes-sptenc-starts-end-with-it)).
+What the encode's orphan wrote: the whole encode of its segment, 4,127,337 bytes, 240 frames of a 240-frame segment, the same byte size in both runs, a sound HEVC file ffprobe reads as `hevc`, 1280×720, `yuv420p10le`, 10.010000 s. In run A it was the only descendant sptenc had at the instant of the kill, and the machine-wide listing of every ffmpeg, ffprobe, mkvpropedit and sptenc, made at each of that run's readings and once in run B, held that one process and nothing beside it while it lived, and nothing at all once it had ended; run B's 0.25 s polls read the orphan's PID alone. The run's working directory was left whole under its scratch `--tmp-dir`: the six FFV1 masters sptenc had announced as 122.41 MiB (128,352,511 bytes) and that encode beside them, where the same `encode` stopped by SIGINT or SIGTERM had removed that directory itself and left its scratch `--tmp-dir` empty (see [Stops and failures](cmd/sptenc/README.md#stops-and-failures)).
 
-So an orphan runs until the work it holds is done: the encode's was one segment and it was over in under 8 s, the master's was 45,000 frames and had not ended at 30.168 s. Why the master's ffmpeg tolerates the loss of the reader of its progress pipe, where the feed's ffmpeg, whose output *is* a pipe to sptenc, dies within one poll of the same loss, was not determined; the contrast between a muxer write to a file and a progress write to a pipe is a likely explanation and not a fact of these runs.
+So an orphan runs until the work it holds is done: the encode's was one segment and it was over in under 8 s, the master's was 45,000 frames and had not ended at 30.168 s. The master's ffmpeg outlives the reader of its progress pipe because ffmpeg ignores SIGPIPE and writes its progress whether the write succeeds or not (read in its sources, not traced in these runs); the feed's ffmpeg, whose output *is* a pipe to sptenc, dies within one poll of the same loss.
 
 What they do not settle:
 - One machine, one macOS, one ffmpeg build, one kill signal (SIGKILL), two runs of each case, every child killed over at one moment of its own command.
@@ -1856,6 +1874,34 @@ What they do not settle:
 - The two delays of the encode's orphan are a hand transcription: a locale bug of the driver truncated them in the run's own metadata file, and the corrected values come from the note beside it.
 - Nothing timed: the machine was not verified idle, no run was alternated with another, and no figure here is a speed.
 - A kill during an `encode` was run with `-C 1`, the default, so the one encode in flight is the whole of what survived; several workers encoding at once was not run.
+
+## The processes sptenc starts: priorities, windows, signals
+
+What the processes sptenc starts run at, show and leave when sptenc is asked to stop. A kill without notice is in the section above.
+
+### Their priorities
+
+- **darwin/arm64**, on 2026-12-06: the Apple M4 Max, synthetic clips, every process listed with `ps` each 65 to 100 ms.
+  - Three detections (`split --list-scenes`): the TransNetV2 process and the feed's ffmpeg at nice 19 in every sample from the first (609 and 595 samples in the first detection), sptenc at 0.
+  - Two encodes with `hevc_videotoolbox`: 148 long ffmpeg processes at 19, 10 of them seen at 0 in their first sample and at 19 in the next; 95 ffprobe processes and the 7 preflight probes of VMAF at 0; mkvpropedit's version check at 0 and its statistics run at 19 (started through a script writing its own nice value). A process shorter than a sample may not have been seen.
+  - Under `nice -n 19`, `split --list-scenes` ended with status 0 and printed no failure of the priority call.
+- **linux/amd64**, on 2026-12-09: a `libx265` encode listed once while it ran, its 68 threads at nice 19.
+- **windows/amd64**, on 2026-12-09 (Windows 10.0.26300, the Ryzen 9 9950X3D): during a detection, sptenc in the Normal class and the TransNetV2 process in the Idle one. The class of ffmpeg and of mkvpropedit was not read.
+
+### The console windows on Windows
+
+On 2026-12-14, Windows 10.0.26300, Windows Terminal the default terminal. A machine whose default is the console host was not run.
+
+- **A window per process.** A GUI program (built with `-H=windowsgui`) importing `ffmpeg` opened a Windows Terminal window at every `ffmpeg.CountFrames` of a 1080p clip of 2,160 frames, and none with the flag `CREATE_NO_WINDOW` `childprocess` gives every start (top-level windows listed every 20 ms, two runs each way).
+- **What the flag costs:** `ffmpeg -version` in 29.5 ms with it, 22.0 to 22.2 ms without (medians of 40 alternated runs each way, twice).
+- **The output of a child** given a handle of its parent's console is lost with the flag, its status still 0: `ffmpeg -version` writing to such a console left no text in it. Through a pipe it is whole.
+- **Stopping.** `CTRL_C_EVENT` and `CTRL_BREAK_EVENT` sent to sptenc during the detection of `split --list-scenes`, during the master of `encode` (once each) and during its first `libx265` encode (three times each), with the flag and without: status 1, 11 to 32 ms after the event, and no process of sptenc left 10 ms after its end. `concurrency-check`, which handles no signal, interrupted during an encode: no ffmpeg left 1 s after its end, both ways. A key pressed in a terminal, and a console closed, were not run.
+- **The results** did not change with the flag: the same lines from `split --list-scenes --debug`, the same MD5 of the video of an `encode` with `libx265`.
+
+### A run stopped by a signal
+
+- **An encode**, on 2026-12-15: a built sptenc given a signal during its first `libx265` encode, SIGINT, SIGTERM and SIGQUIT on linux/amd64, SIGINT and SIGTERM on darwin/arm64 (the M4 Max, macOS 27.2.1, ffmpeg 9.1). Standard error held one line, `Interrupted: interrupt signal received` for SIGINT; status 1, no output file, the working directory removed. With `--debug` the error the run stopped on followed, and the directory was kept and said so. SIGQUIT was not run on darwin, nor a Ctrl+C typed in a terminal, which on Unix reaches the children too.
+- **A detection**, on darwin/arm64, one run each: SIGINT sent to the process group of sptenc, SIGINT and SIGTERM sent to sptenc alone. Status 1, the cancellation printed, and sptenc, the TransNetV2 process and ffmpeg gone when looked at 3 s later.
 
 ## Concurrent segments with a CPU encoder
 
@@ -1901,15 +1947,39 @@ On 2026-09-25, on the RTX 5090 of the first machine, ffmpeg 9.0.2: a clip of eac
 
 Not recorded: the length and size of the clips, and whether the PSNR was taken per frame or over a clip.
 
+### Hardware decoded inputs of a VMAF pass
+
+A hardware decoder hands its pictures in a layout of its own (`p010le`, `nv12`), which libvmaf does not take. Left to ffmpeg, that input is converted into the format of the other one. The final VMAF of `hevc_nvenc` encodes decoded by NVDEC, before sptenc repacked them into the format of a software decode, against the passes of the search:
+
+| Source | What was compared | Fidelity, per frame | Banding added, mean, NVDEC | Software |
+|---|---|---|---|---|
+| 8-bit 4:2:0 | the encodes reduced to 8 bits | within 0.03 of the search | 0.68 | 0.46 |
+| 4:4:4, full range | the encodes brought to 4:4:4 and full range | up to 1.61 from the search | 0.67 | 0.18 |
+
+Repacked, the final VMAF equals the search frame by frame. The clips and the date are not recorded.
+
 ## Segment durations at the concat
 
 Before the concat list stated every segment's duration, on 2026-09-22, on the first machine: the output of an `encode` of the episode with `libx265` (the build not recorded; 37,393 frames at 24000/1001 fps, 163 segments), its video timestamps compared with the source's. They drifted at the segment boundaries, 0.284 ms per boundary on average and flat inside each segment, up to 46 ms at the end: the video ended 46 ms behind the audio. The source's own timestamps were exact. Counting the frames of the merged file, ffmpeg's null muxer printed `non monotonically increasing dts` on frames 13,561 to 14,471.
 
 Reproduced on a synthetic clip at 24000/1001 fps cut in 7 segments: 3 ms at its end. With the duration lines, the same clip stayed within 1 ms of its source on every frame, without accumulating, and the null muxer printed nothing.
 
+### A master against its source
+
+How far the frames of a master lie from those of its Matroska source, whose timestamps are rounded to the millisecond, by which tool wrote it. On 2026-12-27, the first machine, ffmpeg's master build `N-130592-g2f9b44c128-20261223`, mkvmerge v82.0: 20 s of `testsrc2` at 320x180, H.264 from `libx264` and HEVC from `libx265`; `sptenc master`, then the presentation timestamps of the packets of both files (`pts_time`), sorted and compared.
+
+| Source, in Matroska | 24000/1001 fps (480 frames) | 30000/1001 (600) | 60000/1001 (1,199) |
+|---|---|---|---|
+| Written by ffmpeg from MP4 | 0 | 0 | −1 ms on 20 |
+| By mkvmerge from MP4 | 0 | +1 ms on 3 | −1 ms on 20 |
+| By mkvmerge from MPEG-TS | 0 | 0 | −1 ms on 20 |
+| By mkvmerge from the raw stream, H.264 or HEVC (`--default-duration`) | **+1 ms on 20** (frames 12, 36, 60…) | **+1 ms on 20** (15, 45, 75…) | 0 |
+
+From a raw stream mkvmerge times the frames itself, from a duration in whole nanoseconds: the frames that fall on half a millisecond, one in 24 at 24000/1001 fps, come just under it and are rounded down, where the master rounds them up. At 60000/1001 fps the master is numbered at `19001/317`, what Matroska makes of that rate, which puts those same frames, one in 60, just under the half.
+
 ## A source cut between two keyframes at the remux
 
-Where `encode` places the video of a source whose video starts on packets that decode to no frame against its audio, with the gap of the original's video counted from its first packet (ffprobe's `start_time`, sptenc up to `0560782`), from its first frame decoded for every video (the variant: a first version of the change, which the change restricts), and from its first frame decoded only where its first packet is not a keyframe (the change after `0560782`): see "The remux delays the new video by the gap of the original's" in AGENTS.md.
+Where `encode` places the video of a source whose video starts on packets that decode to no frame against its audio, with the gap of the original's video counted from its first packet (ffprobe's `start_time`, sptenc up to `0560782`), from its first frame decoded for every video (the variant: a first version of the change, which the change restricts), and from its first frame decoded only where its first packet is not a keyframe (the change after `0560782`): see [When the video starts](ffmpeg/README.md#when-the-video-starts).
 
 - **Machine:** the first one of [Setup](#setup) (AMD Ryzen 9 9950X3D, Linux under WSL2), ffmpeg's master build `N-130592-g2f9b44c128-20261223`, on 2026-12-25.
 - **sptenc:** built from `0560782`, from the variant and from the change (`go build ./cmd/sptenc`), `encode -e libx265` at the default settings, scratch cache and temporary directories, the default decoding (no hardware decoder: no `-hwaccel` in the `--debug` command lines).
@@ -1928,7 +1998,7 @@ The MPEG-PS cut's first frame has no timestamp of its own (`ffprobe -show_entrie
 
 The new video given to `remux` is read the same way: the Matroska cut's video copied without its first 3 packets (`noise=drop=lt(n\,3)`), given as the new video of that cut, came out up to 125.21 ms early (125.466 ms in MPEG-TS, `ffmpeg.TestRemuxSwapVideoCutBeforeKeyframe` read with the first packet); counted from its first frame, −0.13 to +0.83 ms, 40 frames of 120 beyond half a millisecond, that copy being Matroska at 1/1000, its frames the source's rounded to the millisecond from its own start, 26.66 ms after the source's.
 
-Outputs of sources starting on a keyframe, from `0560782` and the variant, `ffmpeg -map 0 -c copy -f framemd5` diffed: the same packets for a Matroska source whose video starts 21 ms after its AAC audio (427 packets), one whose video starts 123 ms after its AC-3 audio (332), the same in MP4 (332), an MP4 source whose edit list starts its B-frames at 0 (427), an MP4 cut by an input seek to its 11th frame (`-ss 0.417083`), its edit list flagging the 10 packets before it to be discarded (417), the source itself in Matroska and in MPEG-TS (427 each), and a pre-split directory whose original's video starts 123 ms after its audio (332). ffmpeg's MP4 demuxer starts the video of an edit list at the edit, so the start ffprobe gives there is the first frame shown. Two MP4 cuts were refused by both builds as of a variable frame rate, and not compared, each by another check (read again on a clip made with the 6 s source's settings, see [Files of a concat holding packets before their start](#files-of-a-concat-holding-packets-before-their-start), and "VFR is rejected before encoding" in AGENTS.md). The H.264 cut's packets copied into MP4 (`-copyinkf`; ffmpeg wrote an edit list, an empty edit of 157.26 ms then the media from 83.42 ms) declare `24000/1001` and an average of `13200000/542209`, its 132 samples over the sum of their durations, the MP4 muxer having given its first three samples a duration of one tick (`ffprobe -v trace`: `sample_count=3, sample_duration=1`), the packets of the Matroska cut carrying no decoding timestamp: refused by the declared check before anything is counted, where its frames last 41.70 to 41.71 ms. A cut by an input seek to 0.4 s (`-ss 0.4 -i src.mkv -c copy`) declares `24000/1001` and `14400000/600601`, the same rate, and is refused by the measured check once its 135 frames are counted (`frames last from 17.08ms to 41.71ms`): its edit list starts at a media time of 0.48342 s, inside a frame, which ffmpeg shows for 17.08 ms.
+Outputs of sources starting on a keyframe, from `0560782` and the variant, `ffmpeg -map 0 -c copy -f framemd5` diffed: the same packets for a Matroska source whose video starts 21 ms after its AAC audio (427 packets), one whose video starts 123 ms after its AC-3 audio (332), the same in MP4 (332), an MP4 source whose edit list starts its B-frames at 0 (427), an MP4 cut by an input seek to its 11th frame (`-ss 0.417083`), its edit list flagging the 10 packets before it to be discarded (417), the source itself in Matroska and in MPEG-TS (427 each), and a pre-split directory whose original's video starts 123 ms after its audio (332). ffmpeg's MP4 demuxer starts the video of an edit list at the edit, so the start ffprobe gives there is the first frame shown. Two MP4 cuts were refused by both builds as of a variable frame rate, and not compared, each by another check (read again on a clip made with the 6 s source's settings, see [Files of a concat holding packets before their start](#files-of-a-concat-holding-packets-before-their-start), and [Constant frame rate only](cmd/sptenc/README.md#constant-frame-rate-only)). The H.264 cut's packets copied into MP4 (`-copyinkf`; ffmpeg wrote an edit list, an empty edit of 157.26 ms then the media from 83.42 ms) declare `24000/1001` and an average of `13200000/542209`, its 132 samples over the sum of their durations, the MP4 muxer having given its first three samples a duration of one tick (`ffprobe -v trace`: `sample_count=3, sample_duration=1`), the packets of the Matroska cut carrying no decoding timestamp: refused by the declared check before anything is counted, where its frames last 41.70 to 41.71 ms. A cut by an input seek to 0.4 s (`-ss 0.4 -i src.mkv -c copy`) declares `24000/1001` and `14400000/600601`, the same rate, and is refused by the measured check once its 135 frames are counted (`frames last from 17.08ms to 41.71ms`): its edit list starts at a media time of 0.48342 s, inside a frame, which ffmpeg shows for 17.08 ms.
 
 **Sources starting on a keyframe.** The variant read the first frame of every video; the change reads it only where the first video packet is not flagged as a keyframe (`ffprobe -select_streams V:0 -show_entries packet=flags -read_intervals %+#1`). The flag, on the sources of this section: on the first packet of 17 sources starting on a keyframe (the three AVI clips below, the 6 s source in Matroska and in MPEG-TS, Matroska and MP4 sources whose video starts 123 ms after their AC-3 audio, MP4 sources whose edit list starts their B-frames at 0 and starts a cut at its 11th frame, an MP4 source without an edit list, the MPEG-2 source cut without `-copyinkf`, H.264 and libx265 sources with open GOPs, a source whose video comes from RGB pictures, MP4 sources holding a cover before and after their video, and a libx265 stream copied from its second keyframe, a CRA picture, its 21 first packets dropped (`noise=drop=lt(n\,21)`), its leading pictures after it, whose start ffprobe gives at 1.001 s, its first frame's), and on none of the 7 cuts (the four above, the H.264 open-GOP source cut the same way, and two AVI cuts below).
 
@@ -1947,9 +2017,15 @@ The other sources starting on a keyframe, `0560782` against the change, `ffmpeg 
 
 What the read of the first frame costs: `-frames:v 1` on the frame counter's decode, three runs each, on 30 s of 1080p 10-bit HEVC (`libx265 -preset ultrafast`, a keyframe every 240 frames, AAC audio), and on that clip copied from 3 s with `-copyinkf`, its first frame 7.01 s after its first packet: 0.04 to 0.08 s and 0.07 to 0.10 s (`/usr/bin/time`, 103 to 104 MB and 150 to 157 MB of resident memory), where decoding the whole cut took 0.31 s. Those durations come from the clock of this machine, which runs skewed (see [Setup](#setup)): indicative.
 
+**With NVDEC**, the first frames of the H.264 cuts in Matroska and in MPEG-TS came at the times of a software decode (601 ms and 1995.678 ms), and an `encode --nvdec` of the HEVC cut within half a millisecond of its source (−0.46 to +0.50 ms), by hand.
+
+**The decoder's error lines** on the packets that decode to no frame are printed at every count of such a source: `encode --debug` prints 216 `ERROR:` lines for the MPEG-TS cut and 120 for the HEVC one, 36 and 24 of them from that read of the first frame.
+
+**The MP4 cut remuxed into Matroska.** The H.264 cut whose packets were copied into MP4, above, remuxed into Matroska declares `29579/1215` for both of its rates, the average of the MP4 file. Its master, numbered at that rate, ended at 5.463 s where the source has 5.538 s: 75 ms, more than half a frame, which the check of [A declared frame rate against the frames' own](#a-declared-frame-rate-against-the-frames-own) refuses (that file was not run through it).
+
 ## The start of a file at the remux
 
-Where the `remux` command and `encode` place the video against the streams kept of an original that starts with a stream they leave out, before and with the second output holding that start: see "The remux maps the stream each file starts with" in AGENTS.md.
+Where the `remux` command and `encode` place the video against the streams kept of an original that starts with a stream they leave out, before and with the second output holding that start: see [The remux](ffmpeg/README.md#the-remux).
 
 - **Machine:** the first one of [Setup](#setup) (AMD Ryzen 9 9950X3D, Linux under WSL2), ffmpeg's master build `N-130592-g2f9b44c128-20261223` and 9.0.2 (`n9.0.2-22-g46d8f462ee-20261001`), on 2026-12-26.
 - **Content:** 3 s of `testsrc2` at 320x180 and 24000/1001 fps (H.264 with two B-frames, MPEG-2 in MPEG-PS and AVI, Theora in Ogg), AC-3 or MP2 audio (Vorbis in Ogg), one packet of DVB subtitles, teletext or raw bytes, each stream moved by `-itsoffset` and copied into the container. The new video: the 72 frames alone, H.264 in Matroska, from 0.
@@ -1977,7 +2053,7 @@ What the second output reads: a MOV file of ProRes and AC-3 whose video starts f
 
 ## Audio Matroska can not hold
 
-What ffmpeg's Matroska muxer refuses to copy, and what the conversion of the remux keeps of it: see "The remux converts the audio Matroska can not hold, and looks for the audio starting late" in AGENTS.md.
+What ffmpeg's Matroska muxer refuses to copy, and what the conversion of the remux keeps of it: see [The streams it takes](ffmpeg/README.md#the-streams-it-takes).
 
 - **Machine:** the first one of [Setup](#setup) (AMD Ryzen 9 9950X3D, Linux under WSL2), ffmpeg's master build `N-130592-g2f9b44c128-20261223` and 9.0.2 (`n9.0.2-22-g46d8f462ee-20261001`), on 2026-12-26.
 - **Content:** synthetic audio ffmpeg encodes, in MOV, MP4, MPEG-TS, M2TS, MPEG-PS, AVI, MXF, NUT, WTV, ASF and FLV files beside a video (FLV in part); and a MOV file whose PCM sample entry was rewritten to 78 other names, for the codecs ffmpeg does not write.
@@ -1997,6 +2073,8 @@ What ffmpeg's Matroska muxer refuses to copy, and what the conversion of the rem
 Refused the same way by both builds (`No wav codec tag found`), as are the planar, the unsigned and the 64-bit big-endian PCM of a NUT file. In AVI, MXF, WTV, ASF and FLV nothing else was refused by both; 9.0.2 names no codec for the Opus of an AVI, a WTV or an ASF file, and refuses it. Copied by both, among others: AC-3, E-AC-3, DTS, TrueHD, AAC, MP1, MP2, MP3, Opus, AMR, Speex, mu-law and A-law, PCM of 16, 24 and 32 bits in both byte orders.
 
 FLAC kept the channel layout of every `pcm_bluray` and `pcm_dvd` track (3.0, 4.0, quad(side), 5.0(side), 5.1(side), 7.0, 7.1); as little-endian PCM in Matroska none was declared. A track starting 0.5 s after the video with a hole of 1 s kept both, as FLAC and as PCM.
+
+**The size of the FLAC blocks.** A FLAC track gets the blocks of the packets it is made from, 360 samples for ffmpeg's M2TS: 30% larger than with blocks of 4608 on 3 s of tones. Blocks of 4608 (`asetnsamples`) put 36 ms of sound on the wrong side of a hole of 1 s.
 
 ## Audio starting late in its file
 
@@ -2063,9 +2141,43 @@ The peak of the largest process of `remux` (`/usr/bin/time`), same machine, file
 
 Other ways, on a film of 120 s with fonts, 369 MB before: `-max_interleave_delta` at ffmpeg's 10 s and nothing else, 78 to 81 MB, the video written up to 110 s after the audio of its time, with 37 lines of `Starting new cluster due to timestamp`. On 120 s beside 131 MB of PCM audio, a subtitle at 1 s alone: 492 MB with no limit, 70, 147 and 263 MB with 10, 30 and 60 s, the video up to 108, 88 and 58 s behind.
 
+What reading the tracks apart needs to put every line and packet in its place, and what stays:
+- **The end of a line.** Given to the muxer in place of its presentation time, up to the output which puts both back. ffmpeg counts a stream up to the end of its last packet: without it, the lines shown during a sign of some minutes were written after it, up to 17 s late.
+- **The delay of the video in whole seconds, given on its input.** On the output alone, a video starting 17 s late was read 17 s too soon and written up to 7.4 s away.
+- **The time of the read:** on originals of up to 445 MB in the page cache, the remux took no longer in all than without it.
+- **Left as it is:** an MPEG-TS file made of two joined ones. An audio track read apart, holding less than the others of the first one, has its part of the second 16 s early, and a hole of 20 s in it is closed. Without the read apart both come out worse, with packets on one timestamp.
+- **The order of the packets**, the times right, is worse on a few shapes: beside a lone audio track starting 60 s in, the last subtitle line, at 20 s, was written after 30 s more of a video at 20 Mb/s (9.0.2; the master build when the output was read slowly; not with the audio 8, 12 or 30 s in, nor at 2 Mb/s); one of two audio tracks starting after the end of everything else, up to 15 s; and a new video file of two videos, one ending early, given to `remux`, 100 s.
+
+## Block durations of the remuxed video
+
+What Matroska block durations the remux writes on the video, copying the packets of the merged encodes with their durations, and with their durations left to the frame rate (what `encode` does: see [How long its frames last](ffmpeg/README.md#how-long-its-frames-last)). On 2026-12-25, the first machine, ffmpeg's master build `N-130592-g2f9b44c128-20261223` and 9.0.2.
+
+- **Content:** a 3 s clip of two scenes, 72 frames at 24000/1001 fps, with FLAC audio, with AAC audio, and with its video 123 ms after its audio, encoded with `libx265`. The track declares a default duration of 41.708333 ms.
+- **Read with** `mkvinfo -v`, ffprobe and `-f framemd5`.
+
+| The video's packets | Master build | 9.0.2 |
+|---|---|---|
+| Copied with their durations, the original holding audio | 72 block durations of 42 ms, longer by 1 ms than the gap to the next frame on 21 of 71 | none |
+| The same, the video copied alone | none | not run |
+| Durations from the rate | none (with AAC, one, on the last audio packet) | none |
+
+- **Where they come from:** the segments, the encodes and their merge held none, and mkvpropedit added none. A plain `-c copy` of the merge with the original's FLAC wrote the 72.
+- **What else changes:** nothing in the timestamps, sizes and flags of the packets, video and audio. The video is on the timestamps of the source's master, and within −0.46 to +0.50 ms of the source whose video starts late. With the block durations the track ends 0.29 ms later: the Segment Duration, the DURATION tag mkvpropedit writes (3.003000000 s against 3.002708333) and MediaInfo's duration follow. With 9.0.2 the durations from the rate change the Segment Duration alone, 3.003 s for 3.002.
+- **What reads them:** ffmpeg decodes 72 frames one step apart with `-fps_mode` `cfr`, `vfr` and `passthrough`, both ways. ffplay times a frame by the gap to the next, and the muxer writes no cue duration for video (both read). mkvmerge writes the block durations again, from the timestamps.
+- **The video carrying HDR10+**, as mkvmerge muxes it: 42 block durations on 144 frames at 24000/1001 fps. A plain copy with the original's audio wrote 144 with the master build, the output of `encode` holds none.
+
+What they do not settle: no effect on a viewer was looked for in a player: mpv, VLC, LAV and hardware players were not run. The `remux` command keeps the durations of the file it is given, the 72 above for the merged encodes; a file of a variable frame rate was not run.
+
+## Covers and the streams ffmpeg maps
+
+On 2026-12-24, the first machine, ffmpeg's master build `N-130592-g2f9b44c128-20261223` and 9.0.2, the same figures but where said.
+
+- **A cover listed first.** 4 s of 480x270 H.264 with AAC audio and a PNG cover, its MP4 listing the cover before the video: `-map 0:v:0` decodes 1 frame, the cover, and `-map 0:V:0` the 96 of the video; `[0:v]` against `[0:V:0]` in a filter graph the same; `-select_streams V:0` gives ffprobe the H.264 stream.
+- **Covers mapped by a stream copy into Matroska** come out as video tracks and move the output: a Matroska original holding a PNG cover, a JPEG one and a font, mapped whole, gave an output whose every stream starts at 0.042 s (0.041 s with 9.0.2), the covers written as `png` and `mjpeg` tracks, against 0 with the covers left out (`-0:v`). `-disposition attached_pic` given to both changed nothing.
+
 ## Files of a concat holding packets before their start
 
-What the `concat` command gives files whose videos start at different times after their files, hold packets presented before their start or are cut inside a picture: see "The concat list states every segment's duration, and the concat snaps the timestamps" and "The concat command refuses files that do not declare the same video, and writes their video alone" in AGENTS.md.
+What the `concat` command gives files whose videos start at different times after their files, hold packets presented before their start or are cut inside a picture: see [Putting segments back together](ffmpeg/README.md#putting-segments-back-together) and [The concat command](cmd/sptenc/README.md#the-concat-command).
 
 - **Machine:** the first one of [Setup](#setup) (AMD Ryzen 9 9950X3D, Linux under WSL2), ffmpeg's master build `N-130592-g2f9b44c128-20261223`, and 9.0.2 (`n9.0.2-22-g46d8f462ee-20261001`) where a line says so, on 2026-12-26.
 - **sptenc:** two builds, merging the same directories. *Before* places a file by the time its video starts after its file, puts the frames on one grid only where every video starts as long after its file, and refuses MP4 cuts by how long they show their first picture. *After* gives each file the place its first frame needs, through the durations of the list, puts every merge on the frame grid and reads it back.
@@ -2118,7 +2230,7 @@ Before, the merges left off the grid without two frames on one timestamp had fra
 
 **Leading pictures one tick apart, packets hidden at the end, several edits.**
 - *Leading pictures one tick apart.* ffmpeg writes into MP4 the leading pictures of an open-GOP HEVC CRA picture it has no timestamp for one tick apart, hidden by the edit list: 6 s of noise encoded by libx265 (`keyint=24:min-keyint=24:scenecut=0`) and cut by `-ss 1.303` before the input with `-c copy -t 0.45` holds three of them at 1, 2 and 3 ticks of 1/16000. Merged after the clip whole, 143 frames decoded where the two files show 158, status 0. `concat` refuses it, its pictures up to more than a frame off.
-- *Packets hidden at the end.* An edit list ending before the media has the mov demuxer read the packets after its end up to the next keyframe (and one more where the pictures are reordered) and flag them discarded (`mov_fix_index`, libavformat/mov.c of 9.0.2), and the stream copy writes them: 6 s of H.264 with two B-frames, its edit list rewritten to end at 2.000 s, 73 packets, 25 of them after its 48 pictures; merged before the clip and after it, 217 frames where the two files show 192. Of 17,423 synthetic MP4 files read, only those trimmed so held such a packet.
+- *Packets hidden at the end.* An edit list ending before the media has the mov demuxer read the packets after its end up to the next keyframe (and one more where the pictures are reordered) and flag them discarded (`mov_fix_index`, libavformat/mov.c of 9.0.2), and the stream copy writes them: 6 s of H.264 with two B-frames, its edit list rewritten to end at 2.000 s, 73 packets, 25 of them after its 48 pictures; merged before the clip and after it, 217 frames where the two files show 192. Ended at 2.000 to 2.060 s, 217 to 241 frames where they show 192 to 194. Of 17,423 synthetic MP4 files read, only those trimmed so held such a packet.
 - *Several edits.* Each edit moves the packets it shows by its own time: the clip whose edit list shows its first 3.003 s twice lists them twice. Two contiguous edits, and an empty edit before one, move every packet by one time and merge right. One time moved every packet but the first presented one on 1,662 MP4 files of one edit.
 
 **Pictures the edit list hides before the first one shown** are written: an MP4 cut from 0.4588 s holds 144 packets, 11 of them hidden, and merges with the clip into 288 frames, each on its frame, as `ffmpeg -c copy` of that cut into Matroska gives 144.
@@ -2131,7 +2243,7 @@ Before, the merges left off the grid without two frames on one timestamp had fra
 
 ## A declared frame rate against the frames' own
 
-How far from its own time numbering the frames of a constant source at the rate it declares (`r_frame_rate`, the rate the master numbers them at) puts the last of them: the durations sptenc's frame count measures (`ffmpeg.CountFrames`, decoded in software) added up, less as many frames at the declared rate, positive when the frames last longer, the numbered ones then ending early. Half a frame is the bound `encode`, `master` and `split` refuse beyond, a Matroska approximation of a usual rate (`29011/242`, `19001/317`), within 2e-6 of it, compared as the usual rate it stands for (see "VFR is rejected before encoding" in AGENTS.md). The tables give the drift against the declared rate, as measured before that reading was decided.
+How far from its own time numbering the frames of a constant source at the rate it declares (`r_frame_rate`, the rate the master numbers them at) puts the last of them: the durations sptenc's frame count measures (`ffmpeg.CountFrames`, decoded in software) added up, less as many frames at the declared rate, positive when the frames last longer, the numbered ones then ending early. Half a frame is the bound `encode`, `master` and `split` refuse beyond, a Matroska approximation of a usual rate (`29011/242`, `19001/317`), within 2e-6 of it, compared as the usual rate it stands for (see [Constant frame rate only](cmd/sptenc/README.md#constant-frame-rate-only)). The tables give the drift against the declared rate, as measured before that reading was decided.
 
 - **Machine:** the first one of [Setup](#setup) (AMD Ryzen 9 9950X3D, Linux under WSL2), ffmpeg's master build `N-130592-g2f9b44c128-20261223`, MKVToolNix v82.0, on 2026-12-26.
 - **sptenc:** built before the change and with it (`go build ./cmd/sptenc`); the drift read by a program calling `ffmpeg.GetStreamsInfos` and `ffmpeg.CountFrames` of the change.
@@ -2178,7 +2290,20 @@ The refused file: 5 s of `testsrc2` at 320x180 and 24000/1001 fps, `libx264 -g 2
 
 An MP4 cut of a Matroska file: the libx264 file above without `-r`, copied from 0.5 s with its packets before the first keyframe (`-map 0 -ss 0.5 -c copy -copyinkf`), then into MP4, declares `24000/1001` and an average of `3200000/133467`, and that MP4 remuxed into Matroska by ffmpeg declares `27932/1165` for both rates: its 96 frames drift −11 µs; numbered at that rate, 2 h of such frames would end 17.5 ms late, half a frame after 2.38 h (computed). `27932/1165` is 2.43e-6 from `24000/1001`, beyond the 2e-6 within which the check reads a declared rate as a usual one: it is compared as declared, and refused beyond 2.38 h.
 
+A source whose rate varies: 1 s at 24 fps joined to 1 s at 30 fps is refused in MP4 on the rates it declares (`30/1` and `27/1`), in Matroska, which declares one rate, once its frames are counted (33 to 67 ms).
+
 Outputs of `encode -e libx265` by the build before and the change, scratch cache and temporary directories, the default decoding, `ffmpeg -map 0 -c copy -f framemd5` diffed: the same packets for 4 s of `testsrc2` at 320x192 as `libx264 -g 24 -bf 2` with AAC audio in Matroska (270 packets), its copies into MP4 and MPEG-TS and the MP4 remuxed by mkvmerge (270 each), FFV1 at 60000/1001 in Matroska (`19001/317`, 240), that video joined to a FLAC audio 123 ms before it (413), MPEG-4 Part 2 (`-bf 2`) with PCM audio in AVI (269), and MPEG-2 (`-bf 2`) at 25 fps with MP2 audio in MPEG-TS (254).
+
+## Error lines of counting a source off the frame grid
+
+The frame count keeps the timestamps of the frames, whose durations it measures (see [Frames numbered by their index](ffmpeg/README.md#frames-numbered-by-their-index)). On a source whose frames lie half a frame off the grid, ffmpeg's null muxer prints a line for each tick two of them share (`non monotonically increasing dts`). A synthetic PQ source of 144 frames at 24000/1001 fps, its video 20.7 ms after its audio, `libx265`, ffmpeg's master build of 2026-12:
+
+| `encode` of | Lines | Where |
+|---|---|---|
+| the file | 42 | the count of the source |
+| a pre-split directory of three segments of 48 frames cut from it, their timestamps kept, with or without their audio | 168 | 42 the original file, 14 each segment, 42 the merge of the segments, 42 the output |
+
+Status 0 and the counts right each time. The encodes are on the grid and print none.
 
 ## CRF against constant QP
 
@@ -2189,7 +2314,7 @@ Evaluated on 2026-09-21, at sptenc's presets (`libx265` slow, `libsvtav1` preset
 | `libx265` | −7% to +49%, the +49% on grain |
 | `libsvtav1` | −19% to 0% |
 
-On one of the clips, temporal noise everywhere, CRF made no difference. With `libx265`, CRF was found as deterministic as the QP (the same value, the same file), its VMAF falling as it rose (on which clips is not recorded).
+On one of the clips, temporal noise everywhere, CRF made no difference; on a static one its gain was large (the figure not recorded): a single clip can show either. With `libx265`, CRF was found as deterministic as the QP (the same value, the same file), its VMAF falling as it rose (on which clips is not recorded).
 
 ## A lossless HEVC master against FFV1
 

@@ -142,7 +142,7 @@ sptenc is organized into subcommands. Run `sptenc <command> --help` for detailed
 
 ## Installation
 
-Standalone binaries for Windows (amd64, arm64), Linux (amd64, arm64) and macOS (arm64) are available on the [releases page](https://github.com/hekmon/sptenc/releases).
+Standalone binaries for Windows (amd64, arm64), Linux (amd64, arm64) and macOS (arm64) are available on the [releases page](https://github.com/hekmon/sptenc/releases). From the sources, with Go 1.27 or newer: `go build ./cmd/sptenc` in a clone of the repository.
 
 **External Dependencies:**
 - `ffmpeg` - built with `libvmaf` **3.2.0 or newer**, the first release with the VMAF v1 models, and with `libx265` (or another supported encoder). Availability:
@@ -152,7 +152,7 @@ Standalone binaries for Windows (amd64, arm64), Linux (amd64, arm64) and macOS (
   - HDR10 (PQ) sources need more, which no release has yet: Netflix's HDR models are in libvmaf's master branch, and only ffmpeg's master branch hands libvmaf the colours of the frames they need. They run with an ffmpeg built from its master from commit 58584087 (2026-10-27) on, with a libvmaf carrying the HDR models, built with zimg; `sptenc check` says whether yours runs them. Every PQ output declares a content light level, the source's, or measured on its pictures before the search when the source declares none, so a PQ source is encoded with `libx265`, `hevc_nvenc` or `libsvtav1`, the encoders measured to keep the static metadata on every keyframe (see [HDR sources](MANUAL.md#hdr-sources)).
 - `ffprobe` - bundled with ffmpeg
 - `mkvpropedit` - from [MKVToolNix](https://mkvtoolnix.download/)
-- Optional, to keep the Dolby Vision of a source: [`dovi_tool`](https://github.com/quietvoid/dovi_tool) 2.3.5 or newer, and `mkvmerge` and `mkvextract`, from MKVToolNix too. To keep its HDR10+: [`hdr10plus_tool`](https://github.com/quietvoid/hdr10plus_tool) 1.7.2 or newer, and the same `mkvmerge` and `mkvextract`. Without them its Dolby Vision or its HDR10+ is dropped, as before, and the run says so (see [HDR sources](MANUAL.md#hdr-sources)).
+- Optional, to keep the Dolby Vision of a source: [`dovi_tool`](https://github.com/quietvoid/dovi_tool) 2.3.5 or newer, and `mkvmerge` and `mkvextract`, from MKVToolNix too. To keep its HDR10+: [`hdr10plus_tool`](https://github.com/quietvoid/hdr10plus_tool) 1.7.2 or newer, and the same `mkvmerge` and `mkvextract`. Without them its Dolby Vision or its HDR10+ is dropped, and the run says so (see [HDR sources](MANUAL.md#hdr-sources)).
 
 On Windows, `winget install Gyan.FFmpeg` installs gyan.dev's latest ffmpeg, 9.1 with libvmaf at the time of writing, and puts `ffmpeg` and `ffprobe` in the `PATH`; `winget install MoritzBunkus.MKVToolNix` installs MKVToolNix, whose installer puts `mkvpropedit` in `C:\Program Files\MKVToolNix` and not in the `PATH`: sptenc looks there when the `PATH` holds none.
 
