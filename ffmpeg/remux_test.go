@@ -376,7 +376,8 @@ func TestRemuxVideoDelayArgs(t *testing.T) {
 // TestRemuxVideoDelayKeepsMissingTimestamps runs the options delaying the video of a remux, a
 // filter in front of them taking the presentation timestamp off every packet: the delay must leave
 // a missing timestamp missing, and the muxer refuse it, as it refuses a file whose packets have
-// none. Without the comparison with NOPTS, the delay added to it gives a number.
+// none. Without the comparison with NOPTS, the delay added to it gives a number. The options clearing
+// the durations without a delay are run the same way.
 func TestRemuxVideoDelayKeepsMissingTimestamps(t *testing.T) {
 	if _, err := exec.LookPath(FFMPEGBinary); err != nil {
 		t.Skipf("%s not found: %s", FFMPEGBinary, err)
@@ -525,7 +526,8 @@ func TestRemuxSwapVideoDurationsFromRate(t *testing.T) {
 // together: every stream of the output must have the timestamps it has in the original, once the
 // original is brought to 0 as ffmpeg brings any input file, the video included, within half the
 // tick of the coarsest time base the stream went through. It came out at 0 whatever the original
-// before, 123 ms early against the audio in the first two cases.
+// before, 123 ms early against the audio in the first two cases. In two cases the new video carries a
+// cover: the output holds its video alone, from 0.
 func TestRemuxSwapVideoOffset(t *testing.T) {
 	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
 		if _, err := exec.LookPath(bin); err != nil {
@@ -765,7 +767,8 @@ func TestRemuxSwapVideoOffset(t *testing.T) {
 // DataStreamsLeftOut told the original's data stream and nothing more; an original holding none
 // does not call it. With the data streams copied, the three failed ("Only audio, video, and
 // subtitles are supported for Matroska.", and for the MPEG-TS file a tag incompatible with the
-// output codec), each leaving an output ffprobe can not read.
+// output codec), each leaving an output ffprobe can not read. A data track of another kind in an MP4
+// file (the gpmd of a GoPro) can not be made with ffmpeg alone: not run.
 func TestRemuxSwapVideoLeavesOutDataStreams(t *testing.T) {
 	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
 		if _, err := exec.LookPath(bin); err != nil {
@@ -868,7 +871,7 @@ func TestRemuxSwapVideoRemovesWhatItLeft(t *testing.T) {
 // keeps -c:s copy, a converted one gets -c:s:<n> srt after it, <n> counting the subtitle streams of
 // the output, which are the original's in their order without those left out, and a stream left out
 // gets -map -0:<index>, whatever sits between them (audio, data). An original that could not be
-// probed copies every subtitle, as before.
+// probed copies every subtitle.
 func TestRemuxSubtitleArgs(t *testing.T) {
 	subtitle := func(index int, codec CodecName) *FFProbeBinaryStream {
 		return &FFProbeBinaryStream{Index: index, CodecName: codec, CodecType: "subtitle"}

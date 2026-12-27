@@ -141,7 +141,8 @@ type PacketMetadataConfig struct {
 // parse: it prints "Failed to read access unit from packet" and drops it, ffmpeg ending with status
 // 0, and the count fails as it did without -copyinkf (62 packets listed, 51 read, 11 dropped, on
 // two libx265 streams of other SAO, weighted prediction and picture order count settings joined by
-// mkvmerge, which declared the second one's parameter sets, cut 30 packets in).
+// mkvmerge, which declared the second one's parameter sets, cut 30 packets in). Reading them would
+// take the parameter sets they were coded with, which the file does not declare.
 func ReadPacketMetadata(ctx context.Context, config PacketMetadataConfig) (packets []PacketMetadata, teeErrs []error, err error) {
 	if config.Path == "" {
 		return nil, nil, errors.New("input path can not be empty")

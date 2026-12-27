@@ -10,10 +10,10 @@ import (
 //
 // # WHY A FRAME INDEX ON TOP OF A TIME
 //
-// A boundary used to be a time only, and the video was cut at that time. It is wrong as soon as
-// detection and cut do not run on the same file, which is the case of encode: scenes are detected
-// on the original file (to benefit from hardware decoding) while the cut is done on the lossless
-// master. These two files do not share the same timeline:
+// Cutting the video at the time of a boundary is wrong as soon as detection and cut do not run on
+// the same file, which is the case of encode: scenes are detected on the original file (to benefit
+// from hardware decoding) while the cut is done on the lossless master. These two files do not
+// share the same timeline:
 //   - the master only holds the video stream, so ffmpeg makes it start at 0. In the original file
 //     the video stream can start after the audio (usual with MP4 or TS sources): every cut was
 //     then late by that offset, a constant number of frames.

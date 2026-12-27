@@ -191,7 +191,8 @@ func RemuxSwapVideo(ctx context.Context, config RemuxSwapVideoConfig) (err error
 		// where the pictures of each video start, the first frame it decodes to: see
 		// RemuxVideoOffset, WHY FROM THE FIRST FRAME DECODED. Decoded in software, no hardware
 		// decoder given: the time read is the timestamp of the first frame's packet, which any
-		// decoder carries over to the frame, and a read of a few frames needs no device set up.
+		// decoder carries over to the frame, and a read of a few frames needs no device set up (the
+		// remux command has none to give).
 		for _, file := range []struct {
 			path, name string
 			stats      *FFProbeStats
@@ -463,6 +464,11 @@ const (
 // mov_text (94213) is not supported.", exit status 218; for a DVB teletext stream of an MPEG-TS
 // file, "Tag [6][0][0][0] incompatible with output codec id '94215'", exit status 183), which failed
 // the remux, and encode after its whole search.
+//
+// It is a list of what is copied, and not of what is refused: a codec missing from it is converted or
+// left out, with a line naming it, where one missing from a list of refusals would fail the remux.
+// subrip, ass, text and webvtt were copied by 9.0.2 and by its master build of 2026-12 (N-130592),
+// whose own table was not read.
 var matroskaSubtitleCodecs = map[CodecName]bool{
 	"subrip":             true, // S_TEXT/UTF8
 	"text":               true, // S_TEXT/UTF8, S_TEXT/ASCII
@@ -499,6 +505,11 @@ var matroskaSubtitleCodecs = map[CodecName]bool{
 // video container ffmpeg writes holds them as such (a microdvd stream written into MPEG-TS came
 // back as a data stream; MP4, MOV and NUT refused it, AVI too): they are left out by the same rule,
 // not run.
+//
+// An ffmpeg built with libzvbi has a decoder for dvb_teletext: neither build here was (9.0.2 failed
+// on opening the SubRip encoder, exit status 183). webvtt in an MP4 file (wvtt) could not be made,
+// ffmpeg's muxers refusing it, and the MOV demuxer of 9.0.2 does not name it: such a stream has no
+// codec name, and is left out (read, not run).
 var subRipSubtitleCodecs = map[CodecName]bool{
 	"mov_text": true,
 	"eia_608":  true,
@@ -519,13 +530,14 @@ func RemuxSubtitle(stream *FFProbeBinaryStream) RemuxSubtitleAction {
 }
 
 // remuxSubtitleArgs returns the options RemuxSwapVideo gives ffmpeg for the subtitle streams of the
-// original file, given its streams: the maps leaving out those no conversion keeps (-map -0:<index>,
-// to follow -map 0), and the codecs (-c:s copy, then -c:s:<n> srt for each stream converted), with
-// the streams converted and those left out. The <n> of -c:s:<n> counts the subtitle streams of the
-// output, which are the original's in their order, those left out not counted: the video of the
-// output comes from the new video file alone (1:V). The later option wins over -c:s copy for the
-// stream it names (an ASS stream named so came out SubRip, its neighbours copied, both builds).
-// Given no streams, every subtitle is copied, as before the original could be probed.
+// original file, given its streams: the maps leaving out those no conversion keeps (-map
+// -0:<index>, to follow -map 0), and the codecs (-c:s copy, then -c:s:<n> srt for each stream
+// converted), with the streams converted and those left out. The <n> of -c:s:<n> counts the
+// subtitle streams of the output, which are the original's in their order, those left out not
+// counted: the video of the output comes from the new video file alone (1:V). The later option wins
+// over -c:s copy for the stream it names (an ASS stream named so came out SubRip, its neighbours
+// copied, both builds). Given no streams, every subtitle is copied: the original could not be
+// probed.
 func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, toSubRip, leftOut []*FFProbeBinaryStream) {
 	codecs = []string{"-c:s", "copy"}
 	n := 0
@@ -552,7 +564,7 @@ func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, t
 // files: how long after the start of its file the first frame of the original's video is
 // presented, minus the same for the new video (FFProbeStats.StreamFirstFrameInFile). RemuxSwapVideo
 // reads the first frame (FirstFrameTime) of each video whose first packet is not a keyframe
-// (VideoStartsOnKeyframe); a probe whose first frame was not read, a video starting on a keyframe
+// (readFirstPacket); a probe whose first frame was not read, a video starting on a keyframe
 // among them, gives the start of its video, its first packet: the time ffmpeg gives the first frame
 // of a video starting on a keyframe can be a guess, as for AVI (see WHY ONLY A STREAM NOT STARTING
 // ON A KEYFRAME).
@@ -562,14 +574,13 @@ func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, t
 // ffmpeg brings every input file to 0: it takes the start of the file, the one of its earliest
 // stream, off every timestamp of the file. A video starting after its file keeps that gap against
 // the other streams of the same file, and the video of another file does not: the merged encodes
-// are video only, their video landed at 0, next to audio and subtitles whose own video started
+// are video only, their video would land at 0, next to audio and subtitles whose own video started
 // later. A source whose video starts 123 ms after its audio (a 288 frames clip at 23.976 fps, H.264
-// and AC-3 in Matroska) came out with every frame early against the audio by the whole gap: 122
+// and AC-3 in Matroska) comes out so with every frame early against the audio by the whole gap: 122
 // to 123 ms from the remux command given its master, 123 ms from encode, on the file and on a
-// pre-split directory, and from batchsearch. Delayed by the gap (then -itsoffset on the new video
-// file alone), the video of those outputs has the timestamps of the source's, frame by frame, and
-// their other streams did not move (checked packet by packet, with two audio tracks and
-// subtitles as well).
+// pre-split directory. Delayed by the gap, the video of those outputs has the timestamps of the
+// source's, frame by frame, and their other streams did not move (checked packet by packet, with
+// two audio tracks and subtitles as well).
 //
 // # WHY FROM THE FIRST FRAME DECODED
 //
@@ -598,21 +609,23 @@ func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, t
 // # WHY ONLY A STREAM NOT STARTING ON A KEYFRAME
 //
 // The first frame is read only for a video whose first packet is not flagged as a keyframe
-// (VideoStartsOnKeyframe): a video starting on one is placed from its first packet, as it was
-// before the read. A keyframe is where a decoder starts, so such a video decodes to a frame from its
-// first packet on, and the start ffprobe gives it is its first picture's: the read would only
-// repeat it, or replace it with a guess. AVI records no presentation timestamp, and ffmpeg gives
-// the first frame of an AVI file a time guessed from the reordering: 83.417 ms for H.264 with two
-// B-frames at 23.976 fps (the master build of 2026-12 and 9.0.2 alike), 41.708 ms for MPEG-4 Part 2
-// with B-frames, where the video starts with its audio at 0. A clip whose frame 48 flashes as its
-// audio starts a tone, 2002 ms in, written to AVI so: read from that frame, the output of encode
-// (libx265) had the flash 83.42 ms after the tone with H.264, and 18.73 ms after it with MPEG-4 Part
-// 2 and MP3 audio; placed from the first packet, 0 ms and 22.98 ms before it (the MP3's own delay),
-// the same packets as before the read. Keying the read on timestamps was tried and rejected: a
-// first packet without a presentation timestamp is no sign of a cut (AVI records none, ffmpeg
-// deducing some: none of the 144 packets of the H.264 clip, 95 of the 144 of the MPEG-4 Part 2
-// one, its first packet not among them; MPEG-PS left 39 of 122 without one in a stream starting
-// on a keyframe), and a cut in MPEG-PS starts on packets that carry one.
+// (readFirstPacket; VideoStartsOnKeyframe says why that flag): a video starting on one is placed
+// from its first packet. A keyframe is where a decoder starts, so such a video decodes to a frame
+// from its first packet on, and the start ffprobe gives it is its first picture's: the read would
+// only repeat it, or replace it with a guess. AVI records no presentation timestamp, and ffmpeg
+// gives the first frame of an AVI file a time guessed from the reordering: 83.417 ms for H.264 with
+// two B-frames at 23.976 fps (the master build of 2026-12 and 9.0.2 alike), 41.708 ms for MPEG-4
+// Part 2 with B-frames, where the video starts with its audio at 0. A clip whose frame 48 flashes
+// as its audio starts a tone, 2002 ms in, written to AVI so: read from that frame, the output of
+// encode (libx265) had the flash 83.42 ms after the tone with H.264, and 18.73 ms after it with
+// MPEG-4 Part 2 and MP3 audio; placed from the first packet, 0 ms and 22.98 ms before it (the MP3's
+// own delay). Keying the read on timestamps was tried and rejected: a first packet without a
+// presentation timestamp is no sign of a cut (AVI records none, ffmpeg deducing some: none of the
+// 144 packets of the H.264 clip, 95 of the 144 of the MPEG-4 Part 2 one, its first packet not among
+// them; MPEG-PS left 39 of 122 without one in a stream starting on a keyframe), and a cut in
+// MPEG-PS starts on packets that carry one. Two rules were run, on the first packet and on the
+// first 64: one left the MPEG-PS cut 584 ms early, the other read the MPEG-4 Part 2 AVI file from
+// its guess.
 //
 // Measured with ffprobe (-show_entries packet=flags -read_intervals %+#1): the first video packet
 // was flagged as a keyframe in every one of 17 sources starting on one (H.264, HEVC, MPEG-2 and
@@ -636,7 +649,13 @@ func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, t
 // alone, and the RASL NAL units of a cut rewritten as RADL by hand gave a non-conforming stream
 // whose first frame ffmpeg still gave as the CRA picture. A possible check, not run: read the
 // first frame too where one of the first packets after the keyframe (the first 8, say) carries a
-// presentation timestamp below the keyframe's.
+// presentation timestamp below the keyframe's, at the cost of one frame decoded for every stream
+// starting on a keyframe followed by leading pictures.
+//
+// The read of a cut prints the lines the decoder logs on the packets that decode to no frame
+// ("non-existing PPS 0 referenced", "no frame!"), as every count of such a source does: 216 error
+// lines from encode with --debug on the MPEG-TS cut above, 180 without that read. They are left as
+// they are: those packets are damaged as far as a decoder can tell.
 //
 // # WHY THE DELAY IS ADDED IN MICROSECONDS
 //
@@ -665,6 +684,11 @@ func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, t
 // encode of a pre-split directory and the remux command given delays of +123 ms, +0.5 ms,
 // -500 ms and 0, and with the master build the remux command given +123 ms, -500 ms and 0.
 //
+// Setting the output's clock to the millisecond instead (the muxer's -timestamp_scale) was rejected:
+// ffmpeg 9.0.2 refuses the option (exit status 8), and the master build then rounds the original's
+// audio to it (the first packets of a FLAC stream at 0, 21 and 43 ms, where the original has them at
+// 0, 21.33 and 42.67).
+//
 // # WHY THE GAP IS READ THAT WAY
 //
 //   - The start of the video minus the start of the file, not the start of the video alone: a
@@ -687,12 +711,12 @@ func remuxSubtitleArgs(streams []*FFProbeBinaryStream) (maps, codecs []string, t
 //     and the audio keeps its own gap, both being timestamps of the original, once ffmpeg counts
 //     the file from its start, which it does not by itself for every container (see remuxStartArgs).
 //   - A file that does not tell where it starts or where its video does (ffprobe's N/A) can not be
-//     compared: no delay, as before.
+//     compared: no delay.
 //   - A video starting too late for ffprobe to meet a packet of it, which it gives the start of the file:
 //     RemuxSwapVideo gives it the time of its first packet (FFProbeStats.startFromPacket). A Matroska
 //     one starting 8 s after its audio came out 8 s early.
 //   - A first frame that could not be read (ffmpeg failed, said by RemuxSwapVideo's RuntimeError)
-//     or holds no timestamp: the start of that video, its first packet, as before.
+//     or holds no timestamp: the start of that video, its first packet.
 //   - The output can be no closer to the original than its clock and the new video's allow. On a
 //     clock of 10 µs (the master build's output holding audio) the frames of merged encodes come
 //     within half a millisecond of the original's, their own rounding. On the millisecond (9.0.2,
@@ -744,8 +768,9 @@ func remuxKeeps(stream *FFProbeBinaryStream) bool {
 // 24000/1001 in MPEG-TS whose AC-3 audio starts 494.667 ms after its video: every frame 494.667 ms
 // late, from the remux command and from encode, status 0; 489.978 ms in MPEG-PS with MP2 audio, and
 // the gap to the first of the streams kept where a stream left out starts the file (a data stream,
-// or the video before teletext subtitles). With that stream mapped, 0.003 ms at most, the clocks'
-// rounding, with ffmpeg 9.0.2 and its master build of 2026-12 (N-130592) alike.
+// or the video before teletext subtitles). With that stream mapped, 0.003 ms at most with ffmpeg's
+// master build of 2026-12 (N-130592) and 0.333 ms with 9.0.2, the rounding of their clocks
+// (BENCHMARKS.md, The start of a file at the remux).
 //
 // The new video file is held the same way: its video alone is mapped, and an MPEG-TS file whose
 // audio starts first would have its video counted from the video, where its gap is counted from the
@@ -787,8 +812,10 @@ func remuxKeeps(stream *FFProbeBinaryStream) bool {
 //     video too, which it skips when nothing maps it (60.4 MB of a 65.7 MB ProRes file, 7.1 MB
 //     without): no probe tells that the start of such a file needs no holding.
 //   - An audio stream of an MPEG-TS file silent for more than 10 s, its packets missing, comes out
-//     without that hole, as before: ffmpeg takes it for a jump of the timestamps (its
-//     -dts_delta_threshold), and closes it so reading the whole file too.
+//     without that hole: ffmpeg takes it for a jump of the timestamps (its -dts_delta_threshold),
+//     and closes it so reading the whole file too.
+//   - No other command does this, nor needs it: the others read the video alone, concat and the
+//     pre-split directories take Matroska and MP4, and a cover is a picture without a time.
 //
 // audioLeftOut are the audio streams of the original the output does not hold.
 func remuxStartArgs(original, newVideo FFProbeStats, audioLeftOut ...*FFProbeBinaryStream) (args []string) {
@@ -836,18 +863,17 @@ var remuxNoOutput = []string{"-c", "copy", "-t", "0", "-f", "null", "-"}
 
 // remuxVideoDelayArgs returns the output options RemuxSwapVideo gives the video of the output to
 // delay it by offset (see RemuxVideoOffset, WHY THE DELAY IS ADDED IN MICROSECONDS), and to clear
-// the durations of its packets when clearDurations is set (see WHY THE DURATIONS ARE CLEARED).
-// None for a delay of 0 and durations kept, which leaves the command as it was before the delay
-// existed: the stream copy hands the setts bitstream filter the timestamps in microseconds
-// (-time_base), the precision of the delay (FFProbeStats.StreamFirstFrameInFile), setts adds the delay
-// there, and the muxer rounds the sum once to its own clock. Without a delay the timestamps are
-// handed through as they are, setts given the identity, its pts and dts both written: a setts
-// given neither sets both to its ts expression, the dts, which moved the presentation timestamps
-// of the merged encodes onto their decode timestamps and the audio 83 ms against them (ffmpeg's
-// master build of 2026-12, N-130592, with duration=0 alone). A missing timestamp (NOPTS) is kept
-// missing: ffmpeg's rescaling of a packet keeps it (av_packet_rescale_ts), and the expression does
-// not compute with it. The expressions are quoted, their commas separating the filters of a
-// bitstream filter list otherwise.
+// the durations of its packets when clearDurations is set (see WHY THE DURATIONS ARE CLEARED). None
+// for a delay of 0 and durations kept. For a delay, the stream copy hands the setts bitstream
+// filter the timestamps in microseconds (-time_base), the precision of the delay
+// (FFProbeStats.StreamFirstFrameInFile), setts adds the delay there, and the muxer rounds the sum
+// once to its own clock. Without a delay the timestamps are handed through as they are, setts given
+// the identity, its pts and dts both written: a setts given neither sets both to its ts expression,
+// the dts, which moved the presentation timestamps of the merged encodes onto their decode
+// timestamps and the audio 83 ms against them (ffmpeg's master build of 2026-12, N-130592, with
+// duration=0 alone). A missing timestamp (NOPTS) is kept missing: ffmpeg's rescaling of a packet
+// keeps it (av_packet_rescale_ts), and the expression does not compute with it. The expressions are
+// quoted, their commas separating the filters of a bitstream filter list otherwise.
 //
 // # WHY THE DURATIONS ARE CLEARED
 //
@@ -864,7 +890,11 @@ var remuxNoOutput = []string{"-c", "copy", "-t", "0", "-f", "null", "-"}
 // A duration of 0 is filled by libavformat with one frame at the stream's average frame rate on
 // the output's clock (mux.c, guess_pkt_duration), the rate the muxer writes the default duration
 // from: 4171, no block duration written, the track's default duration standing for every frame,
-// as on the millisecond.
+// as on the millisecond. (Read in libavformat of 9.0.2 and of a master of 2026-12 which is not
+// exactly N-130592; what they do was checked with both builds.)
+//
+// Rejected: writing the duration of a frame computed from the rate, in microseconds. It gave the same
+// packets, and the caller would have to give the rate.
 func remuxVideoDelayArgs(offset time.Duration, clearDurations bool) []string {
 	microseconds := offset.Round(time.Microsecond).Microseconds()
 	var duration string
@@ -921,14 +951,14 @@ func remuxVideoDelayArgs(offset time.Duration, clearDurations bool) []string {
 //
 // # EDGE CASES
 //
-//   - The new video declares no range: the original's is declared, as before. ffprobe reports the
-//     range of the container, else the one of the stream, so it takes a stream without any range
-//     in a container without any, such as H.264 without video signal type (HEVC without it is
-//     read as limited range, its default, and AV1 always carries one). The encodes of the master
-//     declare one with the four encoders above: ffmpeg declares the master limited range even
-//     when the source declares no range.
+//   - The new video declares no range: the original's is declared. ffprobe reports the range of the
+//     container, else the one of the stream, so it takes a stream without any range in a container
+//     without any, such as H.264 without video signal type (HEVC without it is read as limited
+//     range, its default, and AV1 always carries one). The encodes of the master declare one with
+//     the four encoders above: ffmpeg declares the master limited range even when the source
+//     declares no range.
 //   - The remux command is given any new video: a full range one grafted onto a limited range
-//     original is declared full range, as its stream is, where the original's range used to be.
+//     original is declared full range, as its stream is.
 func RemuxColorRange(originalVideo, newVideo *FFProbeBinaryStream) string {
 	if newVideo != nil && (newVideo.ColorRange == "tv" || newVideo.ColorRange == "pc") {
 		return newVideo.ColorRange
@@ -950,22 +980,24 @@ func RemuxColorRange(originalVideo, newVideo *FFProbeBinaryStream) string {
 // RemuxColorRange), it describes a stream, and the stream is the new video's. An RGB source
 // declares the identity ("gbr" for ffprobe), and its master is converted to YUV with a matrix the
 // master and its encodes declare (see YUVMatrix). Declaring the original's identity over the output
-// declared a YUV video as RGB, and did not get that far: ffmpeg's -colorspace option names the
-// identity "rgb" and refused "gbr", so every encode of an RGB source failed at its last step, the
-// remux, after the whole search (measured with libx265, hevc_nvenc, libsvtav1 and av1_nvenc), and
-// so did batchsearch and the remux command given an RGB original.
+// would declare a YUV video as RGB, and does not get that far: ffmpeg's -colorspace option names
+// the identity "rgb" and refuses "gbr", so every encode of an RGB source failed at its last step,
+// the remux, after the whole search (measured with libx265, hevc_nvenc, libsvtav1 and av1_nvenc),
+// and so did the remux command given an RGB original.
 //
 // A YUV source keeps its matrix down to the new video: the master keeps the one of the frames the
 // source decodes to (checked on 8-bit 4:2:0, 10-bit 4:2:0 and full range 10-bit 4:4:4 sources
-// declaring BT.709), and the encodes keep the master's (checked with the four encoders above). The
-// output declares the same matrix as before for those.
+// declaring BT.709), and the encodes keep the master's (checked with the four encoders above; run
+// from plain ffmpeg command lines on FFV1 files of limited range declaring bt709, bt2020nc or
+// smpte170m, they declared the same range and matrix). The output declares the source's matrix for
+// those.
 //
 // # EDGE CASES
 //
-//   - The new video declares no matrix: the original's is declared, as before, when both hold the
-//     same kind of pictures, judged by their pixel formats. An RGB original's matrix is never
-//     declared over a YUV video, nor a YUV original's over an RGB one: no matrix then, rather than
-//     a wrong one. A new video that could not be probed counts as YUV, what sptenc encodes.
+//   - The new video declares no matrix: the original's is declared when both hold the same kind of
+//     pictures, judged by their pixel formats. An RGB original's matrix is never declared over a
+//     YUV video, nor a YUV original's over an RGB one: no matrix then, rather than a wrong one. A
+//     new video that could not be probed counts as YUV, what sptenc encodes.
 //   - ffprobe leaves an unspecified matrix out, "unknown" and "reserved" declare nothing either.
 //   - The identity is returned as ffprobe names it, "gbr": RemuxSwapVideo hands it to ffmpeg as
 //     "rgb" (see colorSpaceOptionValue).
@@ -1008,17 +1040,16 @@ func RemuxColorSpace(originalVideo, newVideo *FFProbeBinaryStream) string {
 //
 // # EDGE CASES
 //
-//   - The new video declares no transfer: the original's is declared, as before, for RGB and YUV
-//     pictures alike. Unlike the matrix, which says how the YUV of a stream turns back into RGB and
-//     means nothing of RGB pictures, the transfer describes the colors of the pictures however
-//     they are coded: an RGB source's master, converted to YUV, keeps the source's transfer.
+//   - The new video declares no transfer: the original's is declared, for RGB and YUV pictures
+//     alike. Unlike the matrix, which says how the YUV of a stream turns back into RGB and means
+//     nothing of RGB pictures, the transfer describes the colors of the pictures however they are
+//     coded: an RGB source's master, converted to YUV, keeps the source's transfer.
 //   - ffprobe leaves an unspecified transfer out, "unknown" and "reserved" declare nothing either.
 //     Neither is declared from the original then: ffmpeg's -color_trc option refuses "reserved"
 //     (checked with ffmpeg 9.0.2 and a master build of 2026-12-23), and the remux failed with exit
 //     status 234 on an MPEG-2 original that ffprobe 9.0.2 reports declaring it, when the
 //     original's transfer was declared whatever it was.
-//   - The remux command is given any new video: one declaring its own transfer is declared with
-//     it, where the original's used to be.
+//   - The remux command is given any new video: one declaring its own transfer is declared with it.
 func RemuxColorTransfer(originalVideo, newVideo *FFProbeBinaryStream) string {
 	declared := func(transfer string) bool {
 		return transfer != "" && transfer != "unknown" && transfer != "reserved"
@@ -1049,13 +1080,13 @@ func RemuxColorTransfer(originalVideo, newVideo *FFProbeBinaryStream) string {
 //
 // # EDGE CASES
 //
-//   - The new video declares no primaries: the original's are declared, as before, for RGB and
-//     YUV pictures alike, as the transfer is (see RemuxColorTransfer).
+//   - The new video declares no primaries: the original's are declared, for RGB and YUV pictures
+//     alike, as the transfer is (see RemuxColorTransfer).
 //   - ffprobe leaves unspecified primaries out, "unknown" and "reserved" declare nothing either.
 //     Neither is declared from the original then: ffmpeg's -color_primaries option refuses
 //     "reserved", as its -color_trc option does (see RemuxColorTransfer).
 //   - The remux command is given any new video: one declaring its own primaries is declared with
-//     them, where the original's used to be.
+//     them.
 func RemuxColorPrimaries(originalVideo, newVideo *FFProbeBinaryStream) string {
 	declared := func(primaries string) bool {
 		return primaries != "" && primaries != "unknown" && primaries != "reserved"

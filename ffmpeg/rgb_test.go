@@ -11,6 +11,7 @@ import (
 	"testing"
 )
 
+// TestIsRGBPixelFormat checks which pixel formats count as RGB.
 func TestIsRGBPixelFormat(t *testing.T) {
 	for pixFmt, want := range map[string]bool{
 		"gbrp": true, "gbrp10le": true, "gbrp16le": true, "gbrap": true, "gbrpf32le": true,
@@ -25,6 +26,8 @@ func TestIsRGBPixelFormat(t *testing.T) {
 	}
 }
 
+// TestYUVMatrixFromPrimaries checks the matrix an RGB source is converted with, from the primaries it
+// declares.
 func TestYUVMatrixFromPrimaries(t *testing.T) {
 	for primaries, want := range map[string]YUVMatrix{
 		"bt709":  YUVMatrixBT709,

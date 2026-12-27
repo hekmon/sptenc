@@ -65,8 +65,8 @@ type AV1LibaomEncodeQPConfig struct {
 
 // AV1LibaomEncodeQP encodes a video file to AV1 using the libaom encoder via FFmpeg.
 // This is a CPU-based software encoder, too slow for the iterative search of sptenc: the CLI does
-// not offer it (see AGENTS.md, libaom-av1 is excluded). Its files were not measured against the
-// other AV1 encoders.
+// not offer it, each segment being encoded several times there. Its files were not measured against
+// the other AV1 encoders.
 func AV1LibaomEncodeQP(ctx context.Context, config AV1LibaomEncodeQPConfig) (err error) {
 	// Validate inputs
 	if config.Input == "" {
@@ -493,11 +493,11 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 		"-temporal-aq", strconv.Itoa(nvEncTemporalAQ),
 	)
 	// The lookahead for every input but a PQ one, as for HEVC NVENC (see HEVCNVEncEncodeQP, which
-	// gives the reasons, the measurements and when the exception goes). Measured on av1_nvenc on two
-	// animated excerpts alone: without it their outputs came out 0.3% and 0.4% smaller at the default
-	// profile (BENCHMARKS.md, NVENC lookahead). A PQ input goes without it by the rule of the two
-	// NVENC encoders, though encode refuses av1_nvenc for a PQ source declaring a mastering display
-	// or a light level, the defect's subject (it writes neither into its stream).
+	// gives the reasons, the measurements and when the exception goes). Measured on av1_nvenc on
+	// two animated excerpts alone: without it their outputs came out 0.3% and 0.4% smaller at the
+	// default profile (BENCHMARKS.md, NVENC lookahead). A PQ input goes without it by the rule of
+	// the two NVENC encoders, though encode refuses av1_nvenc for every PQ source: it writes
+	// neither a mastering display nor a light level, the defect's subject, into its stream.
 	if !pq {
 		args = append(args, "-rc-lookahead", strconv.Itoa(nvEncLookahead))
 	}

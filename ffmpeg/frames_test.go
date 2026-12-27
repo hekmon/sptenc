@@ -433,7 +433,8 @@ func feedFramesModuleGoroutines() map[string]string {
 // of after it let that call end without an error. Each call returns promptly with its cause (the
 // writer's error, context.Canceled, the caller's own cause), nothing is written after it, the
 // ffmpeg process is gone (reaped, processLeft: ps does not know it anymore, not even as a zombie,
-// and on windows OpenProcess does not open it; the clip of 3 frames may be written whole and its
+// and on windows no process has its PID, or it has ended and the test holds no handle on it; the
+// clip of 3 frames may be written whole and its
 // ffmpeg gone before the last Write looks for it, which is then not checked) and no goroutine is
 // left: neither more goroutines than before the clip was made (taken after it, the count held a
 // goroutine of its ffmpeg run still ending, which hid one left by FeedFrames), nor any goroutine

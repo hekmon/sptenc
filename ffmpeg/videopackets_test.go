@@ -77,12 +77,11 @@ func testPacketTimes(t *testing.T, count VideoPacketCount) (times []time.Duratio
 
 // TestParseVideoPacketCount reads literal reports: a packet without a timestamp counted, as one
 // without a timestamp and never before the start, and from the first keyframe on where it comes
-// after it (seen failing with every packet without a timestamp counted so), a packet flagged as
-// discarded counted (seen failing with none counted), the flag of the first packet alone, a report
-// without a packet refused, the timestamps in decode order in the video's time base, and the packets
-// before the start of the video: the first presented packet's, whatever start ffprobe gives (a short
-// video is given its file's), a packet flagged as discarded not taken for it (seen failing with it
-// taken); the start the mov demuxer gives where it reads the file.
+// after it, a packet flagged as discarded counted, the flag of the first packet alone, a report
+// without a packet refused, the timestamps in decode order in the video's time base, and the
+// packets before the start of the video: the first presented packet's, whatever start ffprobe gives
+// (a short video is given its file's), a packet flagged as discarded not taken for it; the start
+// the mov demuxer gives where it reads the file.
 func TestParseVideoPacketCount(t *testing.T) {
 	for _, tc := range []struct {
 		name, report string
@@ -118,8 +117,8 @@ func TestParseVideoPacketCount(t *testing.T) {
 		// the mov demuxer's start, the start of its edit list and of its file, its first presented
 		// packet in decode order a P picture presented after a B picture presented at 0, as an MP4
 		// cut by an input seek holds them: the packets before 0 alone before the start; read by the
-		// Matroska demuxer, the start of the same report is that packet's (seen failing with the start
-		// of the mov demuxer taken from the packets: 3 before a start of 416)
+		// Matroska demuxer, the start of the same report is that packet's (taken from the packets
+		// with the mov demuxer too, 3 would come before a start of 416)
 		{"the mov demuxer's start, the file's", `{"packets":[{"pts":-1584,"flags":"KD_"},{"pts":416,"flags":"___"},{"pts":-912,"flags":"_D_"},{"pts":0,"flags":"___"},{"pts":1760,"flags":"___"}],"streams":[{"start_pts":0,"time_base":"1/16000"}],"format":{"start_time":"0.000000","format_name":"mov,mp4,m4a,3gp,3g2,mj2"}}`,
 			VideoPacketCount{MovDemuxer: true, Packets: 5, BeforeStart: 2, Discarded: 2, FirstIsKeyframe: true, Timestamps: []int64{-1584, 416, -912, 0, 1760}, TimeBase: "1/16000"}, ""},
 		{"the Matroska demuxer's start, the file's", `{"packets":[{"pts":-1584,"flags":"KD_"},{"pts":416,"flags":"___"},{"pts":-912,"flags":"_D_"},{"pts":0,"flags":"___"},{"pts":1760,"flags":"___"}],"streams":[{"start_pts":0,"time_base":"1/16000"}],"format":{"start_time":"0.000000","format_name":"matroska,webm"}}`,
@@ -249,12 +248,12 @@ func TestCountVideoPacketsShortVideo(t *testing.T) {
 }
 
 // TestCountVideoPacketsShortVideoWithoutBFrames reads the second segment of testShortSegments made
-// from H.264 without B-frames: holding 1 to 7 packets, ffprobe gives its video the start of its file,
-// the start of its AAC audio, 1.068120 s, where its first packet is presented 44 ms before it, and
-// lists decode timestamps for 1 to 6 of them: no packet is before the start (seen failing with the
-// start taken from the packets only where no decode timestamp is listed: every packet before the
-// start, for 1 to 6), the first timestamp 44 ms before the file's start. Holding 8, ffprobe gives the
-// video its first packet's start, which is then the start of the file too.
+// from H.264 without B-frames: holding 1 to 7 packets, ffprobe gives its video the start of its
+// file, the start of its AAC audio, 1.068120 s, where its first packet is presented 44 ms before
+// it, and lists decode timestamps for 1 to 6 of them: no packet is before the start (were the start
+// taken from the packets only where no decode timestamp is listed, every packet would be, for 1 to
+// 6), the first timestamp 44 ms before the file's start. Holding 8, ffprobe gives the video its
+// first packet's start, which is then the start of the file too.
 func TestCountVideoPacketsShortVideoWithoutBFrames(t *testing.T) {
 	ctx := context.Background()
 	for _, short := range []int{1, 2, 3, 6, 7, 8} {
@@ -325,8 +324,8 @@ func TestCountVideoPacketsVideoAloneWithoutStart(t *testing.T) {
 // from 6 s of 320x180 H.264 at 24000/1001 with two B-frames (b-pyramid off, a keyframe every 24
 // frames): the mov demuxer starts its video at 0, the start of its edit list and of its file, where
 // its first presented packet in decode order is a P picture presented after a B picture presented at
-// 0. Its start is the demuxer's, the packets the edit list hides before it all flagged discarded (seen
-// failing with the start taken from that packet: one more before it). Its timestamps are a frame
+// 0. Its start is the demuxer's, the packets the edit list hides before it all flagged discarded; taken
+// from that packet, it would leave one more before it. Its timestamps are a frame
 // apart but for the picture shown at 0, the one the edit list starts 28 ms into, the next 14 ms after
 // it, with ffmpeg's master build of 2026-12; the mov demuxer of 9.0.2 hides that picture and shows the
 // next one at 0.

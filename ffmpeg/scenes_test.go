@@ -70,6 +70,7 @@ func TestPictureChangeReasons(t *testing.T) {
 	}
 }
 
+// TestSegment_InvalidFrames checks that Segment refuses frames to cut at that do not increase.
 func TestSegment_InvalidFrames(t *testing.T) {
 	for name, frames := range map[string][]int{
 		"missing frame index": {0},

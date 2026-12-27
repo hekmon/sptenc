@@ -151,7 +151,9 @@ func (stats *FFProbeStats) AudioTrack() (audioStream *FFProbeBinaryStream) {
 
 // VideoStartInFile returns how long after the start of its file the video of a probed file
 // starts, to the microsecond ffprobe prints both with, and whether the probe tells: it does not
-// without a video stream, or when one of the two start times is missing (N/A). It is the gap
+// without a video stream, or when one of the two start times is missing (N/A). That start is the one
+// ffprobe gives the stream: its first packet's in Matroska, its edit list's in MP4. No command of
+// sptenc reads this, the concat one placing its files by their pictures. The gap is the one
 // ffmpeg keeps between the first packets of a file's streams when it brings the file to 0 by its
 // earliest stream, and the one the concat demuxer places a file with (see frameGridSnap): both act on
 // packets, those that decode to no frame included. The remux places the frames from the first one
@@ -286,7 +288,8 @@ func runFFProbe(ctx context.Context, args []string, doing string, debug func(msg
 // startFromPacket gives a stream of a probed file the time of its first packet for start where ffprobe
 // gives it the start of the file: what it gives a stream it met no packet of (over 5 MB or some seconds)
 // as well as one that starts there. A Matroska video starting 6 s after its audio is one of the first,
-// an MPEG-TS one from 8 s.
+// an MPEG-TS one from 8 s. It reads nothing more: the caller read that packet already, for its
+// keyframe flag.
 func (stats *FFProbeStats) startFromPacket(stream *FFProbeBinaryStream, packet firstPacket) {
 	if stats.Format == nil {
 		return
@@ -607,11 +610,11 @@ const FrameDurationTolerance = time.Millisecond
 //     sptenc's own concat snaps its output for that reason (see Concat). Raising the
 //     tolerance to accept them would accept a mix of 24 and 25 fps as well.
 //   - Not enough durations measured (no CountFrames run, a single frame, a format without frame
-//     timestamps such as AVI): the declared frame rates are compared, as before. Both values
-//     are metadata-level estimates, so unparseable or missing ones are treated as variable.
-//     They are compared as numbers, the same rate being written in different ways ("24000/1001"
-//     and "23.976024"), with a tolerance 24 times smaller than the gap between the two closest
-//     standard rates (24 and 23.976 fps).
+//     timestamps such as AVI): the declared frame rates are compared. Both values are
+//     metadata-level estimates, so unparseable or missing ones are treated as variable. They are
+//     compared as numbers, the same rate being written in different ways ("24000/1001" and
+//     "23.976024"), with a tolerance 24 times smaller than the gap between the two closest standard
+//     rates (24 and 23.976 fps).
 func (s *FFProbeBinaryStream) IsConstantFrameRate() bool {
 	if s.NbFrameDurations > 0 {
 		return s.LongestFrameDuration-s.ShortestFrameDuration <= FrameDurationTolerance

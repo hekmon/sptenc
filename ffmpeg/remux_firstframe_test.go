@@ -396,8 +396,8 @@ func TestVideoStartsOnKeyframe(t *testing.T) {
 // TestRemuxSwapVideoAVIBFrames remuxes onto an AVI original holding H.264 with two B-frames from a
 // keyframe, and PCM audio: AVI records no presentation timestamp, so ffmpeg gives its first frame a
 // time guessed from the reordering, 83.417 ms at 23.976 fps, where its video starts with its audio
-// at 0, its first packet. The video of the output starts with its audio, as before the first frame
-// was read; delayed from that guess, it started 83 ms late.
+// at 0, its first packet. The video of the output starts with its audio; delayed from that guess, it
+// started 83 ms late.
 func TestRemuxSwapVideoAVIBFrames(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

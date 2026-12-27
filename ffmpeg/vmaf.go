@@ -260,8 +260,7 @@ func (m VMAFModel) ResolutionMismatch(height int) string {
 // 100 against itself (95.89 for the dark gradient of BENCHMARKS.md). Fidelity is the score of the
 // same model with its CAMBI clipped to 0: 100 for a source against itself, what the encode lost
 // otherwise. The banding the encoder added is measured apart (see VMAFMeasures.Banding). A model
-// without CAMBI (a v0 one) has a single score, which is both. See AGENTS.md, "VMAF fidelity and
-// added banding".
+// without CAMBI (a v0 one) has a single score, which is both. What was rejected: README.md, VMAF.
 type VMAFScore string
 
 const (
@@ -1490,8 +1489,8 @@ type VMAFComputeConfig struct {
 // STARTPTS, and nothing fails. Measured with ffmpeg 9.0.1 on an H.264 source of 38 frames whose
 // colour description (BT.709, limited range) appears at frame 14, against an x264 encode (QP 30) of
 // its master: the report held 24 frames, fidelity 99.007 where its master as the reference scores
-// 99.367 over the 38; decoded by VideoToolbox, 24 frames and 17.753. The final VMAF of encode and
-// batchsearch, and the vmaf command, scored such a source that way.
+// 99.367 over the 38; decoded by VideoToolbox, 24 frames and 17.753. Every pass on such a source
+// would score it that way.
 //
 // -reinit_filter 0 keeps the graph the first frame built for every frame: decoded in software, the
 // 38 frames score as against the master, frame by frame. One graph has a cost of its own: a

@@ -11,6 +11,8 @@ import (
 	"testing"
 )
 
+// TestEncodeChromaLocation checks the location an encode is given to declare, for each kind of pixel
+// format and what its input declares.
 func TestEncodeChromaLocation(t *testing.T) {
 	for _, tc := range []struct {
 		pixFmt, location, want string
@@ -38,6 +40,8 @@ func TestEncodeChromaLocation(t *testing.T) {
 	}
 }
 
+// TestChromaLocationFilters checks the bitstream filter written for each location, for HEVC and for AV1,
+// and which location AV1 declares for each.
 func TestChromaLocationFilters(t *testing.T) {
 	for location, want := range map[string][3]string{ // AV1ChromaLocation, hevcChromaLocationBSF, av1ChromaLocationBSF
 		"left":        {"left", "hevc_metadata=chroma_sample_loc_type=0", "av1_metadata=chroma_sample_position=vertical"},

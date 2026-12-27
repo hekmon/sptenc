@@ -390,10 +390,10 @@ func ffv1VideoMasterRaw(ctx context.Context, config FFV1VideoMasterConfig, args 
 
 // masterChromaLocation is the output option the master of a 4:2:0 YUV source declares its chroma
 // location with: the source's (see EncodeChromaLocation, which gives it; nothing is declared for a
-// source declaring none). An RGB or full chroma source is subsampled on the
-// left by its filter, which declares it (see RGBToYUVFilter and FullChromaToMasterFilter); any other
-// source is converted to 4:2:0 by -pix_fmt as before, which sites and declares its chroma as the
-// build does (see WHY 4:2:0 INPUTS ALONE in EncodeChromaLocation).
+// source declaring none). An RGB or full chroma source is subsampled on the left by its filter,
+// which declares it (see RGBToYUVFilter and FullChromaToMasterFilter); any other source is
+// converted to 4:2:0 by -pix_fmt, which sites and declares its chroma as the build does (see WHY
+// 4:2:0 INPUTS ALONE in EncodeChromaLocation).
 //
 // # WHY
 //

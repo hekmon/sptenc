@@ -69,7 +69,8 @@ type remuxLateAudio struct {
 // Its video is given a decoder that takes no packet of a file (wrapped_avframe, ffmpeg's own frames
 // passed around): read from the middle of a group of pictures, the video's own decoder, which ffmpeg
 // runs to probe the file, printed errors about pictures nothing here reads ("non-existing PPS 0
-// referenced").
+// referenced"). Another MP2 stream it starts in the middle of can still have its decoder print one or
+// two ("Header missing"): nothing is lost.
 func (late remuxLateAudio) input(path string) []string {
 	return []string{
 		"-skip_initial_bytes", strconv.FormatInt(late.offset, 10),
@@ -145,9 +146,9 @@ func (late remuxLateAudio) input(path string) []string {
 //
 //   - The timestamps of a late stream are taken as the file holds them: in files joined whose
 //     timestamps jump before it, it is placed by its own.
-//   - A FLAC stream has the blocks of the packets it is converted from, 360 samples for an M2TS file of
-//     ffmpeg's, and is larger for it. Longer ones (the asetnsamples filter) join the samples on both sides
-//     of a hole and misplace them.
+//   - A FLAC stream has the blocks of the packets it is converted from, 360 samples for an M2TS
+//     file of ffmpeg's, and is larger for it; so has the FLAC of the PCM of a Matroska file. Longer
+//     ones (the asetnsamples filter) join the samples on both sides of a hole and misplace them.
 //   - A late subtitle stream of an MPEG-PS file is still not seen.
 func planRemuxAudio(ctx context.Context, config RemuxSwapVideoConfig, stats FFProbeStats, beforeRun bool) (plan remuxAudio, err error) {
 	plan.streams = slices.Clone(stats.Streams)
@@ -583,7 +584,9 @@ func programStreamSubstream(packet []byte) uint64 {
 // muxerTakes tells whether ffmpeg's Matroska muxer takes a copy of audio streams of the original file,
 // all together, given no packet. What it writes goes to the null device and not to a pipe: the AAC of
 // an MPEG-TS file gives its parameters with its first packet, which the muxer accepts only of a file
-// it can come back in to write them, and takes the null device for (Linux, and NUL on Windows).
+// it can come back in to write them, and takes the null device for (/dev/null on Linux, NUL with an
+// ffmpeg 9.1 for Windows; refused into a pipe). A check that was killed is no answer: taken for a
+// refusal, it turned the AAC and the DTS of a Matroska file into pcm_f32le.
 func (plan *remuxAudio) muxerTakes(ctx context.Context, config RemuxSwapVideoConfig, audio []*FFProbeBinaryStream) (bool, error) {
 	args := []string{"-loglevel", "error", "-nostdin", "-i", config.OriginalFile}
 	args = append(args, plan.inputs(config.OriginalFile)...)

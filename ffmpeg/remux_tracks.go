@@ -48,25 +48,26 @@ type remuxApart struct {
 // second (offset). done tells whether the remux can be given inputs that go together, true then too.
 // remove deletes the files, whatever was returned.
 //
-// The error is the context's alone: a failure is said through RuntimeError, and the remux then reads
-// every stream from the original itself and waits for each without a limit, as it did before.
+// The error is the context's alone: a failure is said through RuntimeError, and the remux then
+// reads every stream from the original itself and waits for each without a limit.
 //
 // # WHY STREAMS ARE READ APART
 //
-// The remux, the last step of encode, kept in memory all of the output that follows the last packet of
-// the stream that ends first. The forced subtitles of a film, three lines in its first minute, are
-// enough: 369 MB for 327 MB of new video over 2 minutes, which is 4.5 GB for an hour at 10 Mb/s.
+// Reading every stream from one input, the remux, the last step of encode, keeps in memory all of
+// the output that follows the last packet of the stream that ends first. The forced subtitles of a
+// film, three lines in its first minute, are enough: 369 MB for 327 MB of new video over 2 minutes,
+// which is 4.5 GB for an hour at 10 Mb/s.
 //
-// ffmpeg reads its inputs in step with the stream that is the furthest behind among those not finished
-// (trailing_dts, fftools/ffmpeg_sched.c of 9.0.2): the others wait for it. A stream is finished when its
-// input is. One of the original without a packet for a while, or without one left, lets the original be
-// read alone, to its next packet or to the end, the new video waiting; an attachment never has any, so
-// a font in the original did it for the whole file. The muxer, for its part, writes a packet once it
-// has one of every stream, or once those it holds span -max_interleave_delta. That option was 0, no
-// limit, which wrote the packets in the right order and kept them in memory until then. With a limit
-// alone, the audio of the original is written up to its end and the video after it: 110 s behind on
-// those 2 minutes, with "Starting new cluster due to timestamp" from the muxer, which is why the option
-// was there.
+// ffmpeg reads its inputs in step with the stream that is the furthest behind among those not
+// finished (trailing_dts, fftools/ffmpeg_sched.c of 9.0.2): the others wait for it. A stream is
+// finished when its input is. One of the original without a packet for a while, or without one
+// left, lets the original be read alone, to its next packet or to the end, the new video waiting;
+// an attachment never has any, so a font in the original does it for the whole file. The muxer, for
+// its part, writes a packet once it has one of every stream, or once those it holds span
+// -max_interleave_delta. At 0, no limit, the packets are written in the right order and kept in
+// memory until then. With a limit alone, the audio of the original is written up to its end and the
+// video after it: 110 s behind on those 2 minutes, with "Starting new cluster due to timestamp"
+// from the muxer.
 //
 // A stream alone in its input is read up to its next packet, the others following, and is finished with
 // its last one. Every input then moves with the others, and the limit, ffmpeg's 10 s, is what the muxer

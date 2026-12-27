@@ -196,23 +196,21 @@ type ConcatConfig struct {
 //
 // # WHY THE TIMESTAMPS ARE SNAPPED
 //
-// The duration lines of the list (see GenerateConcatList) give the demuxer the exact start
-// of every file, but it rounds that start to the time base of the stream, the millisecond
-// in a Matroska file holding video alone (ffmpeg 9.0.2 wrote every Matroska file tried at 1/1000,
-// its master build of 2026-12 one holding audio at 1/100000), and adds it to timestamps that
-// were already rounded from the file's own start: an encoder does not keep the timestamps of
-// the segment it is given, it numbers the frames from 0 at the frame rate and the muxer rounds
-// each of them to the millisecond.
-// Rounded twice, a frame lands up to 1 ms away from its exact time, where a single rounding
-// (the master's) keeps it within half a millisecond. At 23.976 fps, take a segment from
-// frame 26 to 76: it starts at 1084.417 ms, rounded to 1084, and its last frame comes
-// 2085.417 ms later, rounded to 2085. That frame is written at 3169 ms, where the master has
-// it at 3170 (3169.833 ms rounded once), and the next segment starts at 3211.542 ms, rounded
-// to 3212: the frame lasts 43 ms instead of 41 or 42. FFProbeBinaryStream.IsConstantFrameRate
-// then reports a variable frame rate: `sptenc vmaf` refused sptenc's own outputs, and so did
-// `sptenc master` when given one back. With the segment lengths of real content it hits most
-// files (about 94% of simulated 23.976 fps episodes of 163 segments); 29.97 and 59.94 fps
-// are hit the same way, 25 and 50 fps never are, their frames lasting whole milliseconds.
+// The duration lines of the list (see GenerateConcatList) give the demuxer the exact start of every
+// file, but it rounds that start to the time base of the stream, the millisecond in a Matroska file
+// holding video alone (ffmpeg 9.0.2 wrote every Matroska file tried at 1/1000, its master build of
+// 2026-12 one holding audio at 1/100000), and adds it to timestamps that were already rounded from
+// the file's own start: an encoder does not keep the timestamps of the segment it is given, it
+// numbers the frames from 0 at the frame rate and the muxer rounds each of them to the millisecond.
+// Rounded twice, a frame lands up to 1 ms away from its exact time, where a single rounding (the
+// master's) keeps it within half a millisecond. At 23.976 fps, take a segment from frame 26 to 76:
+// it starts at 1084.417 ms, rounded to 1084, and its last frame comes 2085.417 ms later, rounded to
+// 2085. That frame is written at 3169 ms, where the master has it at 3170 (3169.833 ms rounded
+// once), and the next segment starts at 3211.542 ms, rounded to 3212: the frame lasts 43 ms instead
+// of 41 or 42. FFProbeBinaryStream.IsConstantFrameRate then reports a variable frame rate, and
+// `sptenc vmaf` and `sptenc master` refuse such an output. With the segment lengths of real content
+// it hits most files (about 94% of simulated 23.976 fps episodes of 163 segments); 29.97 and 59.94
+// fps are hit the same way, 25 and 50 fps never are, their frames lasting whole milliseconds.
 //
 // Snapping moves every timestamp to the exact time of its frame rounded once, where the
 // master has it, counted from the first video timestamp of the output (see frameGridSnap for
@@ -367,54 +365,49 @@ func concatArgs(config ConcatConfig) (args []string, err error) {
 // the frames came at round(21.33 + k·41.708) ms, a grid a third of a millisecond off the output's
 // own first frame at 21 ms: frame 2 at 105 ms, where 21 ms plus its time from the first rounds to
 // 104 (TestConcatSnap). The remux, bringing that video to its own start, made frames up to 0.83 ms
-// off their source: concat then remux of fragments of 3 s of 320x180 testsrc2 cut from an FFV1
-// and FLAC source, each given an AAC audio of its own, 24 of 72 frames beyond half a millisecond
-// at 23.976 fps, 30 of 90 at 29.97 and 60 of 180 at 59.94, none at 25 (whole milliseconds), none
-// with FLAC (no priming), none with 9.0.2 (the start at 21 ms). Handed the millisecond, the grid
-// starts on a tick of the output, 21 ms, and each frame is its exact time from there rounded
-// once: none of those frames beyond half a millisecond, and with 9.0.2 the outputs of concat and
-// of the remux after it the same packets as before, at the four rates, AAC and FLAC alike.
+// off their source: concat then remux of fragments of 3 s of 320x180 testsrc2 cut from an FFV1 and
+// FLAC source, each given an AAC audio of its own, 24 of 72 frames beyond half a millisecond at
+// 23.976 fps, 30 of 90 at 29.97 and 60 of 180 at 59.94, none at 25 (whole milliseconds), none with
+// FLAC (no priming), none with 9.0.2 (the start at 21 ms). Handed the millisecond, the grid starts
+// on a tick of the output, 21 ms, and each frame is its exact time from there rounded once: none of
+// those frames beyond half a millisecond; with 9.0.2, whose files are at 1/1000 already, it changes
+// no packet of the outputs of concat and of the remux after it, at the four rates, AAC and FLAC
+// alike.
 //
-// Concat hands the filter the millisecond for the video alone in Matroska: the clock of a
-// Matroska file without audio on both builds, and were a muxer to pick a finer one, whole
-// milliseconds stay exact in it. An output keeping the other streams keeps its video exactly
-// where the files have it against them, on the files' clock, and another container keeps its
-// own. The merge of the encodes needs nothing: video alone at 1/1000 from 0, it computes in the
-// millisecond already: the same packets as before from an encode of a file and of a pre-split
-// directory with libx265, on both builds.
+// Concat hands the filter the millisecond for the video alone in Matroska: the clock of a Matroska
+// file without audio on both builds, and were a muxer to pick a finer one, whole milliseconds stay
+// exact in it. An output keeping the other streams keeps its video exactly where the files have it
+// against them, on the files' clock, and another container keeps its own. The merge of the encodes
+// needs nothing: video alone at 1/1000 from 0, it computes in the millisecond already.
 //
-// The millisecond is handed by the stream copy (-time_base:v 1/1000 on the output stream):
-// ffmpeg rescales each packet to the filter's input time base (av_packet_rescale_ts), which keeps
-// a missing timestamp missing. setts can rescale by itself (time_base=1/1000:prescale=1), and gave
-// the same packets on two AAC fragments with both builds, but it rescales a missing timestamp as
-// a number (av_rescale_q) from a clock finer than its own: a filter taking the presentation
+// The millisecond is handed by the stream copy (-time_base:v 1/1000 on the output stream): ffmpeg
+// rescales each packet to the filter's input time base (av_packet_rescale_ts), which keeps a
+// missing timestamp missing. setts can rescale by itself (time_base=1/1000:prescale=1), and gave
+// the same packets on two AAC fragments with both builds, but it rescales a missing timestamp as a
+// number (av_rescale_q) from a clock finer than its own: a filter taking the presentation
 // timestamps off the packets in front of it, the output of AAC fragments at 1/100000 was written,
-// exit status 0, where the muxer refuses packets without one (TestConcatSnapKeepsMissingTimestamps).
+// exit status 0, where the muxer refuses packets without one
+// (TestConcatSnapKeepsMissingTimestamps). The Matroska muxer's own option for its clock,
+// -timestamp_scale, would leave the snap computing in the files' one, and ffmpeg 9.0.2 does not
+// have it ("Unrecognized option", exit status 8).
 //
 // # WHY THE GRID IS COUNTED FROM THE FIRST VIDEO TIMESTAMP, NOT FROM 0
 //
-// The grid was counted from 0, where the video of sptenc's own segments starts: they hold
-// nothing else. The video of other files does not always land there, and a grid from 0 then
-// moves it by up to half a frame, alone. Two cases were measured, on three segments of 26, 51
-// and 30 frames at 23.976 fps:
-//   - Segments with AAC audio. An audio encoder's delay puts the first audio packet before 0
-//     (21 ms for AAC, 5 ms for AC-3). The concat demuxer starts its output there, and ffmpeg
-//     brings an input to 0: every stream comes 21 ms later, the video first frame at 21 ms,
-//     half a frame from the grid. Some frames went down and some up: in Matroska, 21 of the 107
-//     timestamps were shared by two frames, frames lasting from 0 to 84 ms; in MP4, whose time
-//     base holds the timestamps exact, the whole video moved to the next frame, 20 ms late
-//     against its audio. The encode command did the same with a pre-split directory of such
-//     segments and completed, the frame counter alone printing that timestamps did not
-//     increase.
-//   - Segments whose video starts after their audio (22 ms): the concat command did not snap
-//     them, the grid from 0 moving their frames by 20 ms against the audio, and left frames of
-//     41 to 43 ms (see Concat).
+// The video of sptenc's own segments, which hold nothing else, starts at 0. The video of other
+// files does not always land there, and a grid from 0 moves it by up to half a frame, alone. Two
+// cases were measured, on three segments of 26, 51 and 30 frames at 23.976 fps:
+//   - Segments with AAC audio. An audio encoder's delay puts the first audio packet before 0 (21 ms
+//     for AAC, 5 ms for AC-3). The concat demuxer starts its output there, and ffmpeg brings an
+//     input to 0: every stream comes 21 ms later, the video first frame at 21 ms, half a frame from
+//     the grid. Some frames went down and some up: in Matroska, 21 of the 107 timestamps were
+//     shared by two frames, frames lasting from 0 to 84 ms; in MP4, whose time base holds the
+//     timestamps exact, the whole video moved to the next frame, 20 ms late against its audio.
+//   - Segments whose video starts after their audio (22 ms): the grid from 0 moves their frames by
+//     20 ms against the audio, and left without a snap they last 41 to 43 ms (see Concat).
 //
 // Counted from the first video timestamp, the grid is the video's own wherever it lands. Those
-// outputs have no shared timestamp, frames of 41 to 42 ms, and the video where the segments
-// have it against their audio (0 and 22 ms). Where the video starts at 0 nothing changes, the
-// expression computing the same values: every pts and dts of the segments of a split and of
-// segments with FLAC audio came out as before.
+// outputs have no shared timestamp, frames of 41 to 42 ms, and the video where the segments have it
+// against their audio (0 and 22 ms). Where the video starts at 0 both grids are the same.
 //
 // # WHAT THE FILES MUST HAVE IN COMMON
 //

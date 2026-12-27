@@ -59,7 +59,11 @@ var coverCodecs = map[CodecName]struct{ mimeType, extension string }{
 // its name and MIME type are then made from its codec, the file having no other to give. The keys
 // are read whatever their case, ffprobe printing the key each demuxer set, and their values as they
 // are, spaces included: what the original declares is written back, an empty value declaring
-// nothing.
+// nothing. The description is the title of the stream: a demuxer giving another kind of title there
+// would have it taken for one (none was met).
+//
+// Rejected: naming the covers of an MP4 file as Matroska's convention does (cover, small_cover,
+// cover_land). Those names say which cover is which, which the MP4 file does not tell.
 func FileCovers(stats *FFProbeStats) (covers []Cover) {
 	for _, stream := range stats.Streams {
 		if stream.CodecType != "video" || stream.Disposition.AttachedPic == 0 {

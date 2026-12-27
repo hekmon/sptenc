@@ -250,18 +250,17 @@ func firstOr(times []time.Duration) time.Duration {
 
 // TestCountFramesCopiedIntoMatroska counts the frames of MP4 cuts by an input seek as they decode
 // stream-copied into Matroska, as a stream-copy merge holds them. From 3 s of 320x192 H.264 at
-// 24000/1001 with two B-frames and a keyframe every 24 frames, cut by -ss 0.4 -t 0.6, whose edit list
-// hides the packets from its keyframe at 0 to 0.4 s: decoded as it is, those packets give no frame,
-// the decoder dropping the packets flagged discarded; copied, every packet gives one, as in the cut
-// stream-copied into a Matroska file (seen failing with the copy left out). From 3 s of open-GOP
-// HEVC cut by -ss 1.001 on the CRA picture of frame 24, whose edit list hides the two leading
-// pictures of that picture and whose sample table also holds the 24 samples before it: copied, the
-// cut decodes to the frames it decodes to as it is, where with its edit list ignored (the mov
-// demuxer's -ignore_editlist 1) it gives those samples too (seen failing with the copy in place of
-// -ignore_editlist 1). A Matroska file copied decodes to what it decodes to as it is. A file the copy
-// can not read is an error naming the copy, and so is a copy failing once the count has read its
-// whole stream (an ffmpeg standing in for it; seen failing with the failure of the copy not
-// returned), and the timestamps are refused with the copy.
+// 24000/1001 with two B-frames and a keyframe every 24 frames, cut by -ss 0.4 -t 0.6, whose edit
+// list hides the packets from its keyframe at 0 to 0.4 s: decoded as it is, those packets give no
+// frame, the decoder dropping the packets flagged discarded; copied, every packet gives one, as in
+// the cut stream-copied into a Matroska file. From 3 s of open-GOP HEVC cut by -ss 1.001 on the CRA
+// picture of frame 24, whose edit list hides the two leading pictures of that picture and whose
+// sample table also holds the 24 samples before it: copied, the cut decodes to the frames it
+// decodes to as it is, where with its edit list ignored (the mov demuxer's -ignore_editlist 1) it
+// gives those samples too. A Matroska file copied decodes to what it decodes to as it is. A file
+// the copy can not read is an error naming the copy, and so is a copy failing once the count has
+// read its whole stream (an ffmpeg standing in for it), and the timestamps are refused with the
+// copy.
 func TestCountFramesCopiedIntoMatroska(t *testing.T) {
 	ctx := t.Context()
 	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {

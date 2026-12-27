@@ -93,26 +93,25 @@ type HEVCLibx265EncodeQPConfig struct {
 //
 // Every encoder function maps the video of its input and nothing else (-map 0:V:0, the first video
 // stream that is not a cover, as every command reading a source: see
-// FFProbeStats.VideoTrackSkippingCovers: the segments sptenc cuts hold none, a user's may). They used
-// to map every stream and copy the others (-map 0 -c copy), which changed nothing for the
-// segments sptenc cuts, video only, and broke the timing of a user's own: the segments of a
-// pre-split directory may hold audio, their video starting some time after it. An encoder
-// numbers its frames from the timestamp of the first one, counted in frames: with the audio
-// copied beside it, a video starting 60 ms after its file is a frame after it in the encode
-// (42 ms at 23.976 fps), and the concat places a file by its start, its earliest stream's. A
-// source of 107 frames cut in three by ffmpeg's segment muxer with its AAC audio (the videos
-// starting 0, 60 and 55 ms after their files) came out of encode with a frame of 83 ms and 81
-// of its frames a frame late against the original, with libx265, hevc_nvenc, libsvtav1 and
-// av1_nvenc alike; three segments whose second one alone has its video 22 ms after its audio,
-// with a timestamp shared by two frames and 51 frames a frame late. Video only, an encode
-// starts with its video wherever that is, the concat places it by its video, and both outputs
-// hold the video timestamps of the original, frame by frame. sptenc's pipeline has its encodes
-// start at 0 since (FromZero): the concat places a file by the start ffprobe gives, which an HEVC
-// encode of one frame does not have (see frameIndexTimestampsFromZero).
+// FFProbeStats.VideoTrackSkippingCovers: the segments sptenc cuts hold none, a user's may). Mapping
+// every stream and copying the others (-map 0 -c copy) would change nothing for the segments sptenc
+// cuts, video only, and breaks the timing of a user's own: the segments of a pre-split directory
+// may hold audio, their video starting some time after it. An encoder numbers its frames from the
+// timestamp of the first one, counted in frames: with the audio copied beside it, a video starting
+// 60 ms after its file is a frame after it in the encode (42 ms at 23.976 fps), and the concat
+// places a file by its start, its earliest stream's. A source of 107 frames cut in three by
+// ffmpeg's segment muxer with its AAC audio (the videos starting 0, 60 and 55 ms after their files)
+// then came out of encode with a frame of 83 ms and 81 of its frames a frame late against the
+// original, with libx265, hevc_nvenc, libsvtav1 and av1_nvenc alike; three segments whose second
+// one alone has its video 22 ms after its audio, with a timestamp shared by two frames and 51
+// frames a frame late. Video only, an encode starts with its video wherever that is, the concat
+// places it by its video, and both outputs hold the video timestamps of the original, frame by
+// frame. sptenc's pipeline has its encodes start at 0 besides (FromZero): the concat places a file
+// by the start ffprobe gives, which an HEVC encode of one frame does not have (see
+// frameIndexTimestampsFromZero).
 //
-// Nothing reads the other streams of an encode: the output takes its audio, subtitles and the
-// rest from the original file (see RemuxSwapVideo). The encodes of sptenc's own segments did
-// not change: an encode and a batchsearch gave the same output as before, packet for packet.
+// Nothing reads the other streams of an encode: the output takes its audio, subtitles and the rest
+// from the original file (see RemuxSwapVideo).
 func HEVCLibx265EncodeQP(ctx context.Context, config HEVCLibx265EncodeQPConfig) (err error) {
 	// Validate inputs
 	if config.Input == "" {
@@ -162,13 +161,12 @@ func HEVCLibx265EncodeQP(ctx context.Context, config HEVCLibx265EncodeQPConfig) 
 			"-x265-params", "lossless=1",
 		)
 	} else {
-		// No aq-mode here, on purpose: it used to be set to 3 (auto-variance with a bias to dark
-		// scenes), x265 turns adaptive quantization and cu-tree off by itself in constant QP mode,
-		// whatever is asked: -qp with aq-mode=0 and with aq-mode=3 give the very same stream, bit
-		// for bit (they differ with -crf). With -qp, the QP asked is really the QP applied
-		// (frame type offsets aside), and an aq-mode parameter in the command line only claims
-		// something that does not happen. This is the opposite of NVENC, which keeps its AQ active
-		// under constqp (see below).
+		// No aq-mode here, on purpose: x265 turns adaptive quantization and cu-tree off by itself
+		// in constant QP mode, whatever is asked: -qp with aq-mode=0 and with aq-mode=3 give the
+		// very same stream, bit for bit (they differ with -crf). With -qp, the QP asked is really
+		// the QP applied (frame type offsets aside), and an aq-mode parameter in the command line
+		// only claims something that does not happen. This is the opposite of NVENC, which keeps
+		// its AQ active under constqp (see below).
 		args = append(args,
 			"-qp", strconv.Itoa(config.Quantization),
 			"-x265-params", "log-level=error",
@@ -415,25 +413,25 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	// pick for the encoder with its own settings, as with every encoder; it does not retune how the
 	// encoder spreads that QP over its frame types.
 	//
-	// A PQ input (config.PQ, or the transfer the probe above read) goes without a lookahead, for the
-	// HDR static metadata, a defect of ffmpeg's
-	// wrapper suspected from what it does: with a lookahead, hevc_nvenc wrote mastering display and
-	// content light level SEIs of zeros on every keyframe the driver encoded once the end of the
-	// stream was signalled, those in the last 28 frames of a segment at a depth of 32 (every keyframe
-	// of a segment of 28 frames or fewer); no depth avoided it (a depth of 1 still zeroed a segment of
-	// 1 frame), with ffmpeg 9.0.2 and its master build of 2026-12; without a lookahead no keyframe
-	// did (BENCHMARKS.md, NVENC lookahead, HDR static metadata with a lookahead; the four live-action
-	// excerpts above: 55 keyframes of 131 zeroed with it, none without). nvenc_send_frame
-	// (libavcodec/nvenc.c) fills those two structures as local variables and hands the driver their
-	// addresses in the picture parameters; the end-of-stream call leaves them zeroed, and with a
-	// lookahead the driver reads them after the call returned (inferred from the values observed:
-	// the driver is closed). ffmpeg's decoder prefers the bitstream's zeros to the container's values.
-	// TestNVEncKeepsHDRStaticMetadata holds every keyframe of PQ clips to their values through this
-	// function given PQ, and encode's acceptance of hevc_nvenc for a PQ source declaring that metadata
-	// rests on it. What it costs is the live action's figures above, every one of those excerpts
-	// being PQ. The rule is keyed on the transfer, not on the metadata declared, and av1_nvenc
-	// follows it too, though encode refuses av1_nvenc for a PQ source declaring that metadata (it
-	// writes none into its stream): one rule for the two NVENC encoders and every PQ input.
+	// A PQ input (config.PQ, or the transfer the probe above read) goes without a lookahead, for
+	// the HDR static metadata, a defect of ffmpeg's wrapper suspected from what it does: with a
+	// lookahead, hevc_nvenc wrote mastering display and content light level SEIs of zeros on every
+	// keyframe the driver encoded once the end of the stream was signalled, those in the last 28
+	// frames of a segment at a depth of 32 (every keyframe of a segment of 28 frames or fewer); no
+	// depth avoided it (a depth of 1 still zeroed a segment of 1 frame), with ffmpeg 9.0.2 and its
+	// master build of 2026-12; without a lookahead no keyframe did (BENCHMARKS.md, NVENC lookahead,
+	// HDR static metadata with a lookahead; the four live-action excerpts above: 55 keyframes of
+	// 131 zeroed with it, none without). nvenc_send_frame (libavcodec/nvenc.c) fills those two
+	// structures as local variables and hands the driver their addresses in the picture parameters;
+	// the end-of-stream call leaves them zeroed, and with a lookahead the driver reads them after
+	// the call returned (inferred from the values observed: the driver is closed). ffmpeg's decoder
+	// prefers the bitstream's zeros to the container's values. TestNVEncKeepsHDRStaticMetadata
+	// holds every keyframe of PQ clips to their values through this function given PQ, and encode's
+	// acceptance of hevc_nvenc for a PQ source rests on it. What it costs is the live action's
+	// figures above, every one of those excerpts being PQ. The rule is keyed on the transfer, not
+	// on the metadata declared, and av1_nvenc follows it too, though encode refuses av1_nvenc for
+	// every PQ source (it writes none of that metadata into its stream): one rule for the two NVENC
+	// encoders and every PQ input.
 	//
 	// Lossless (-tune lossless, not used by the search) follows the same rule. It needs no
 	// lookahead: without one a 4 s testsrc2 clip encoded with B and P frames, decoded bit-exact, and

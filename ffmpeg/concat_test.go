@@ -91,8 +91,7 @@ func TestGenerateConcatList_DurationsMismatch(t *testing.T) {
 
 // TestGenerateConcatListNegativeDurations: a negative duration is written as long as the sum of the
 // durations up to it, as written to the microsecond, stays at or above 0, the concat demuxer's rule;
-// a list one of whose sums is below 0, the first duration's or the last's included, is refused (seen
-// failing with every negative duration refused, and with the sums not checked).
+// a list one of whose sums is below 0, the first duration's or the last's included, is refused.
 func TestGenerateConcatListNegativeDurations(t *testing.T) {
 	tmpDir := t.TempDir()
 	files := []string{filepath.Join(tmpDir, "a.mkv"), filepath.Join(tmpDir, "b.mkv"), filepath.Join(tmpDir, "c.mkv")}
@@ -228,8 +227,8 @@ func TestConcatArgs(t *testing.T) {
 	if _, err := concatArgs(ConcatConfig{ConcatListPath: "list.txt", OutputPath: "out.mkv", VideoOnly: true, VideoStreamIndex: -1}); err == nil {
 		t.Error("expected a negative video stream index refused")
 	}
-	// a caller setting VideoOnly alone, the index left out: the first video stream, every argument
-	// as before the index existed, not stream 0 (the audio of files holding it first)
+	// a caller setting VideoOnly alone, the index left out: the first video stream, not stream 0
+	// (the audio of files holding it first)
 	args, err := concatArgs(ConcatConfig{ConcatListPath: "list.txt", OutputPath: "out.mkv", VideoOnly: true})
 	if err != nil {
 		t.Fatal(err)
@@ -695,8 +694,7 @@ func TestConcatRemovesWhatItLeft(t *testing.T) {
 
 // TestConcatKeepsWhatIsNotItsOwn: a merge whose ffmpeg fails leaves a file that was at its output's
 // path before it started, ffmpeg failing before writing (the stand-in exits with status 234 writing
-// nothing) or writing over it (292 bytes), and with KeepFailedOutput what its ffmpeg wrote (seen
-// failing with every failure removing the output).
+// nothing) or writing over it (292 bytes), and with KeepFailedOutput what its ffmpeg wrote.
 func TestConcatKeepsWhatIsNotItsOwn(t *testing.T) {
 	for _, tc := range []struct {
 		name, fake string

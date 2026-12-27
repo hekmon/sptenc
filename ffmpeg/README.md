@@ -1,0 +1,387 @@
+# ffmpeg: the commands of ffmpeg and ffprobe
+
+Why `ffmpeg` runs ffmpeg the way it does: what was chosen, what was rejected, what is not known. For who changes the package; a program importing it reads its package doc (`go doc github.com/hekmon/sptenc/ffmpeg`).
+
+1. [One explicit function per encoder](#one-explicit-function-per-encoder)
+2. [NVENC](#nvenc)
+3. [VideoToolbox](#videotoolbox)
+4. [The master](#the-master)
+5. [Frames numbered by their index](#frames-numbered-by-their-index)
+6. [The streams a command reads](#the-streams-a-command-reads)
+7. [Putting segments back together](#putting-segments-back-together)
+8. [The remux](#the-remux)
+9. [VMAF](#vmaf)
+10. [Chroma locations](#chroma-locations)
+11. [Reading HDR side data and packets](#reading-hdr-side-data-and-packets)
+12. [Raw frames](#raw-frames)
+
+The reasons are kept next to the code they explain, with the measurements behind them. This file gives the decisions and names the function to read.
+
+## One explicit function per encoder
+
+`hevc.go` and `av1.go` hold one function per encoder, and each writes out every flag it gives ffmpeg. **The command is the business logic here**: read one function, and you know what that encoder is asked.
+
+The same constant QP is asked in a different way from each:
+
+| Encoder | How a QP of X is asked | What to know |
+|---|---|---|
+| `libx265` | `-qp X` | x265 turns its adaptive quantization and cu-tree off by itself |
+| `hevc_nvenc`, `av1_nvenc` | `-rc constqp -qp X` | see [NVENC](#nvenc); `av1_nvenc` starts at 1, 0 being its lossless mode, which the driver refused |
+| `hevc_vaapi`, `hevc_d3d12va` | `-rc_mode CQP -qp X` | |
+| `hevc_videotoolbox` | `-q:v 101-X` | see [VideoToolbox](#videotoolbox) |
+| `libsvtav1` | `-qp X` | ffmpeg sets `aq-mode` to 0 with it: no adaptive quantization |
+| `av1_vaapi` | `-rc_mode CQP -global_quality X` | it has no `-qp` |
+| `libaom-av1` | `-crf X -b:v 0` | aom's Q mode; too slow for the search, so the commands do not offer it |
+
+**Do not factor these functions**, nor [the switch of the adapter](../pipeline/README.md#the-adapter). The differences are small, belong to one encoder, and break in their own way from one version of ffmpeg to the next. A generic function would save a few dozen lines and cost hours the day one encoder drifts. What makes the search testable is the interface above them, `core.SegmentEncoder`.
+
+What every encoder function does, and a new one must do:
+
+- **Map the video alone** (`-map 0:V:0`): the other streams come from the original at the remux, and an encode holding its video alone starts with it (WHY THE VIDEO ALONE in `HEVCLibx265EncodeQP`).
+- **Number the frames first** in its filter chain (`encodeTimestamps`), and write each once (`-fps_mode passthrough`): see [Frames numbered by their index](#frames-numbered-by-their-index).
+- **Declare the chroma location** of its input in its bitstream: see [Chroma locations](#chroma-locations).
+- **Encode in 10 bits**, 4:2:0.
+- **Start ffmpeg through `childprocess`**, as every start of the module. Only the constructor of the command is that package's; the arguments stay in the function.
+
+The other places a new encoder touches are listed in [pipeline/README.md](../pipeline/README.md#the-adapter).
+
+## NVENC
+
+`hevc_nvenc` and `av1_nvenc` follow the same rules. The full reasons are over the flags, in `HEVCNVEncEncodeQP`.
+
+### No adaptive quantization
+
+NVENC applies its spatial and temporal adaptive quantization under `constqp` too, so both are turned off explicitly. With them off, 20 real segments reached fidelity 93 with [22% less data](../BENCHMARKS.md#nvenc-adaptive-quantization), and each of them was smaller.
+
+They do hold banding down, but at a cost on every segment. The CAMBI gate measures the banding on each segment and lowers the QP only where it is too high: judging it is the gate's work, not a heuristic's. **If NVENC's banding matters, the CAMBI thresholds are the dial.**
+
+Do not turn it on, nor tune it, without the size *at the gates* on real content. A better score at the same QP proves nothing, since the search moves the QP.
+
+### A lookahead of 32, except on PQ
+
+Every input gets `-rc-lookahead 32`, except one coded with the PQ transfer, which gets none.
+
+**Why the lookahead.** It is one choice for every content. On the animation measured it cost 3% at most; on the live action, going without cost up to 12% ([figures](../BENCHMARKS.md#nvenc-lookahead)).
+
+**Why not on PQ.** With a lookahead, `hevc_nvenc` writes a mastering display and a light level of zeros on the keyframes it encodes in the last 28 frames of a segment. The cause seems to be in ffmpeg's wrapper, which gives the driver the addresses of local variables. This is a workaround and not a setting chosen for PQ, and it costs what the live action above shows, all of it PQ. Until ffmpeg is fixed, a lookahead on a PQ input brings the zeros back, and `TestNVEncKeepsHDRStaticMetadata` fails. How to tell it is fixed, and what to do then, is in the comment of the flag.
+
+**How a PQ input is told.** The caller says it (`PQ`, from `pipeline.EncoderAdapter.SourcePQ`), and the function also reads the transfer from the probe it makes of its input. Either is enough, which can only err towards no lookahead. The probe can fail, so `encode`, which knows its source, says it. `cmd/concurrency-check` does not, and relies on the probe. The histories of QPs do not mix: a PQ run has another VMAF model, whose name is in the file name.
+
+Rejected:
+
+- **No lookahead for any source**: up to 12% larger on live action.
+- **A setting per kind of content**: one choice for every content.
+- **`-b_qfactor`, `-b_qoffset`, `-init_qpB`**, which change how the QP is spread over the frame types. sptenc finds the QP a user would choose for an encoder with its own settings; it does not retune the encoder. Do not add them.
+
+Do not remove the lookahead nor change its depth without the size at the gates on live action *and* animation.
+
+**Limits.** No live-action SDR source and no PQ animation was measured: the two sets differ in content, in dynamic range and in VMAF model, and which of the three makes the difference is not known. The excerpts are short (4 minutes at most), from one machine and one driver, and `av1_nvenc` was run on animation alone. Shots holding a flash or a fade, where the lookahead's scene-cut and B-frame decisions could matter, were not looked at apart.
+
+## VideoToolbox
+
+The reasons and the figures are in `HEVCVideoToolboxEncodeQP`; the runs are in [BENCHMARKS.md](../BENCHMARKS.md#videotoolbox).
+
+- **The QP is a quality turned over.** `-q:v` goes from 1 to 100, higher being better; the search sees `101-X`. The encoder turns each value into one HEVC QP, in uneven steps: neighbouring values can make the same encode, and some QPs are never reached.
+- **`-g 250` and `-bf 1`**: ffmpeg otherwise passes its own defaults on, a keyframe every 12 frames and no B-frame.
+- **`dump_extra` must stay.** This encoder writes its quality into the parameter sets, and gives those in the header of the file alone. The merge keeps the header of the first segment, so without a copy before each keyframe every later segment is decoded with foreign parameter sets, into garbage. It is chained *after* the filter declaring the chroma location, so that the copies carry it: ffmpeg takes one `-bsf:v` per stream, the last one given.
+- **One encode at a time** (`videoToolboxEncodes`). Two encodes at once change each other's output. The lock covers the encode alone: the counts, the VMAF passes and the hardware decodes go on beside it, and do not disturb it ([figures](../BENCHMARKS.md#two-encodes-at-once)).
+
+Rejected for that last point: forcing one segment at a time, which loses the time gained on everything that is not an encode; `-prio_speed 0`, which changes nothing; and documenting the exception, which leaves the output larger and different at each run.
+
+Limits:
+
+- The lock is held by the process. Two programs encoding at once are not kept apart. `cmd/concurrency-check` tests any encoder on any machine.
+- The bytes of the stream differ from one lone run to the next; the pictures and the size do not. **Compare those**, never a checksum of the stream.
+
+## The master
+
+`FFV1VideoMaster` writes the lossless file every encode and every VMAF pass of a segment reads: FFV1, intra only, 10-bit 4:2:0, limited range.
+
+**Why FFV1.** It can be cut at any frame, and the CPU decodes it fast. No GPU decodes it, so each attempt decodes it twice on the CPU, and that is accepted. A lossless HEVC master, which NVDEC decodes, was measured: the same outputs for less CPU, but a longer search, NVDEC being the limit, and files 1.9 to 2.6 times as large ([figures](../BENCHMARKS.md#a-lossless-hevc-master-against-ffv1)). A second kind of master is not worth its upkeep without a new fact, such as a much faster hardware decoder.
+
+**Two ways to make segments, one result.** `encode` and `split` have ffmpeg write the master already cut, so that the master and its segments are never on the disk together; `split --master` cuts an existing one (`Segment`). Both share the arguments of the encode (`FFV1VideoMaster`) and those of the cut (`segmentsOutputArgs`), and `TestFFV1VideoMasterSegments` compares their packets. Cuts are frame indexes, not times.
+
+**Never cut the source by a stream copy**: it cuts at keyframes only, and loses frames where the groups of pictures are open (`Segment`).
+
+**Some codecs are always decoded on the CPU**: MPEG-1, MPEG-2, MPEG-4 Part 2 and MJPEG. Their pictures depend on the inverse DCT of the decoder, and a GPU gives others than ffmpeg (`IsNVDecCompatible`).
+
+### Sources that are converted
+
+**An RGB source is converted once, by `RGBToYUVFilter`**: in the master, and in the final VMAF, which reads the source again. Both then hold the same pictures. The matrix follows the primaries the source declares, or `--rgb-matrix`; the range is limited, and the chroma sited on the left, where HEVC decoders read it when nothing is said.
+
+**A 4:4:4 source is subsampled once, sited on the left too** (`FullChromaToMasterFilter`): ffmpeg sites it in the center by default and declares nothing.
+
+A step that reads the source as YUV must apply the same filter, with the matrix of the run. The RGB and 4:4:4 segments of a [pre-split directory](../cmd/sptenc/README.md#pre-split-directories) get masters the same way.
+
+Rejected for RGB:
+
+- **ffmpeg's own choice**: BT.601's matrix, declared nowhere, or whatever the other input of a filter graph has.
+- **A matrix guessed from the resolution**: every file made would declare the guess as a fact.
+- **zscale**: not every ffmpeg has it, and the master would depend on the build.
+
+The master's ffmpeg can also give the decoded frames to a reader while it writes ([Raw frames](#raw-frames)).
+
+## Frames numbered by their index
+
+The master and every encode start their filters with a `setpts` that numbers the frames: frame N is at N times the duration of a frame.
+
+**Why.** An encoder rounds each timestamp to one tick per frame. Where the frames of a source lie half a frame off that grid, two of them round to the same tick: a third of them did, in the master and in the output, with nothing said. A stream on the grid gets the timestamps it had (`frameIndexTimestamps`).
+
+**Where the count starts.** The master starts at the tick of its first frame. The encodes of the pipeline start at 0 (`frameIndexTimestampsFromZero`, asked by `FromZero`): the encode of a segment of one frame declares no start in Matroska, and would land late in the merge if it did not start at 0. For a program calling an encoder function without `FromZero`, the start of its input is kept.
+
+**A new encode of decoded frames puts `encodeTimestamps` first in its filters**, and the pipeline sets its `FromZero`. The frames fed to the detection and to the measure of the light level are numbered too.
+
+**The frame counter is the exception** (`CountFrames`): it measures how long the frames last, to tell a [variable frame rate](../cmd/sptenc/README.md#constant-frame-rate-only). Numbered, they would all last the same.
+
+Limit: counting a file off the grid prints one `non monotonically increasing dts` line per shared tick, even without `--debug` ([figures](../BENCHMARKS.md#error-lines-of-counting-a-source-off-the-frame-grid)). The count is right. The encodes are on the grid and print none.
+
+Rejected:
+
+- **`-enc_time_base demux`**: keeps timestamps that are off the grid, and changes the time base of every encode.
+- **`-r` on the input**: numbers the master from 0 too, and puts the rate in every command.
+- **From 0 for every caller**: changes what the public functions write.
+
+## The streams a command reads
+
+Without a `-map`, ffmpeg chooses: the video it ranks first, which is not always the first one, and an audio stream wherever the output takes one. The null output takes one, so a command that only looks at the video can fail on an audio track it can not decode.
+
+**Every command names what it reads**: `-map`, or `-an` where a filter graph feeds the output, as in the VMAF passes. A new command does too.
+
+**The video is `0:V:0`, and its description is `VideoTrackSkippingCovers`.** To ffmpeg a cover is a video stream, and an MP4 file can list it before its video. The `V` specifier skips the covers, in ffmpeg, in a filter graph (`[0:V:0]`) and in ffprobe's `-select_streams`. Whatever reads or describes a source goes through these two: the master, the segments, the counts, the frames of the detection, the encodes, the VMAF graph, and the probes of `cmd/sptenc` and of the adapter. `VideoTrack`, which can be a cover, only serves to tell a file holding nothing else.
+
+**Behind the concat demuxer, the video is mapped by its index** (`ConcatConfig.VideoStreamIndex`). The demuxer forgets which streams are covers, so `V` takes them. The index is the one of the first file, and the callers check that every file has its video there.
+
+## Putting segments back together
+
+`GenerateConcatList` writes the list of the files, `Concat` merges them by a stream copy. Two corrections make the timestamps right, and **neither is optional**:
+
+1. **The list says how long each file lasts**: its number of frames, counted, over the frame rate. The duration a container declares is rounded, about 0.3 ms too long per file at 23.976 fps, and the errors add up: [46 ms](../BENCHMARKS.md#segment-durations-at-the-concat) on an episode of 163 segments.
+2. **The timestamps are snapped to the frame grid** (`frameGridSnap`). The demuxer rounds the start of each file to the millisecond and adds it to timestamps already rounded, so some frames last 43 ms, and sptenc would refuse its own outputs as of a variable frame rate. The snap only corrects errors under half a frame, which is why it does not replace the first correction.
+
+Two callers use them differently:
+
+- **The merges of `encode`** (the encodes, and the segments of a pre-split directory for the final VMAF) count the grid from the first timestamp of the video. An encode holds its video alone and starts with it, so nothing else is to be known. The segments of a user may not start alike, and it does not matter: VMAF pairs the frames by their order. So their merge is snapped like the other one, and not placed by its gaps.
+- **The [`concat` command](../cmd/sptenc/README.md#the-concat-command)**, given any files, says where the first frame belongs (`FirstFrame`), and gives as durations what separates the pictures of one file from those of the next. Such a duration can be negative. The demuxer refuses a list whose sum goes below 0, so `GenerateConcatList` refuses it first. With `FirstFrame`, the snap also writes the decoding times 64 frames earlier (`decodeLeadFrames`): estimated for some first packets, they can come after the time a picture is shown, and the muxer then moves that picture.
+
+**The rate of the grid is the source's**, not the one the segments declare. Matroska can not store every rate: 59.94 fps reads back as `19001/317`, which would put the output 1 ms off its master on one frame in 60. A Matroska source at such a rate is read as that approximation from the start: its output matches its master, and both differ from the source's own timestamps in the same way.
+
+**A failed merge removes what it wrote**, unless the file was there before, or the caller keeps its directory for inspection (`KeepFailedOutput`).
+
+**Merged files must hold the same codec headers, or carry their own in every keyframe.** The output has those of the first file, and some codecs then decode the next ones wrong without an error. `CodecHeaders` tells which files go together; the callers ask it. A merge of files with different headers is decoded in software by the VMAF pass (`ReferenceInSoftware`), NVDEC failing on some.
+
+The rejected ways are in the comments of `GenerateConcatList` and `Concat`: keeping the timestamps of the source in the segments, a container with exact timestamps, a larger tolerance in the check of the frame rate. In `frameGridSnap`: a grid counted from 0, the rescaling of the filter itself, and the muxer's option setting its clock. Numbering the frames by their rank was rejected too: a stream copy hands the filter its packets in the order they are decoded, not shown.
+
+### How to check a change
+
+Any change to how segments are cut or merged is checked by comparing the sorted timestamps of the video packets of the output with the master's, frame by frame.
+
+- **In seconds** (`pts_time`), never as raw integers: the clock of a Matroska file depends on the build of ffmpeg, and on whether the file holds audio.
+- **Against the master, expect 0 ms on every frame.**
+- **With uneven segment lengths, and real encodes.** At 23.976 fps, 144 frames last exactly 6006 ms, which hides the rounding. Segments that are cut and not encoded keep the timestamps of the master, which hides it too.
+- **With segments holding audio**: AAC, whose first packet comes before 0, and a video that starts after its audio.
+- **Against the source itself**, the clocks differ. Expect 1 ms on one frame in 24 at 23.976 fps when mkvmerge made it from a raw stream, and on one in 60 at 59.94 fps when it was made any other way ([figures](../BENCHMARKS.md#a-master-against-its-source)). Expect up to half a millisecond against a finer clock, or 1 ms when the output's own clock is the millisecond.
+
+## The remux
+
+`RemuxSwapVideo` makes the final file: **the pictures of the new video, and everything else from the original**. It is the last step, after a search that can take days. So it leaves out what Matroska can not hold and says it, rather than fail; and a remux that does fail removes what it wrote.
+
+Refusing before the search a source holding such streams was rejected for each kind: the user would have to strip a track from a source whose every other stream the output can hold.
+
+### When the video starts
+
+ffmpeg brings each file to 0 by its earliest stream. A source whose video starts after its audio keeps that gap; the merged encodes, video alone, lose it. **So the new video is delayed by the gap of the original's video, less its own gap in its file** (`RemuxVideoOffset`). Only the remux reads that gap: the master, the segments and the merge start where they start.
+
+- **The gap is counted from the first packet, or from the first decoded frame when that packet is not a keyframe**, as in a source cut between two keyframes. Do not read the first frame of every video: in an AVI file its time is a guess of ffmpeg's. Do not decide on missing timestamps either: sound files have some.
+- **The delay is added in microseconds** and rounded once, by the muxer of the output. `-itsoffset` rounds it first, to the clock of the input.
+- **ffmpeg must count both files from the start their probes give.** In MPEG-TS and MPEG-PS it counts from the earliest stream *mapped*, and the remux leaves some out. `remuxStartArgs` therefore maps the stream each file starts with to a second output that writes nothing. **A stream newly left out of the output is left out there too.** Why not `-copyts` is in its comment.
+
+The runs: [a source cut between two keyframes](../BENCHMARKS.md#a-source-cut-between-two-keyframes-at-the-remux), [the start of a file](../BENCHMARKS.md#the-start-of-a-file-at-the-remux), [a video starting late](../BENCHMARKS.md#a-video-starting-late-in-its-file).
+
+### How long its frames last
+
+`encode` clears the durations of its merged encodes (`NewVideoDurationsFromRate`), and the muxer gives each frame the duration of the frame rate. Kept, they are rounded to the millisecond, and a recent ffmpeg writes them on every frame of the output (`remuxVideoDelayArgs`, [figures](../BENCHMARKS.md#block-durations-of-the-remuxed-video)).
+
+- **Only `encode` does it.** The `remux` command takes any file, and a declared rate does not prove that a Matroska video is constant.
+- **Never give `setts` a duration without its `pts` and `dts` expressions**: it then sets both to the decode timestamp.
+
+### The colours it declares
+
+The range, the matrix, the transfer and the primaries are **the new video's**, since the output holds its pictures. The original's are declared only where the new video declares none (`unknown` and `reserved` count as none), and that is said (`OriginalColor`). Each has its reasons: `RemuxColorRange`, `RemuxColorSpace`, `RemuxColorTransfer`, `RemuxColorPrimaries`.
+
+Limits:
+
+- An encoder that declared other values than its input's would have them written. The end of `encode` warns of it for a file; for a pre-split directory nothing tells it from segments that declare those values.
+- `libx265`, `hevc_nvenc`, `libsvtav1` and `av1_nvenc` keep the values of their input. VideoToolbox, VA-API and D3D12VA were not checked.
+- Segments that declare no colours are SDR to sptenc, even if their original is PQ. Their output then declares PQ, taken from the original, and the run says so.
+
+### The streams it takes
+
+| Stream | What becomes of it |
+|---|---|
+| Video of the new file | Every one that is not a cover (`1:V`, not the first alone) |
+| Video and covers of the original | Left out (`-0:v`). Mapped, a cover becomes a video track and [moves the output](../BENCHMARKS.md#covers-and-the-streams-ffmpeg-maps) by a frame; the caller [attaches them again](../cmd/sptenc/README.md#the-covers-of-the-original) (`FileCovers`, `ExtractCover`) |
+| Audio | Copied; or converted without loss, read apart, or left out (below) |
+| Subtitles | Copied, or converted to SubRip where that keeps the text, or left out (`RemuxSubtitle`) |
+| Attachments | Copied |
+| Data, and streams of no type ffmpeg knows | Left out, and said: Matroska takes none |
+
+**Audio** (`planRemuxAudio`). The Matroska muxer itself is asked, with a copy of no packet: a new audio codec needs nothing here. A stream it refuses is converted without loss, or left out if ffmpeg can not decode it; one that holds no packet is left out too. A stream that starts too late for ffmpeg to see when it opens the file is read from an input of its own, opened at its first packet. The runs: [codecs](../BENCHMARKS.md#audio-matroska-can-not-hold), [late streams](../BENCHMARKS.md#audio-starting-late-in-its-file).
+
+- Do not have the remux probe its own input for longer: ffmpeg keeps in memory all it reads to do so.
+- Do not place a late stream by an offset on its input (`-itsoffset`): past 10 s, ffmpeg takes it for a jump of the clock and closes it. A bitstream filter puts its first packet at the time it has in the file (`placedBSF`).
+
+**Subtitles.** The codecs that are copied are listed, not those that are refused: one missing from the list is converted or left out, with a line, where a missing refusal would fail the remux. SubRip and not ASS, whose times are in centiseconds. Leaving all such streams out was rejected: the text of an MP4 file and closed captions convert whole.
+
+Limits:
+
+- What a track declares beside its samples, such as a dynamic range or a downmix, was not compared after a conversion.
+- ffmpeg closes a jump of more than 10 s in an MPEG-TS or MPEG-PS file. That puts joined recordings one after the other, and it also closes a real silence. Whether to raise that threshold is not decided.
+- The list of subtitle codecs is that of ffmpeg 9.0.2. A stream that ffmpeg fails to decode while converting it was not run. Closed captions inside the video are not a stream, and are not handled.
+- A new video in MPEG-PS can hold pictures without a timestamp, and the `remux` command then fails at once. `-fflags +genpts` was rejected: right for MPEG-2, it put two pictures of an MPEG-1 video on one timestamp, with no error.
+- A new video in MPEG-TS or MPEG-PS that starts 8 s or more after its own audio fails at once too.
+
+### What it keeps in memory
+
+ffmpeg reads its inputs in step with the stream that is the furthest behind, and the muxer waits for a packet of every stream. Three forced subtitles in the first minute of a film were enough to keep the rest of the output in memory.
+
+**So each stream that would hold the others back is read from an input of its own**, which ends with its last packet (`readApart`): each subtitle track, from a small file written first; the attachments; and the audio that stays without a packet for a while. What the muxer waits for is then bounded, to ffmpeg's own 10 s ([figures](../BENCHMARKS.md#memory-of-the-remux)).
+
+- **A stream added to the remux that can stay without a packet takes an input of its own.**
+- **`-max_interleave_delta 0` must not come back** where the streams are read apart: it is no limit at all.
+
+Rejected: one intermediate file for every track, which would hold gigabytes of lossless audio and still have its tracks wait for each other; and mkvmerge, which the `remux` command does not need today, and for which the conversions and the places above would have to be made again.
+
+Limits:
+
+- The original is read once more, and once again for each audio track read apart: up to its end when the track ends early, whole when it holds no packet or a hole.
+- The bound is in time, so the memory follows the bit rate: 10 s are 12 MB at 10 Mb/s, 50 MB at 40.
+- On a few shapes of files the packets are not in the order they had, their times right on all.
+- With a VP8 or VP9 new video, the muxer waits without a limit until the first picture comes (read in its source, not run). The `remux` command alone can be given one.
+
+## VMAF
+
+`vmaf.go` holds the passes, their report and their probes. How a run uses them is decided in `setupVMAF` (`cmd/sptenc/helpers.go`); the CAMBI gate is in `core/cambi.go`, and the tags in `metadata/tags.go`.
+
+**VMAF runs on the CPU, with the v1 models.** Its inputs are decoded by the hardware decoder of the run where it takes their codec. The v1 models see what v0 is blind to: posterized gradients, changes of chroma, banding. `--vmaf-model` reaches any model libvmaf knows, v0 included. Do not bring back a choice of v0, a NEG option or a CUDA path: NEG is built into v1, and `libvmaf_cuda` has the features of v0 alone and fails on CAMBI.
+
+### Fidelity, and the banding added
+
+A v1 model puts two things in one score: what the encode lost against its source, and how much banding the picture shows (CAMBI), *the source's own included*. A banded source scores under 100 against itself, and [its score can even rise with the QP](../BENCHMARKS.md#sources-against-themselves). A floor on that number is no longer a floor on what the encoder did. So the two are gated apart:
+
+- **Fidelity** is the score of the same model with its CAMBI held at 0. A source scores 100 against itself, and the VMAF thresholds apply to it with the values used for v0: 93 by default, 95 for archival.
+- **The banding added** is measured by a second CAMBI that compares the encode with its source (`bandingFeature`). It is needed: on smooth gradients, fidelity passes 93 where the encoder adds [2 to 3.3 of banding](../BENCHMARKS.md#the-cambi-gate-on-smooth-gradients).
+
+`--vmaf-original` gates on the whole score, for comparisons with published figures. Its name is chosen so as not to look like a better setting.
+
+Rejected ([figures](../BENCHMARKS.md#gates-on-the-two-contents)):
+
+- **The whole score, with thresholds two points lower**: banded segments still pay for their source, and clean ones are gated too low.
+- **Giving the source's penalty back**, as an offset or a ratio. The encode has already smoothed part of that banding away, so this gives 4 to 6 points too many, goes over 100 at low QPs, and still rises with the QP. Doing it frame by frame changes the worst frame, not the pooled score.
+- **A threshold chosen to match the sizes of the v0 models**: no value does it on two contents. sptenc promises a quality, not a size.
+
+**Whether a model feeds on CAMBI is asked once, by a probe** (`VMAFCAMBIProbe`). The passes, the lines printed, the tags and the cache follow its answer, not ffmpeg's success: libvmaf says nothing when it is given an option the model does not use.
+
+### A pass and its report
+
+A pass is built from what it is asked to measure (`VMAFMeasures`), and its report is read on the exact keys that pass produces. **A key asked for and missing is an error.** A search by prefix would take one CAMBI for another. `VMAFReport.Summary` is what `encode` and `vmaf` print.
+
+A pass also fails, rather than score something else, when its report does not hold the number of frames the caller counted, and when the size, the pixel format, the range or the matrix changes in the middle of an input (`VMAFCompute`).
+
+### Pictures are compared, not what they declare
+
+ffmpeg converts one input of libvmaf to the matrix the other declares. Two files of the same pictures under two labels then score 77. **Both inputs are given the same matrix right before libvmaf** (`vmafSameMatrix`), so what is scored is what was decoded.
+
+- **`encode` never converts colours.** Nothing in sptenc converts a YUV picture to another matrix, so an encode declaring another one is the same pictures under another label. A colour-managed comparison would score a conversion that never took place. The [`vmaf` command](../cmd/sptenc/README.md#the-vmaf-command), given files from anywhere, does convert.
+- **An RGB input must be given its matrix** (`ReferenceRGBToYUV`, `DistortedRGBToYUV`): after the relabel, ffmpeg would convert it with BT.601's.
+- **The range is left to ffmpeg**, which brings a full range source to the limited range of its encodes, with the same scores.
+- **What a hardware decoder gives is first put back in the pixel format of a software decode**, its range held (`softwarePixelFormat`). Otherwise ffmpeg converts the encode to the format of the source, 8 bits for instance, and the final score is not the one of the search ([figures](../BENCHMARKS.md#hardware-decoded-inputs-of-a-vmaf-pass)).
+
+### Sizes that are refused
+
+Each model has sizes it can not take ([measured](../BENCHMARKS.md#minimum-picture-sizes)). So a run tries two pictures of the size of its source through each kind of pass it will make (`VMAFProbe`), before any long step. For what libvmaf refuses by itself, that is enough, and it follows libvmaf.
+
+Two cases need a rule of our own, because there libvmaf reads outside the pictures and what follows depends on the build:
+
+- **CAMBI's window larger than the picture**, at its smallest scale (`cambiWindow`): refused before ffmpeg starts. In height, libvmaf leaves its buffers. In width it stays inside them, but counts columns that do not exist, and sptenc would gate on that number.
+- **SpEED**, the chroma feature: libvmaf prints a line and goes on. The line is looked for. This needs no table of sizes, and works for a model sptenc does not know. Without the line, the outcome of the probe decides.
+
+The window is checked in every pass, not in the probe alone: `vmaf` probes the size of its reference, not the other file's.
+
+**No option turns a refusal off**: that would bring the silent failure back. A version check was rejected too, as `ffmpeg -version` does not give the version of libvmaf.
+
+Limits:
+
+- The rule of the window is that of libvmaf 3.2.1, and nothing reads the version. Once libvmaf is fixed, the rule still refuses until it is removed; if the arithmetic changes, it is wrong.
+- A model sptenc does not know is held to the options of the v1.0.16 models (unverified).
+- libvmaf's integer ADM also reads outside small pictures (its issue 1736), and neither rule sees it.
+- CAMBI rates fine steps in smooth areas, not a coarse posterization.
+
+### HDR
+
+A PQ source is scored with Netflix's HDR models, chosen from its height as the SDR ones are. The rules are the same: fidelity gated with the CAMBI of the model held at 0, the banding apart. Which sources are taken is in [cmd/sptenc](../cmd/sptenc/README.md#hdr-sources), the runs in [BENCHMARKS.md](../BENCHMARKS.md#pq-sources-and-the-hdr-models).
+
+- **Both inputs are declared the primaries, the transfer and the matrix of the source**, each keeping its own range (`VMAFRelabel`). An HDR model converts the pictures from all three, so giving the matrix alone, as for SDR, is not enough.
+- **The banding is read with the PQ transfer, in a pass of its own.** Beside an HDR model, CAMBI would measure the pictures the model converted. The caller still makes one call, and the two reports are merged. Each pass shows its own progress: one bar for both would need `core` to know of passes.
+- **A source can score a little under 100 against itself** with an HDR model ([figures](../BENCHMARKS.md#a-source-against-itself)), so a threshold on the worst frame can be out of reach.
+- **Pictures too long for the display of the model are refused** with libvmaf's own reason (`vmafDisplayLimit`).
+- **A model sptenc does not know is classified by libvmaf**, which refuses pictures without colours for an HDR model. Its name is not trusted: only libvmaf knows what a model takes.
+- **An ffmpeg that can not run these models is refused at once**, and `VMAFHDRModelError` says which piece is missing.
+
+## Chroma locations
+
+A 4:2:0 picture has one chroma sample for four pixels, and a stream declares where it sits. The master and the encodes hold the very samples of a 4:2:0 source, so **their streams must declare the source's location**. Left alone, some encoders do and some do not: `hevc_nvenc` declares none, which decoders read as the left ([what each writes](../BENCHMARKS.md#what-the-encoders-write)).
+
+- **Every encode passes through `hevc_metadata` or `av1_metadata`** with the location of its input (`EncodeChromaLocation`): one mechanism for every encoder, and only the headers change. The encoders' own option, `-chroma_sample_location`, was rejected: NVENC ignores it.
+- **For 4:2:0 inputs alone.** Another subsampling is converted by the encode, at a place that depends on the build, so the encode declares what its own frames do.
+- **The master declares it too** (`masterChromaLocation`): ffmpeg 9.0.2 loses it when it goes from 8 to 10 bits.
+- **AV1 can declare the left and the top left alone.** Another location is written as unknown, never as a wrong one.
+- **The end of `encode` checks it** (`verifyChromaLocation`, `cmd/sptenc`), in the track and in the bitstream of the output.
+
+**A VMAF pass compares samples, not the places they are declared at.** A recent ffmpeg moves the chroma of one input to the location of the other, and the same pictures then score lower. Both inputs are therefore given an unspecified location, *at the end of the graph alone* (`vmafSameChromaLocation`): before that, a 4:2:2 reference is converted to 4:2:0 from the location it declares, as its encodes were.
+
+An input that sptenc subsamples itself, RGB or 4:4:4, is sited on the left in `encode`, as its master is. The `vmaf` command sites it where the other file declares its own (`SubsampleChromaLocation`).
+
+Limits:
+
+- VA-API, D3D12VA and VideoToolbox were not run: they are given the filter, and what they write without it was not read.
+- Encodes of 4:2:2 segments get no filter. `hevc_nvenc` then declares the location of the segments in the track and none in the bitstream, and `av1_nvenc` declares it unknown.
+- A location that changes in the middle of a stream is not looked for.
+
+## Reading HDR side data and packets
+
+What a file declares of HDR can be in its container, in its bitstream, or in both. Each reader answers one question:
+
+| Function | Reads | For |
+|---|---|---|
+| `GetStreamsInfos`, `ReadHDRSideData` | The container | The Dolby Vision record, the static metadata of the track |
+| `FirstFrameSideData` | The first keyframe, decoded: the bitstream, else the container | What a source holds; `FrameThenStream` puts it before the container's |
+| `BitstreamSideData` | The first keyframe, from a raw stream | What the bitstream alone declares, its colours and its chroma location |
+| `KeyframesHDRSideData` | Every keyframe, nothing decoded | The static metadata of an output, segment by segment |
+| `ReadPacketMetadata`, `PacketRPUs` | Every packet | The Dolby Vision RPUs and the HDR10+ messages |
+| `FirstPacketMetadata` | The packet of the first keyframe | HDR10+ that ffmpeg's decoder does not show |
+| `VideoNALUnits` | Every NAL unit of every packet | Comparing two streams byte for byte |
+
+**An output is checked on every keyframe, in its bitstream.** Each segment is encoded alone, and an encoder can lose the metadata in some of them. `KeyframesHDRSideData` copies the messages of the keyframes into a raw stream, parsed in Go, and pairs them with the times ffprobe lists. Reading decoded frames was rejected: where the bitstream holds nothing, they show the values of the container, or those of the previous keyframe ([figures](../BENCHMARKS.md#reading-every-keyframe)).
+
+**The packets are read once for everything.** A film can be tens of gigabytes on a network share, so `ReadPacketMetadata` reads the RPUs and the HDR10+ messages in one pass, and hands the stream to other readers as it comes (`Tee`), hdr10plus_tool among them. The RPUs are read here and not by dovi_tool, whose extraction [puts some on the wrong frames](../BENCHMARKS.md#dolby-vision-rpus-and-the-frames-they-belong-to) (`PacketRPUs`).
+
+**Which packets show a frame is told by timestamps**: `CountFrames` can return those of the frames decoded (`CountFramesConfig.Timestamps`), and `FrameTimestamp` brings a packet's to the same clock. What is done with them is in [Carrying dynamic metadata](../cmd/sptenc/README.md#carrying-dynamic-metadata).
+
+**The packets before the first keyframe are read too** (`-copyinkf`): ffprobe lists them, and the two lists are paired by their order. hdr10plus_tool needs parameter sets before them, and gets those of the first keyframe first (`HEVCParameterSets`). Rejected ([figures](../BENCHMARKS.md#packets-before-the-first-keyframe)):
+
+- **`dump_extra=freq=all`**, to put parameter sets before every packet: what is read is no longer the source's packets, and the delimiters that number them are doubled.
+- **Leaving those packets out of the stream of hdr10plus_tool alone**: one stream would be numbered in two ways, to be paired again (not run).
+
+## Raw frames
+
+Two readers take decoded frames through a pipe, one whole frame per write.
+
+**The scene detection** (`FeedFrames`): 48x27 pixels in RGB24, converted and scaled by ffmpeg's default settings. That conversion is not exact, and it is the one the network was validated on, so it stays ([measured](../BENCHMARKS.md#transnetv2s-input-frames)). Scaling on the other side of the pipe was rejected: a 1080p frame is 6,220,800 bytes there, a scaled one 3,888, and the pipe would set the pace.
+
+The detection is the first pass over a source, so it also refuses the changes in the middle of a stream that the final VMAF would refuse, hours later (`pictureChange`).
+
+**The measure of the light level**: frames at their own size and bit depth, from a decode of their own for the segments of a pre-split directory (`FeedRawFrames`), or as a second output of the ffmpeg writing the master (`FFV1VideoMasterConfig.RawFrames`), which decodes them anyway.
+
+- **The samples must be the ones decoded.** `RawFormatOf` gives the planar format that only repacks them. The formats whose repacking changes samples are listed and refused (`rawFormatsInexact`); every other one was measured (`TestRawFormatsDirect`).
+- **The pipe is made larger**, by a function of each platform (`rawFramesPipe`): a 4K frame is about 25 MB, and the default pipe holds the decoder back.
+- **`ffmpeg` does not import `lightlevel`.** `cmd/sptenc` gives the measure its frames, and hands the result back to the encoders through their `ContentLight` field, which is ffmpeg's `-content_light` option (`ContentLightOption`, `ContentLightProbe`). How the value is chosen is in [The content light level](../cmd/sptenc/README.md#the-content-light-level).

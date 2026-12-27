@@ -63,10 +63,10 @@ func IsGPU(encoder Encoder) bool {
 	}
 }
 
-// GetCPURelative returns whether the given encoder is a GPU encoder and its CPU equivalent.
-// For GPU encoders (e.g. hevc_nvenc, av1_nvenc), it returns true and the corresponding CPU
-// encoder in the same codec family (libx265 for HEVC, libsvtav1 for AV1). For CPU encoders,
-// it returns false and the encoder itself. For unsupported encoders, it returns false and "".
+// GetCPURelative returns the CPU encoder of the codec of the given encoder, and whether that is the
+// given encoder itself: for a GPU encoder (e.g. hevc_nvenc, av1_nvenc), the CPU one (libx265 for
+// HEVC, libsvtav1 for AV1) and false; for a CPU encoder, itself and true; for an unsupported one,
+// "" and false.
 func GetCPURelative(encoder Encoder) (cpuRelative Encoder, alreadyCPU bool) {
 	switch encoder {
 	// HEVC
