@@ -1686,6 +1686,8 @@ func segmentsPacketsRefusal(ctx context.Context, segmentPaths []string, codec ff
 			fmt.Fprintf(liveprogress.Bypass(), "DEBUG: %s\n", s)
 		}
 	}
+	// the error of a failed count holds ffmpeg's status, not the lines saying why
+	printError := func(err error) { printRuntimeError(ctx, liveprogress.Bypass(), "", err) }
 	for i, path := range segmentPaths {
 		name := shellescape.Quote(filepath.Base(path))
 		packets, err := ffmpeg.CountVideoPackets(ctx, ffmpeg.CountVideoPacketsConfig{Path: path, Debug: printDebug})
@@ -1729,14 +1731,14 @@ func segmentsPacketsRefusal(ctx context.Context, segmentPaths []string, codec ff
 			// ffmpeg.CountFramesConfig.CopiedIntoMatroska; read with its edit list ignored, it also
 			// gives the samples an MP4 can hold before the keyframe its edit list starts from, which
 			// the merge, reading the edit list, never gives)
-			alone, err := ffmpeg.CountFrames(ctx, ffmpeg.CountFramesConfig{Path: path, Codec: codec, Debug: printDebug})
+			alone, err := ffmpeg.CountFrames(ctx, ffmpeg.CountFramesConfig{Path: path, Codec: codec, Debug: printDebug, RuntimeError: printError})
 			if err != nil {
 				if countCancelled(ctx, err) {
 					return err
 				}
 				return fmt.Errorf("failed to count the frames of segment %s, which holds video packets an edit list hides: %w", name, err)
 			}
-			merged, err := ffmpeg.CountFrames(ctx, ffmpeg.CountFramesConfig{Path: path, Codec: codec, CopiedIntoMatroska: true, Debug: printDebug})
+			merged, err := ffmpeg.CountFrames(ctx, ffmpeg.CountFramesConfig{Path: path, Codec: codec, CopiedIntoMatroska: true, Debug: printDebug, RuntimeError: printError})
 			if err != nil {
 				if countCancelled(ctx, err) {
 					return err
@@ -1752,7 +1754,7 @@ func segmentsPacketsRefusal(ctx context.Context, segmentPaths []string, codec ff
 			return fmt.Errorf("segment %s does not start its video on a keyframe (a stream copy cut between two keyframes starts on packets that decode against pictures before the cut): the segments of a directory must all start their video on a keyframe but the first, the merge of the segments the final VMAF is computed against decoding those packets against the pictures of the segment before",
 				name)
 		case packets.BeforeStart > 0:
-			frames, err := ffmpeg.CountFrames(ctx, ffmpeg.CountFramesConfig{Path: path, Codec: codec, Debug: printDebug})
+			frames, err := ffmpeg.CountFrames(ctx, ffmpeg.CountFramesConfig{Path: path, Codec: codec, Debug: printDebug, RuntimeError: printError})
 			if err != nil {
 				if countCancelled(ctx, err) {
 					return err

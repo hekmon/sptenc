@@ -39,8 +39,10 @@ const (
 	// it stands in for, and exits with status 234: what ffmpeg left when the Matroska muxer refused
 	// a stream of the remux.
 	fakeFFmpegPartial = "partial"
-	// fakeFFmpegFail prints the text of fakeFFmpegStderrEnv on its standard error and exits with
-	// status 234, ffmpeg's status when libvmaf refuses a model or the colours of its pictures.
+	// fakeFFmpegFail prints the text of fakeFFmpegStderrEnv on its standard error, then the content
+	// of the file at the path given when there is one, for a text longer than a variable of the
+	// environment can be, and exits with status 234, ffmpeg's status when libvmaf refuses a model
+	// or the colours of its pictures.
 	fakeFFmpegFail = "fail"
 	// fakeFFmpegPasses runs a VMAF pass in the directory given: it appends the filter graph of its
 	// arguments (-filter_complex) as a line to fakePassesGraphs there, copies fakePassesBanding there
@@ -153,6 +155,14 @@ func runFakeFFmpeg(fake, path string, args []string) int {
 		return 0
 	case fakeFFmpegFail:
 		fmt.Fprint(os.Stderr, os.Getenv(fakeFFmpegStderrEnv))
+		if path != "" {
+			text, err := os.ReadFile(path)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
+			_, _ = os.Stderr.Write(text)
+		}
 		return 234
 	case fakeFFmpegPasses:
 		var graph string

@@ -124,16 +124,28 @@ func standardProgress(ffmpegOutput io.ReadCloser, progress func(stats ProgressSt
 	}
 }
 
+// stderrForwarder gives runtimeError every line ffmpeg writes on its standard error, whatever its
+// length, and drops them without it. It reads to the end in both cases: closed before, the pipe has
+// ffmpeg killed by SIGPIPE at its next write, and the caller reads that signal where the exit status
+// of ffmpeg was due.
 func stderrForwarder(stderr io.ReadCloser, runtimeError func(error)) {
 	defer stderr.Close()
 	if runtimeError == nil {
+		_, _ = io.Copy(io.Discard, stderr)
 		return
 	}
-	scanner := bufio.NewScanner(stderr)
-	for scanner.Scan() {
-		runtimeError(errors.New(scanner.Text()))
-	}
-	if err := scanner.Err(); err != nil {
-		runtimeError(fmt.Errorf("error reading ffmpeg stderr: %w", err))
+	// not a bufio.Scanner, which stops reading on a line longer than its buffer
+	reader := bufio.NewReader(stderr)
+	for {
+		line, err := reader.ReadString('\n')
+		if line != "" {
+			runtimeError(errors.New(strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")))
+		}
+		if err != nil {
+			if err != io.EOF {
+				runtimeError(fmt.Errorf("error reading ffmpeg stderr: %w", err))
+			}
+			return
+		}
 	}
 }

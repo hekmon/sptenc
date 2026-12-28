@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hekmon/liveterm/v2"
 	"github.com/hekmon/sptenc/ffmpeg"
 	"github.com/hekmon/sptenc/mkvtoolnix"
 )
@@ -441,5 +444,82 @@ func TestEncodePreSplitPackets(t *testing.T) {
 		} else if _, statErr := os.Stat(filepath.Join(work, "output.mkv")); statErr != nil {
 			t.Errorf("%s: expected an output: %s", tc.name, statErr)
 		}
+	}
+}
+
+// cancelledContext is a context whose Err says the run is cancelled and whose Done never closes:
+// the lines ffmpeg prints then reach RuntimeError after the cancellation, as those read while a
+// cancel is killing it would.
+type cancelledContext struct{ context.Context }
+
+func (cancelledContext) Err() error { return context.Canceled }
+
+// TestProbePreSplitSegmentsCountErrors: the three counts of the frames of segmentsPacketsRefusal
+// print each error line of ffmpeg, which the error of a failed count does not hold, and print
+// nothing once the run is cancelled. The stand-in ffmpeg (fakeFFmpegCountFailsEnv) prints a line
+// and fails the runs holding one argument: -progress, given to every count and here to nothing run
+// before the count tried, and pipe:0, given to the count of a stream copy alone, the count of the
+// segment as it is running for real before it.
+func TestProbePreSplitSegmentsCountErrors(t *testing.T) {
+	ctx := context.Background()
+	clips := t.TempDir()
+	h264ClosedMP4 := packetsClip(t, ctx, clips, "h264_closed.mp4", "libx264", "-c:v", "libx264", "-g", "24", "-bf", "2",
+		"-x264-params", "scenecut=0")
+	hevcOpen := packetsClip(t, ctx, clips, "hevc_open.mkv", "libx265", "-c:v", "libx265", "-x265-params", x265Params("1"))
+	hidden := firstSegmentEditList(t, ctx, h264ClosedMP4)
+	leading := packetsCut(t, ctx, hevcOpen, "mkv", 0, "-segment_time", "1")
+
+	real, err := exec.LookPath(ffmpeg.FFMPEGBinary)
+	if err != nil {
+		t.Skipf("%s not found: %s", ffmpeg.FFMPEGBinary, err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := ffmpeg.FFMPEGBinary
+	t.Cleanup(func() { ffmpeg.FFMPEGBinary = binary })
+	ffmpeg.FFMPEGBinary = executable
+
+	for _, tc := range []struct {
+		name     string
+		segments []string
+		codec    ffmpeg.CodecName
+		argument string
+		failure  string // what the error of the count holds
+	}{
+		{"a first segment alone", hidden, ffmpeg.CodecVideoAVC, "-progress",
+			"failed to count the frames of segment seg_00.mp4, which holds video packets an edit list hides: "},
+		{"a first segment stream-copied into Matroska", hidden, ffmpeg.CodecVideoAVC, "pipe:0",
+			"failed to count the frames of segment seg_00.mp4 stream-copied into Matroska: "},
+		{"a segment holding packets before the start of its video", leading, ffmpeg.CodecVideoHEVC, "-progress",
+			"failed to count the frames of segment seg_01.mkv, which holds video packets presented before the start of its video: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(fakeFFmpegCountFailsEnv, tc.argument+"\n"+real)
+			probe := func(ctx context.Context) (string, error) {
+				var out bytes.Buffer
+				previous := liveterm.Output
+				liveterm.Output = &out
+				defer func() { liveterm.Output = previous }()
+				err := segmentsPacketsRefusal(ctx, tc.segments, tc.codec, false)
+				return out.String(), err
+			}
+			printed, err := probe(ctx)
+			if err == nil || !strings.HasPrefix(err.Error(), tc.failure) {
+				t.Errorf("want %q, got %v", tc.failure, err)
+			}
+			if want := "ERROR: " + fakeFFmpegCountLine + "\n"; !strings.Contains(printed, want) {
+				t.Errorf("want the line %q printed, got %q", want, printed)
+			}
+			printed, err = probe(cancelledContext{ctx})
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) {
+				t.Errorf("want the failure of the cancelled count, got %v", err)
+			}
+			if printed != "" {
+				t.Errorf("want nothing printed once the run is cancelled, got %q", printed)
+			}
+		})
 	}
 }

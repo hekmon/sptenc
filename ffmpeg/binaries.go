@@ -66,7 +66,8 @@
 // RuntimeError what goes wrong without ending the call (the lines ffmpeg prints as errors, a
 // priority that could not be lowered), and FFMPEGStatsReport the progress, every StatsPeriod. They
 // are called from goroutines of the call, two of them possibly at once, and never after it has
-// returned.
+// returned. Without RuntimeError these lines are dropped: the error of a failed ffmpeg holds its
+// exit status, not its message.
 //
 // Long runs ask for ProcessPriority, the idle level by default, so that the machine stays usable
 // during hours of encoding: one level for all of them. Short ones, such as the versions, the lists

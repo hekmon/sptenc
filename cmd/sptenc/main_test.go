@@ -8,7 +8,9 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -237,6 +239,36 @@ func holdAsFakeFFmpeg(mark string) {
 	}
 }
 
+// fakeFFmpegCountFailsEnv makes the test binary a fake ffmpeg that fails the runs holding one
+// argument (failingFFmpeg). Its value is that argument, then the path of the real ffmpeg, which
+// makes every other run, on two lines.
+const fakeFFmpegCountFailsEnv = "SPTENC_TEST_FAKE_FFMPEG_COUNT_FAILS"
+
+// fakeFFmpegCountLine is the line the fake of fakeFFmpegCountFailsEnv prints, at the error level,
+// before it fails.
+const fakeFFmpegCountLine = "[error] the stand-in fails this count"
+
+// failingFFmpeg runs the fake ffmpeg of fakeFFmpegCountFailsEnv, whose value is spec. It does not
+// return.
+func failingFFmpeg(spec string) {
+	argument, real, _ := strings.Cut(spec, "\n")
+	if slices.Contains(os.Args[1:], argument) {
+		fmt.Fprintln(os.Stderr, fakeFFmpegCountLine)
+		os.Exit(3)
+	}
+	cmd := childprocess.Command(real, os.Args[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			os.Exit(exit.ExitCode())
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	os.Exit(0)
+}
+
 // TestMain runs, by the first argument or the environment of the test binary, the child process
 // of a detection (runChild), a fake ffmpeg holding still (fakeFFmpegHoldEnv), a fake ffmpeg
 // renaming VMAF models or a fake ffprobe beside it (fakeFFmpegAliasesEnv, a copy of the test binary
@@ -268,6 +300,9 @@ func TestMain(m *testing.M) {
 		if _, real := aliasedProgram(spec); real != "" {
 			runFFmpegWithAliases(spec, real)
 		}
+	}
+	if spec := os.Getenv(fakeFFmpegCountFailsEnv); spec != "" {
+		failingFFmpeg(spec)
 	}
 	if value := os.Getenv(sptencHoldThreadsEnv); value != "" {
 		holdThreads(value)
