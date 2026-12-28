@@ -393,14 +393,20 @@ const (
 func countFramesLogs(ffmpegOutput io.ReadCloser, timestamps *[]time.Duration, runtimeError func(error)) (
 	nbDurations int, shortest, longest, total time.Duration, withoutPTS int) {
 	defer ffmpegOutput.Close()
-	scanner := bufio.NewScanner(ffmpegOutput)
+	// not a bufio.Scanner: see stderrForwarder
+	reader := bufio.NewReader(ffmpegOutput)
 	var (
+		readErr           error
 		previousTime      time.Duration
 		previousTimeKnown bool
 	)
 	levels := ffmpegLineLevels{}
-	for scanner.Scan() {
-		line := scanner.Text()
+	for readErr == nil {
+		var line string
+		if line, readErr = reader.ReadString('\n'); line == "" {
+			continue
+		}
+		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		level := levels.of(line)
 		switch {
 		case strings.Contains(line, metadataMarker) && strings.Contains(line, metadataFrameKey):
@@ -437,8 +443,8 @@ func countFramesLogs(ffmpegOutput io.ReadCloser, timestamps *[]time.Duration, ru
 			}
 		}
 	}
-	if err := scanner.Err(); err != nil && runtimeError != nil {
-		runtimeError(fmt.Errorf("error reading ffmpeg stderr: %w", err))
+	if readErr != io.EOF && runtimeError != nil {
+		runtimeError(fmt.Errorf("error reading ffmpeg stderr: %w", readErr))
 	}
 	return
 }

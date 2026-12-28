@@ -22,6 +22,9 @@ const (
 	fakeFFmpegPathEnv   = "SPTENC_TEST_FAKE_FFMPEG_PATH"
 	fakeFFmpegStderrEnv = "SPTENC_TEST_FAKE_FFMPEG_STDERR"
 	fakeFFmpegPeaksEnv  = "SPTENC_TEST_FAKE_FFMPEG_PEAKS"
+	// fakeFFmpegStderrFileEnv names a file fakeFFmpegOutputFail writes on its standard error after
+	// the text of fakeFFmpegStderrEnv, for a text longer than a variable of the environment can be.
+	fakeFFmpegStderrFileEnv = "SPTENC_TEST_FAKE_FFMPEG_STDERR_FILE"
 )
 
 // The fakes, the values of fakeFFmpegEnv.
@@ -63,8 +66,9 @@ const (
 	// reader stops on an error of its own and kills it.
 	fakeFFmpegOutputHold = "output-hold"
 	// fakeFFmpegOutputFail copies the file at the path given to its standard output, prints the
-	// text of fakeFFmpegStderrEnv on its standard error and exits with status 3: an ffmpeg failing
-	// by itself, its output cut short.
+	// text of fakeFFmpegStderrEnv on its standard error, then the content of the file of
+	// fakeFFmpegStderrFileEnv when one is named, and exits with status 3: an ffmpeg failing by
+	// itself, its output cut short.
 	fakeFFmpegOutputFail = "output-fail"
 	// fakeFFprobeNoPacketFlags stands in for ffprobe (useFakeFFprobe): it runs the ffprobe at the
 	// path given with its arguments, its standard streams and its exit status, but when its
@@ -239,6 +243,14 @@ func runFakeFFmpeg(fake, path string, args []string) int {
 			time.Sleep(60 * time.Second)
 		case fakeFFmpegOutputFail:
 			fmt.Fprint(os.Stderr, os.Getenv(fakeFFmpegStderrEnv))
+			if file := os.Getenv(fakeFFmpegStderrFileEnv); file != "" {
+				text, err := os.ReadFile(file)
+				if err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					return 2
+				}
+				_, _ = os.Stderr.Write(text)
+			}
 			return 3
 		}
 		return 0

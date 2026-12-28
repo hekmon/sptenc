@@ -384,10 +384,16 @@ func feed(ctx context.Context, config feedConfig) (frames int, err error) {
 // runtimeError.
 func feedFramesLogs(ffmpegOutput io.ReadCloser, reasons pictureChangeReasons, debug func(string), runtimeError func(error)) (err error) {
 	defer ffmpegOutput.Close()
-	scanner := bufio.NewScanner(ffmpegOutput)
+	// not a bufio.Scanner: see stderrForwarder
+	reader := bufio.NewReader(ffmpegOutput)
 	levels := ffmpegLineLevels{}
-	for scanner.Scan() {
-		line := scanner.Text()
+	var readErr error
+	for readErr == nil {
+		var line string
+		if line, readErr = reader.ReadString('\n'); line == "" {
+			continue
+		}
+		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		level := levels.of(line)
 		switch {
 		case strings.Contains(line, graphPropertiesMarker) && strings.Contains(line, framePropertiesMarker):
@@ -404,8 +410,8 @@ func feedFramesLogs(ffmpegOutput io.ReadCloser, reasons pictureChangeReasons, de
 			}
 		}
 	}
-	if scanErr := scanner.Err(); scanErr != nil && runtimeError != nil {
-		runtimeError(fmt.Errorf("error reading ffmpeg stderr: %w", scanErr))
+	if readErr != io.EOF && runtimeError != nil {
+		runtimeError(fmt.Errorf("error reading ffmpeg stderr: %w", readErr))
 	}
 	return
 }
