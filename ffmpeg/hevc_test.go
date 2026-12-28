@@ -2,6 +2,7 @@ package ffmpeg
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"al.essio.dev/pkg/shellescape"
 )
 
 // TestHEVCVideoToolboxEncodeQPOneAtATime checks that the hevc_videotoolbox encodes of the process
@@ -51,6 +54,176 @@ func TestHEVCVideoToolboxEncodeQPOneAtATime(t *testing.T) {
 		if err != nil {
 			t.Errorf("encode %d ran at the same time as another one: %v", i, err)
 		}
+	}
+}
+
+// TestHEVCVideoToolboxEncodeQPNot10Bit encodes, for real, the inputs VideoToolbox decodes that are
+// not 10-bit: 8-bit H.264, 8-bit HEVC and 12-bit HEVC, 24 frames each. The frames ffmpeg hands the
+// filters are in memory whichever decoder gave them (see HEVCVideoToolboxEncodeQP), and a chain
+// taking them for hardware frames fails every one of the three. And 10-bit gray, in HEVC and in
+// FFV1, which ffmpeg converts to 8 bits when the chain names no format, failing the encode. Each
+// encode must hold its input's frames at its input's times, in 10 bits, the gray ones with the luma
+// of their input within the loss of an encode and a neutral chroma. Skipped without
+// hevc_videotoolbox, and a case without the encoder of its clip.
+func TestHEVCVideoToolboxEncodeQPNot10Bit(t *testing.T) {
+	ctx := context.Background()
+	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	encoders, err := GetEncoders(ctx)
+	if err != nil {
+		t.Fatalf("list ffmpeg's encoders: %s", err)
+	}
+	if !encoders.Has(string(HEVCEncoderVideoToolbox)) {
+		t.Skipf("ffmpeg has no %s encoder", HEVCEncoderVideoToolbox)
+	}
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name, encoder, pixFmt string
+	}{
+		{"8-bit H.264", "libx264", "yuv420p"},
+		{"8-bit HEVC", "libx265", "yuv420p"},
+		{"12-bit HEVC", "libx265", "yuv420p12le"},
+		{"10-bit gray HEVC", "libx265", "gray10le"},
+		{"10-bit gray FFV1", "ffv1", "gray10le"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !encoders.Has(tc.encoder) {
+				t.Skipf("ffmpeg has no %s encoder", tc.encoder)
+			}
+			input := filepath.Join(dir, tc.encoder+"_"+tc.pixFmt+".mkv")
+			if output, err := exec.CommandContext(ctx, FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i",
+				"testsrc2=size=320x192:rate=24", "-frames:v", "24", "-pix_fmt", tc.pixFmt, "-c:v", tc.encoder, input).CombinedOutput(); err != nil {
+				t.Fatalf("failed to write %s: %s\n%s", input, err, output)
+			}
+			if got := probeVideo(t, ctx, input); got.PixFmt != tc.pixFmt || IsVideoToolboxDecCompatible(got.CodecName) != (tc.encoder != "ffv1") {
+				t.Fatalf("the input holds %s %s pictures, want %s ones, of a codec given to VideoToolbox unless FFV1", got.CodecName, got.PixFmt, tc.pixFmt)
+			}
+			encode := filepath.Join(dir, "encode_"+filepath.Base(input))
+			if err := HEVCVideoToolboxEncodeQP(ctx, HEVCVideoToolboxEncodeQPConfig{Input: input, Quantization: 50, Output: encode, FromZero: true,
+				RuntimeError: func(err error) { t.Errorf("ffmpeg said: %s", err) }}); err != nil {
+				t.Fatal(err)
+			}
+			if want, got := videoTimes(t, input), videoTimes(t, encode); len(want) != 24 || !slices.Equal(got, want) {
+				t.Errorf("the encode holds %d frames at %v, its input %d at %v", len(got), got, len(want), want)
+			}
+			if got := probeVideo(t, ctx, encode).PixFmt; got != "yuv420p10le" {
+				t.Errorf("the encode holds %s pictures, want yuv420p10le", got)
+			}
+			if tc.pixFmt == "gray10le" {
+				checkGrayEncode(t, ctx, input, encode)
+			}
+		})
+	}
+}
+
+// checkGrayEncode compares the pictures of encode, 10-bit in limited range, with those of its input,
+// 10-bit gray in full range, brought to the limited range: the mean absolute difference of their luma
+// must stay under 8 codes of 1023, the loss of an encode, where levels left in full range are more than
+// 30 away, and every chroma sample of the encode must be 512, no colour, within 1.
+func checkGrayEncode(t *testing.T, ctx context.Context, input, encode string) {
+	t.Helper()
+	decode := func(path, format string) (codes []uint16) {
+		output, err := exec.CommandContext(ctx, FFMPEGBinary, "-loglevel", "error", "-nostdin", "-i", path, "-map", "0:V:0",
+			"-fps_mode", "passthrough", "-pix_fmt", format, "-f", "rawvideo", "pipe:1").Output()
+		if err != nil {
+			t.Fatalf("failed to decode %s: %s", path, err)
+		}
+		for i := 0; i+1 < len(output); i += 2 {
+			codes = append(codes, binary.LittleEndian.Uint16(output[i:]))
+		}
+		return
+	}
+	if in, out := probeVideo(t, ctx, input).ColorRange, probeVideo(t, ctx, encode).ColorRange; in != "pc" || out != "tv" {
+		t.Fatalf("want a full range input and a limited range encode, got %q and %q", in, out)
+	}
+	const luma, frame = 320 * 192, 320 * 192 * 3 / 2
+	want, got := decode(input, "gray10le"), decode(encode, "yuv420p10le")
+	if len(want) == 0 || len(got)/frame != len(want)/luma {
+		t.Fatalf("%d samples decoded from the input, %d from its encode", len(want), len(got))
+	}
+	var difference, coloured int
+	for i, code := range got {
+		if at := i % frame; at < luma {
+			limited := 64 + (int(want[i/frame*luma+at])*876+511)/1023
+			difference += max(int(code), limited) - min(int(code), limited)
+		} else if code < 511 || code > 513 {
+			coloured++
+		}
+	}
+	mean := float64(difference) / float64(len(want))
+	if mean >= 8 {
+		t.Errorf("the luma of the encode differs from its input's by %.2f codes of 1023 on average, want under 8", mean)
+	}
+	if coloured > 0 {
+		t.Errorf("%d chroma samples of the encode of gray pictures hold a colour", coloured)
+	}
+}
+
+// TestHEVCVideoToolboxFilterChain holds the filters of HEVCVideoToolboxEncodeQP for the kinds of
+// input it tells apart, read from the command line its Debug callback gives: the timestamps alone
+// for a 10-bit input, decoded by VideoToolbox (HEVC) or not (FFV1), and the conversion to p010le
+// after them for any other, a gray one of 10 bits included. The clips are made and probed for real, then ffmpeg is a path that does
+// not exist (the command line is given before it starts): the test needs no VideoToolbox. Skipped
+// without ffmpeg or ffprobe, and a case without the encoder of its clip.
+func TestHEVCVideoToolboxFilterChain(t *testing.T) {
+	ctx := context.Background()
+	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	encoders, err := GetEncoders(ctx)
+	if err != nil {
+		t.Fatalf("list ffmpeg's encoders: %s", err)
+	}
+	timestamps := encodeTimestamps(true)
+	for _, tc := range []struct {
+		encoder, pixFmt string
+		hardware        bool
+		want            string
+	}{
+		{"libx264", "yuv420p", true, timestamps + ",format=p010le"},
+		{"libx265", "yuv420p", true, timestamps + ",format=p010le"},
+		{"libx265", "yuv420p12le", true, timestamps + ",format=p010le"},
+		{"libx265", "yuv420p10le", true, timestamps},
+		{"ffv1", "yuv420p", false, timestamps + ",format=p010le"},
+		{"ffv1", "yuv420p10le", false, timestamps},
+		{"ffv1", "yuv422p10le", false, timestamps},
+		{"libx265", "gray10le", true, timestamps + ",format=p010le"},
+		{"ffv1", "gray10le", false, timestamps + ",format=p010le"},
+	} {
+		t.Run(tc.encoder+" "+tc.pixFmt, func(t *testing.T) {
+			if !encoders.Has(tc.encoder) {
+				t.Skipf("ffmpeg has no %s encoder", tc.encoder)
+			}
+			dir := t.TempDir()
+			input := filepath.Join(dir, "input.mkv")
+			if output, err := exec.CommandContext(ctx, FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i",
+				"testsrc2=size=320x192:rate=24", "-frames:v", "2", "-pix_fmt", tc.pixFmt, "-c:v", tc.encoder, input).CombinedOutput(); err != nil {
+				t.Fatalf("failed to write %s: %s\n%s", input, err, output)
+			}
+			ffmpegBinary := FFMPEGBinary
+			t.Cleanup(func() { FFMPEGBinary = ffmpegBinary })
+			FFMPEGBinary = filepath.Join(dir, "no-ffmpeg")
+			var command string
+			if err := HEVCVideoToolboxEncodeQP(ctx, HEVCVideoToolboxEncodeQPConfig{Input: input, Quantization: 50, FromZero: true,
+				Output: filepath.Join(dir, "encode.mkv"), Debug: func(msg string) {
+					if strings.HasPrefix(msg, "Encode with: ") {
+						command = msg
+					}
+				}}); err == nil {
+				t.Errorf("want the start of %s failing, got no error", FFMPEGBinary)
+			}
+			if want := shellescape.QuoteCommand([]string{"-vf", tc.want, "-map"}); !strings.Contains(command, want) {
+				t.Errorf("want %s in\n%s", want, command)
+			}
+			if got := strings.Contains(command, "-hwaccel"); got != tc.hardware {
+				t.Errorf("want the input decoded by VideoToolbox: %t, got %t in\n%s", tc.hardware, got, command)
+			}
+		})
 	}
 }
 

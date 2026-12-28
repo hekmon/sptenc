@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -519,6 +520,74 @@ const (
 	searchStartLine = "Finding optimal QP for each segment..."
 	remuxedLine     = "Remuxed to final file"
 )
+
+// TestEncodePreSplitVideoToolboxNot10Bit runs encode for real with hevc_videotoolbox on pre-split
+// directories of two segments of 12 frames that VideoToolbox decodes and that are not 10-bit: 8-bit
+// H.264, 8-bit HEVC and 12-bit HEVC (see ffmpeg.HEVCVideoToolboxEncodeQP, whose filters fail such an
+// input when they take its frames for hardware ones), and of 10-bit gray ones, in HEVC and in FFV1,
+// which the encoder does not take as they are. Each run must complete, its output holding the
+// 24 frames of the original file, a frame apart. Skipped without hevc_videotoolbox, and a case
+// without the encoder of its segments.
+func TestEncodePreSplitVideoToolboxNot10Bit(t *testing.T) {
+	encodeTools(t)
+	ctx := context.Background()
+	encoders, err := ffmpeg.GetEncoders(ctx)
+	if err != nil {
+		t.Fatalf("list ffmpeg's encoders: %s", err)
+	}
+	if !encoders.Has(string(ffmpeg.HEVCEncoderVideoToolbox)) {
+		t.Skipf("ffmpeg has no %s encoder", ffmpeg.HEVCEncoderVideoToolbox)
+	}
+	for _, tc := range []struct {
+		name, encoder, pixFmt string
+	}{
+		{"8-bit H.264", "libx264", "yuv420p"},
+		{"8-bit HEVC", "libx265", "yuv420p"},
+		{"12-bit HEVC", "libx265", "yuv420p12le"},
+		{"10-bit gray HEVC", "libx265", "gray10le"},
+		{"10-bit gray FFV1", "ffv1", "gray10le"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !encoders.Has(tc.encoder) {
+				t.Skipf("ffmpeg has no %s encoder", tc.encoder)
+			}
+			const source = "testsrc2=size=320x192:rate=24:duration=1"
+			original := testSegmentDeclaring(t, ctx, t.TempDir(), "original.mkv", source, "-pix_fmt", tc.pixFmt, "-c:v", "ffv1")
+			dir := t.TempDir()
+			for name, frames := range map[string]string{"seg_01.mkv": "0:end_frame=12", "seg_02.mkv": "12:end_frame=24"} {
+				testSegmentDeclaring(t, ctx, dir, name, source+",trim=start_frame="+frames+",setpts=PTS-STARTPTS",
+					"-pix_fmt", tc.pixFmt, "-c:v", tc.encoder)
+			}
+			work := t.TempDir()
+			log, err := runSptenc(t, nil, "encode", "--"+encoderFlagName, string(ffmpeg.HEVCEncoderVideoToolbox),
+				"--"+statsCacheDirFlagName, filepath.Join(work, "cache"), "--"+cacheProfileFlagName, "test",
+				"--"+tmpDirFlagName, work, "--"+originalFileFlagName, original, dir, filepath.Join(work, "output.mkv"))
+			if err != nil {
+				t.Fatalf("expected the run to complete, got %v\n%s", err, log)
+			}
+			want := make([]string, 24)
+			for i := range want {
+				want[i] = fmt.Sprintf("%.3f", float64(i)/24)
+			}
+			output, err := exec.CommandContext(ctx, ffmpeg.FFProbeBinary, "-v", "error", "-select_streams", "V:0", "-show_entries",
+				"frame=pts_time", "-of", "csv=p=0", filepath.Join(work, "output.mkv")).Output()
+			if err != nil {
+				t.Fatalf("failed to decode the output: %s", err)
+			}
+			var got []string
+			for _, field := range strings.Fields(string(output)) {
+				seconds, err := strconv.ParseFloat(strings.TrimSuffix(field, ","), 64)
+				if err != nil {
+					t.Fatalf("unreadable time %q", field)
+				}
+				got = append(got, fmt.Sprintf("%.3f", seconds))
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("the output shows %d frames at %v, want 24 at %v", len(got), got, want)
+			}
+		})
+	}
+}
 
 // TestEncodePreSplitOriginalFramesMissing runs encode for real on segments missing one frame of the
 // original file: the run warns before the search, with both counts and the offset of the audio at

@@ -946,14 +946,15 @@ func HEVCVideoToolboxEncodeQP(ctx context.Context, config HEVCVideoToolboxEncode
 	}
 	args = append(args, "-i", config.Input)
 	//// filter chain: convert to 10-bit when necessary (scale_vt does not support bit-depth conversion)
-	if !is10Bit {
-		if vtdec {
-			// 8-bit hw decode: round-trip through CPU for 10-bit conversion
-			args = append(args, "-vf", encodeTimestamps(config.FromZero)+",hwdownload,format=p010le,hwupload")
-		} else {
-			// 8-bit software decode: convert to 10-bit software frames
-			args = append(args, "-vf", encodeTimestamps(config.FromZero)+",format=p010le")
-		}
+	if !is10Bit || strings.HasPrefix(pixFmt, "gray") {
+		// 8 or 12 bits: converted on the CPU, whichever decoder gave the frames. Without
+		// -hwaccel_output_format, ffmpeg brings what VideoToolbox decodes back to memory before the
+		// filters, and the encoder takes frames in memory: a hwdownload has no hardware frame to
+		// download and a hwupload no device to upload to (an error each, ffmpeg 9.1).
+		// Gray, 10-bit included: the encoder takes no gray format, and ffmpeg, left to choose the one
+		// it converts 10-bit gray to, chose an 8-bit one, which the main10 profile refuses ("Invalid
+		// main10 profile with 8 bit input", ffmpeg 9.1).
+		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",format=p010le")
 	} else {
 		// 10-bit source: the frames pass straight through, given their timestamps alone
 		args = append(args, "-vf", encodeTimestamps(config.FromZero))
