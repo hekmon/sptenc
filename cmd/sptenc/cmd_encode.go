@@ -47,9 +47,10 @@ var encodeCommand = &cli.Command{
 		"    is encoded, naming the file and both values. YUV 4:2:0 and 4:2:2 segments must also decode\n" +
 		"    alone to what their merge holds, which those a stream copy cut from an open GOP or between\n" +
 		"    two keyframes do not, and hold the same codec headers, as those one encoder wrote with one\n" +
-		"    set of options do (see MANUAL.md, Pre-segmented Input). All must be RGB, or all YUV: RGB\n" +
-		"    ones, an upscaler's for instance, are converted to YUV first, and 4:4:4 ones subsampled to\n" +
-		"    4:2:0, as the master of a file is (see MANUAL.md, RGB sources).\n" +
+		"    set of options do, or, for H.264 and HEVC, parameter sets of their own at every keyframe\n" +
+		"    (see MANUAL.md, Pre-segmented Input). All must be RGB, or all YUV: RGB ones, an upscaler's\n" +
+		"    for instance, are converted to YUV first, and 4:4:4 ones subsampled to 4:2:0, as the master of\n" +
+		"    a file is (see MANUAL.md, RGB sources).\n" +
 		"    The frames of the segments are counted against the video of --" + originalFileFlagName + " before the\n" +
 		"    search, and the frames of the output after the remux: a difference is a warning giving both\n" +
 		"    counts and how far the audio would be from the pictures at the end of the output, and the run\n" +

@@ -1224,9 +1224,9 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // first start its video on a keyframe and decode alone to a frame per video packet, and the first
 // decode alone to what it decodes to stream-copied into Matroska where its MP4 edit list hides
 // packets (see segmentsPacketsRefusal), and they must hold the same codec headers, or parameter sets
-// at every keyframe (see codecHeadersRefusal). headersDiffer tells that they hold other codec headers
-// all the same, their merge being decoded in software then (see WHY THE REFERENCE IS DECODED IN
-// SOFTWARE WHERE THE CODEC HEADERS DIFFER in ffmpeg.VMAFCompute).
+// of their own that decode every keyframe (see codecHeadersRefusal). headersDiffer tells that they
+// hold other codec headers all the same, their merge being decoded in software then (see WHY THE
+// REFERENCE IS DECODED IN SOFTWARE WHERE THE CODEC HEADERS DIFFER in ffmpeg.VMAFCompute).
 //
 // The comparisons are one chain, so that a directory breaking two rules is refused on the first of
 // them: per segment, no video stream, the index of its video stream, the kind of pictures (RGB or

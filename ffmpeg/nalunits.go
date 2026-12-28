@@ -221,9 +221,24 @@ func readAccessUnits(r io.Reader, sizes []int, lengthSize int, accessUnits []Acc
 	return nil
 }
 
-// lengthPrefixedNALUnits cuts a packet into its NAL units, each prefixed by its length on
-// lengthSize bytes, big-endian, which must make the whole packet.
-func lengthPrefixedNALUnits(packet []byte, lengthSize int) (units []NALUnit, err error) {
+// describeNALUnits describes each of the NAL units given.
+func describeNALUnits(nals [][]byte) (units []NALUnit) {
+	for _, nal := range nals {
+		units = append(units, NewNALUnit(nal))
+	}
+	return
+}
+
+// lengthPrefixedNALUnits describes the NAL units of a packet, cut by cutNALUnits.
+func lengthPrefixedNALUnits(packet []byte, lengthSize int) ([]NALUnit, error) {
+	nals, err := cutNALUnits(packet, lengthSize)
+	return describeNALUnits(nals), err
+}
+
+// cutNALUnits cuts a packet into its NAL units, each prefixed by its length on lengthSize bytes,
+// big-endian, which must make the whole packet. They are slices of the packet, their lengths left
+// out.
+func cutNALUnits(packet []byte, lengthSize int) (nals [][]byte, err error) {
 	for len(packet) > 0 {
 		if len(packet) < lengthSize {
 			return nil, fmt.Errorf("%d bytes left where a NAL unit length takes %d", len(packet), lengthSize)
@@ -236,16 +251,23 @@ func lengthPrefixedNALUnits(packet []byte, lengthSize int) (units []NALUnit, err
 		if length < 2 || length > uint64(len(packet)) {
 			return nil, fmt.Errorf("a NAL unit of %d bytes where %d are left", length, len(packet))
 		}
-		units = append(units, NewNALUnit(packet[:length]))
+		nals = append(nals, packet[:length])
 		packet = packet[length:]
 	}
-	return units, nil
+	return nals, nil
 }
 
-// parseHEVCDecoderConfiguration reads an HEVC decoder configuration record (ISO/IEC 14496-15,
-// hvcC): the size of the NAL unit lengths of the packets (lengthSizeMinusOne + 1) and its NAL
-// units, array by array.
+// parseHEVCDecoderConfiguration describes the NAL units of an HEVC decoder configuration record, cut
+// by cutHEVCDecoderConfiguration.
 func parseHEVCDecoderConfiguration(record []byte) (lengthSize int, units []NALUnit, err error) {
+	lengthSize, nals, err := cutHEVCDecoderConfiguration(record)
+	return lengthSize, describeNALUnits(nals), err
+}
+
+// cutHEVCDecoderConfiguration reads an HEVC decoder configuration record (ISO/IEC 14496-15, hvcC):
+// the size of the NAL unit lengths of the packets (lengthSizeMinusOne + 1) and its NAL units, array
+// by array, slices of the record.
+func cutHEVCDecoderConfiguration(record []byte) (lengthSize int, nals [][]byte, err error) {
 	if len(record) < 23 || record[0] != 1 {
 		return 0, nil, fmt.Errorf("not an HEVC decoder configuration record of version 1 (%d bytes)", len(record))
 	}
@@ -270,11 +292,11 @@ func parseHEVCDecoderConfiguration(record []byte) (lengthSize int, units []NALUn
 			if length < 2 || length > len(rest) {
 				return 0, nil, fmt.Errorf("a NAL unit of %d bytes where %d are left", length, len(rest))
 			}
-			units = append(units, NewNALUnit(rest[:length]))
+			nals = append(nals, rest[:length])
 			rest = rest[length:]
 		}
 	}
-	return lengthSize, units, nil
+	return lengthSize, nals, nil
 }
 
 // parseHexDump reads the bytes of a hexadecimal dump as ffprobe's -show_data prints them: lines of

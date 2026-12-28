@@ -45,8 +45,8 @@ type CodecHeadersConfig struct {
 //     round, right.
 //   - H.264 with other parameter sets: the right pictures. The demuxer passes H.264 through
 //     h264_mp4toannexb (auto_convert), file by file, which writes each file's own before its IDR
-//     pictures. A file starting on a keyframe that is not an IDR picture (open GOP, intra refresh)
-//     gets none: wrong.
+//     pictures, but not before each (see InEveryKeyframe). A file starting on a keyframe that is not
+//     an IDR picture (open GOP, intra refresh) gets none: wrong.
 //   - AV1, MPEG-2 and ProRes: right, their keyframes carrying what decodes them (see
 //     CodecHeadersInPackets).
 //
@@ -65,7 +65,7 @@ type CodecHeaders struct {
 	// parameter sets. lengthSize is 0 for another codec and for headers that are no such record,
 	// compared byte for byte.
 	lengthSize int
-	sets       []NALUnit
+	sets       [][]byte
 }
 
 // CodecHeadersInPackets tells whether the keyframes of a codec carry everything that decodes them,
@@ -121,11 +121,9 @@ func newCodecHeaders(codec CodecName, extradata []byte) (headers CodecHeaders) {
 			headers.lengthSize, headers.sets = lengthSize, sets
 		}
 	case CodecVideoHEVC:
-		if lengthSize, units, err := parseHEVCDecoderConfiguration(extradata); err == nil {
+		if lengthSize, nals, err := cutHEVCDecoderConfiguration(extradata); err == nil {
 			headers.lengthSize = lengthSize
-			headers.sets = slices.DeleteFunc(units, func(unit NALUnit) bool {
-				return unit.Type != hevcNALUnitVPS && unit.Type != hevcNALUnitSPS && unit.Type != hevcNALUnitPPS
-			})
+			headers.sets = slices.DeleteFunc(nals, func(nal []byte) bool { return parameterSetKind(codec, nal) == "" })
 		}
 	}
 	return
@@ -147,10 +145,10 @@ func (h CodecHeaders) Same(other CodecHeaders) bool {
 	return holdsNALUnits(h.sets, other.sets) && holdsNALUnits(other.sets, h.sets)
 }
 
-// holdsNALUnits tells whether units hold every one of wanted, byte for byte.
-func holdsNALUnits(units, wanted []NALUnit) bool {
+// holdsNALUnits tells whether nals hold every one of wanted, byte for byte.
+func holdsNALUnits(nals, wanted [][]byte) bool {
 	for _, want := range wanted {
-		if !slices.ContainsFunc(units, want.SameBytes) {
+		if !slices.ContainsFunc(nals, func(nal []byte) bool { return bytes.Equal(nal, want) }) {
 			return false
 		}
 	}
@@ -161,20 +159,73 @@ func holdsNALUnits(units, wanted []NALUnit) bool {
 // can carry too (see InEveryKeyframe).
 func (h CodecHeaders) ParameterSets() bool { return h.lengthSize != 0 }
 
-// h264NALUnitIDR is the H.264 NAL unit type of a slice of an IDR picture.
-const h264NALUnitIDR = 5
+// Types of the H.264 NAL units read here.
+const (
+	h264NALUnitSlice = 1 // the first of the types of a slice, h264NALUnitIDR the last one
+	h264NALUnitIDR   = 5 // a slice of an IDR picture
+	h264NALUnitSPS   = 7
+	h264NALUnitPPS   = 8
+)
 
 // NALUnitLengthSize is how many bytes prefix each NAL unit of the packets with its length, 0 for the
 // headers of another codec than H.264 and HEVC.
 func (h CodecHeaders) NALUnitLengthSize() int { return h.lengthSize }
 
+// KeyframeFault is a keyframe that parameter sets of its own do not decode, as
+// CodecHeaders.InEveryKeyframe finds it.
+type KeyframeFault struct {
+	// Time is its time in seconds, as ffprobe prints it
+	Time string
+	// Reason is what is wrong with it, a verb first, the keyframe being its subject
+	Reason string
+	// CarriesNone tells that it carries no parameter set before its first slice, which is where
+	// mkvmerge writes those of the container into an HEVC file. It leaves the other keyframes as they
+	// are, a set missing or out of order among those they carry.
+	CarriesNone bool
+}
+
 // InEveryKeyframe tells whether the concat demuxer gives every keyframe of the file these headers
-// were read from with its own parameter sets: its packet holds every one of them, or, for H.264, a
-// slice of an IDR picture, before which the demuxer writes them (h264_mp4toannexb). without is the
-// time of the first keyframe given without them, in seconds as ffprobe prints it, empty when there is
-// none. The headers of another codec are in no packet: their first keyframe is the one returned. One
-// run of ffprobe listing the packets, and one of ffmpeg, a stream copy of the keyframes alone, both
-// reading the file up to that keyframe at least.
+// were read from with parameter sets of its own that decode it. Its packet carries, for each set the
+// container holds, one of the same kind and the same id, before its first slice and after the one it
+// refers to (a PPS refers to an SPS, and an HEVC SPS to a VPS). fault is the first keyframe that does
+// not, nil when there is none. The headers of another codec are in no packet: their first keyframe is
+// the one returned. One run of ffprobe listing the packets, and one of ffmpeg, a stream copy of the
+// keyframes alone, both reading the file up to that keyframe at least; one more of ffmpeg for H.264,
+// reading the whole file.
+//
+// # WHY THE PACKETS OF H.264 ARE JUDGED ONCE FILTERED
+//
+// The concat demuxer gives them through h264_mp4toannexb, which writes sets before the IDR pictures
+// carrying none, but not before each: none where some went by since the last picture of another kind,
+// in the IDR picture just before or at the end of any packet, nor after the first of IDR pictures in a
+// row that each start with a buffering period, as libx264's do given nal-hrd and a keyframe interval
+// of 1. Such files merged right from their start, and wrong from the keyframe left without sets, which
+// was decoded with those of the file before (BENCHMARKS.md, Files of a concat differing in their codec
+// headers). So every packet of the file goes through the same filter, by the ffmpeg that merges, and
+// its keyframes are judged as they come out: the packets that come out are the demuxer's, byte for
+// byte.
+//
+// Rejected: telling from the packets of the file what the filter writes. It is a copy of its state,
+// which is not the same in every version: before a picture of several slices carrying its SPS alone,
+// 9.1 writes the PPS once for each slice, and the master build of 2026-12 once.
+//
+// # WHY THE PLACE OF A SET, NOT ITS CONTENT
+//
+// A decoder keeps one set of each kind and id, the last one it was given: what a keyframe carries
+// replaces what the file before left there, whatever either says. An encoder writing its quality into
+// its sets, as hevc_videotoolbox does, gives each scene of an output its own, where the container
+// holds those of the first scene alone: compared with the container's, sound keyframes would be
+// refused.
+//
+// # WHY THE ORDER AND THE POSITION COUNT
+//
+// ffmpeg loses a PPS when another SPS takes the place of the one it refers to: given before its SPS,
+// a PPS is gone when the slices ask for it. A set given after the slices comes too late for them. And
+// an H.264 IDR picture that carries an SPS and a PPS is given no other one, even where its slices use
+// a PPS the container alone holds. Merged, the three gave wrong pictures with status 0, though each
+// file decodes right alone, from the sets of its container (BENCHMARKS.md, Files of a concat differing
+// in their codec headers). HEVC keyframes merged right without their VPS, or with it after the SPS or
+// the slices, and are refused by the same rule.
 //
 // # WHY EVERY KEYFRAME, NOT THE FIRST
 //
@@ -184,9 +235,9 @@ func (h CodecHeaders) NALUnitLengthSize() int { return h.lengthSize }
 // after the first not IDR pictures, at two CRF, gave 0 right frames of 24 from a keyframe in the
 // middle of the second file. And a player seeking back to the first file keeps the sets of the
 // second, so the first file must carry its own too.
-func (h CodecHeaders) InEveryKeyframe(ctx context.Context, config CodecHeadersConfig) (without string, err error) {
+func (h CodecHeaders) InEveryKeyframe(ctx context.Context, config CodecHeadersConfig) (fault *KeyframeFault, err error) {
 	if config.Path == "" {
-		return "", errors.New("input path can not be empty")
+		return nil, errors.New("input path can not be empty")
 	}
 	probeArgs := []string{"-loglevel", "error", "-select_streams", "V:0", "-show_entries", "packet=pts_time,size,flags", "-of", "csv=p=0", config.Path}
 	if config.Debug != nil {
@@ -194,15 +245,40 @@ func (h CodecHeaders) InEveryKeyframe(ctx context.Context, config CodecHeadersCo
 	}
 	list, err := runCapture(ctx, FFProbeBinary, probeArgs, config.RuntimeError)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	times, sizes, err := keyframeSizes(list)
 	if err != nil {
-		return "", err
+		return nil, err
+	}
+	filter := "noise=drop=not(key)"
+	if h.codec == CodecVideoAVC {
+		filter = "h264_mp4toannexb," + filter // of every packet, those before the first keyframe included (-copyinkf)
+	}
+	args := []string{"-loglevel", "error", "-nostats", "-i", config.Path, "-map", "0:V:0", "-c:v", "copy", "-copyinkf", "-bsf:v", filter}
+	if h.codec == CodecVideoAVC {
+		// their sizes once filtered
+		listArgs := slices.Concat(args, []string{"-f", "framemd5", "pipe:1"})
+		if config.Debug != nil {
+			config.Debug(fmt.Sprintf("List the keyframes as the concat demuxer gives them: %s", getPrintableCMDLine(FFMPEGBinary, listArgs)))
+		}
+		if list, err = runCapture(ctx, FFMPEGBinary, listArgs, config.RuntimeError); err != nil {
+			return nil, err
+		}
+		_, entries, err := parseFrameMD5(list)
+		if err != nil {
+			return nil, err
+		}
+		// ffmpeg leaves out a packet its filter fails on, and ends with status 0
+		if len(entries) != len(sizes) {
+			return nil, fmt.Errorf("%s lists %d keyframes in %s, %s %d once filtered", FFProbeBinary, len(sizes), config.Path, FFMPEGBinary, len(entries))
+		}
+		for i, entry := range entries {
+			sizes[i] = entry.size
+		}
 	}
 	// one after the other in the pipe, cut at the sizes listed
-	args := []string{"-loglevel", "error", "-nostats", "-i", config.Path, "-map", "0:V:0", "-c:v", "copy",
-		"-bsf:v", "noise=drop=not(key)", "-f", "data", "pipe:1"}
+	args = append(args, "-f", "data", "pipe:1")
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Read the keyframes: %s", getPrintableCMDLine(FFMPEGBinary, args)))
 	}
@@ -214,8 +290,8 @@ func (h CodecHeaders) InEveryKeyframe(ctx context.Context, config CodecHeadersCo
 			if _, err := io.ReadFull(r, packet); err != nil {
 				return fmt.Errorf("keyframe %d of %d: %d bytes listed, %s wrote fewer: %w", i+1, len(sizes), size, FFMPEGBinary, err)
 			}
-			if !h.carriedBy(packet) {
-				without = times[i]
+			if reason, carriesNone := h.notCarriedBy(packet); reason != "" {
+				fault = &KeyframeFault{Time: times[i], Reason: reason, CarriesNone: carriesNone}
 				return errFound
 			}
 		}
@@ -254,28 +330,264 @@ func keyframeSizes(list []byte) (times []string, sizes []int, err error) {
 	return
 }
 
-// carriedBy tells whether the packet of a keyframe is given with these headers (see
-// InEveryKeyframe): false for the headers of another codec, and for a packet that can not be cut into
-// NAL units.
-func (h CodecHeaders) carriedBy(packet []byte) bool {
+// notCarriedBy tells why the packet of a keyframe, as the concat demuxer gives it, does not carry
+// parameter sets that decode it (see InEveryKeyframe), empty when it does, and whether it carries none
+// before its first slice (see KeyframeFault). A set of the file that can not be read is a reason: which
+// one it replaces is not known.
+func (h CodecHeaders) notCarriedBy(packet []byte) (reason string, carriesNone bool) {
+	const none = "does not carry its own"
 	if h.lengthSize == 0 {
-		return false
+		return none, true
 	}
-	units, err := lengthPrefixedNALUnits(packet, h.lengthSize)
-	if err != nil || len(units) == 0 {
-		return false
+	var nals [][]byte
+	if h.codec == CodecVideoAVC {
+		nals = cutAnnexB(packet)
+	} else {
+		nals, _ = cutNALUnits(packet, h.lengthSize)
 	}
-	if h.codec == CodecVideoAVC && slices.ContainsFunc(units, func(unit NALUnit) bool { return unit.Head[0]&0x1f == h264NALUnitIDR }) {
-		return true
+	if len(nals) == 0 {
+		return "can not be cut into NAL units", false
 	}
-	return holdsNALUnits(units, h.sets)
+	var (
+		carried []parameterSet // before the first slice, the last one given at each place, in their order
+		late    string         // the first one after it
+		slice   bool
+	)
+	for _, nal := range nals {
+		if isSlice(h.codec, nal) {
+			slice = true
+			continue
+		}
+		kind := parameterSetKind(h.codec, nal)
+		if kind == "" {
+			continue
+		}
+		set, err := readParameterSet(h.codec, nal)
+		switch {
+		case err != nil:
+			return fmt.Sprintf("carries %s that can not be read (%s)", kind.one(), err), false
+		case !slice:
+			carried = append(slices.DeleteFunc(carried, set.samePlace), set)
+		case late == "":
+			late = fmt.Sprintf("carries %s after its first slice", set.parameterSetPlace)
+		}
+	}
+	switch {
+	case late != "":
+		return late, len(carried) == 0
+	case len(carried) == 0:
+		return none, true
+	}
+	for i, set := range carried {
+		if set.refersTo.kind == "" {
+			continue
+		}
+		switch at := slices.IndexFunc(carried, func(other parameterSet) bool { return other.parameterSetPlace == set.refersTo }); {
+		case at < 0:
+			return fmt.Sprintf("carries %s without %s, which it refers to", set.parameterSetPlace, set.refersTo), false
+		case at > i:
+			// not "before": another one of the same place can come first
+			return fmt.Sprintf("carries %s after %s, which refers to it", set.refersTo, set.parameterSetPlace), false
+		}
+	}
+	for _, nal := range h.sets {
+		set, err := readParameterSet(h.codec, nal)
+		if err != nil {
+			return fmt.Sprintf("can not be compared with its container, which holds %s that can not be read (%s)", parameterSetKind(h.codec, nal).one(), err), false
+		}
+		if !slices.ContainsFunc(carried, set.samePlace) {
+			return fmt.Sprintf("carries parameter sets but not %s, which its container holds", set.parameterSetPlace), false
+		}
+	}
+	// a container can hold none, leaving them all to the packets
+	if !slices.ContainsFunc(carried, func(set parameterSet) bool { return set.kind == ppsKind }) {
+		return "carries parameter sets but no PPS", false
+	}
+	return "", false
+}
+
+// cutAnnexB cuts a packet into its NAL units, a start code (0, 0, 1) before each, nil when it does not
+// begin with one. They are slices of the packet. The zeros between a unit and the next start code are of
+// neither, a unit never ending with one.
+func cutAnnexB(packet []byte) (nals [][]byte) {
+	for i, nal := range bytes.Split(packet, []byte{0, 0, 1}) {
+		switch nal = bytes.TrimRight(nal, "\x00"); {
+		case i == 0 && len(nal) > 0:
+			return nil
+		case len(nal) > 0:
+			nals = append(nals, nal)
+		}
+	}
+	return
+}
+
+// setKind is the kind of a parameter set, as it is written in a message.
+type setKind string
+
+const (
+	vpsKind setKind = "VPS"
+	spsKind setKind = "SPS"
+	ppsKind setKind = "PPS"
+)
+
+// one names a set of the kind, its article first, and the unit of a container that is of none.
+func (k setKind) one() string {
+	switch k {
+	case "":
+		return "a unit"
+	case spsKind:
+		return "an SPS"
+	}
+	return "a " + string(k)
+}
+
+// parameterSetPlace is what a decoder keeps a parameter set under: its kind and its id.
+type parameterSetPlace struct {
+	kind setKind
+	id   uint
+}
+
+func (p parameterSetPlace) String() string { return fmt.Sprintf("%s %d", p.kind, p.id) }
+
+// parameterSet is the place of a parameter set, and the place of the one it refers to, empty for a VPS
+// and for an SPS of H.264.
+type parameterSet struct {
+	parameterSetPlace
+	refersTo parameterSetPlace
+}
+
+func (s parameterSet) samePlace(other parameterSet) bool {
+	return s.parameterSetPlace == other.parameterSetPlace
+}
+
+// isSlice tells whether a NAL unit of H.264 or HEVC holds a slice of a picture.
+func isSlice(codec CodecName, nal []byte) bool {
+	if codec == CodecVideoAVC {
+		unitType := nal[0] & 0x1f
+		return unitType >= h264NALUnitSlice && unitType <= h264NALUnitIDR
+	}
+	return nal[0]>>1&0x3f < hevcNALUnitVPS
+}
+
+// parameterSetKind returns the kind of parameter set a NAL unit of H.264 or HEVC is, empty for another
+// unit. The type is read here: NALUnit.Type is the one of HEVC.
+func parameterSetKind(codec CodecName, nal []byte) setKind {
+	if codec == CodecVideoAVC {
+		switch nal[0] & 0x1f {
+		case h264NALUnitSPS:
+			return spsKind
+		case h264NALUnitPPS:
+			return ppsKind
+		}
+		return ""
+	}
+	switch nal[0] >> 1 & 0x3f {
+	case hevcNALUnitVPS:
+		return vpsKind
+	case hevcNALUnitSPS:
+		return spsKind
+	case hevcNALUnitPPS:
+		return ppsKind
+	}
+	return ""
+}
+
+// readParameterSet reads the place of a parameter set of H.264 or HEVC, and of the one it refers to
+// (ITU-T H.264, 7.3.2.1.1 and 7.3.2.2; H.265, 7.3.2.1 to 7.3.2.3). The whole unit is read, not the
+// first bytes NALUnit keeps: an HEVC SPS gives its id after its profiles and levels, those of its
+// sublayers included, in the 19th byte of libx265's. A set of another layer than the base one is
+// refused, its SPS being written otherwise.
+func readParameterSet(codec CodecName, nal []byte) (set parameterSet, err error) {
+	set.kind = parameterSetKind(codec, nal)
+	headerSize, maxSPS, maxPPS := 2, uint(15), uint(63)
+	if codec == CodecVideoAVC {
+		headerSize, maxSPS, maxPPS = 1, 31, 255
+	} else if layer := nal[0]&1<<5 | nal[1]>>3; layer != 0 {
+		return set, fmt.Errorf("of layer %d", layer)
+	}
+	r := bitReader{data: removeEmulationPrevention(nal[headerSize:])}
+	switch {
+	case set.kind == vpsKind:
+		set.id = r.bits(4)
+	case set.kind == spsKind && codec == CodecVideoAVC:
+		r.skip(24) // the profile, its constraints and the level
+		set.id = r.expGolomb(maxSPS)
+	case set.kind == spsKind:
+		set.refersTo = parameterSetPlace{vpsKind, r.bits(4)}
+		subLayers := r.bits(3) // but the highest one
+		r.skip(1 + 88 + 8)     // the nesting of the sublayers, the general profile and the general level
+		if subLayers > 0 {
+			present := make([]uint, 8) // of each sublayer, whether its profile, then its level are given
+			for i := range present {
+				present[i] = r.bits(2)
+			}
+			for _, given := range present[:subLayers] {
+				r.skip(88*int(given>>1) + 8*int(given&1))
+			}
+		}
+		set.id = r.expGolomb(maxSPS)
+	case set.kind == ppsKind:
+		set.id = r.expGolomb(maxPPS)
+		set.refersTo = parameterSetPlace{spsKind, r.expGolomb(maxSPS)}
+	default:
+		return set, errors.New("not a parameter set")
+	}
+	return set, r.err
+}
+
+// bitReader reads the bits of a raw byte sequence, the highest one of each byte first. The first
+// failure is kept in err, and every read after it gives 0.
+type bitReader struct {
+	data []byte
+	at   int // in bits
+	err  error
+}
+
+// skip passes n bits.
+func (r *bitReader) skip(n int) {
+	if r.at += n; r.err == nil && r.at > 8*len(r.data) {
+		r.err = errors.New("cut short")
+	}
+}
+
+// bits reads a number of n bits.
+func (r *bitReader) bits(n int) (value uint) {
+	start := r.at
+	if r.skip(n); r.err != nil {
+		return 0
+	}
+	for i := start; i < r.at; i++ {
+		value = value<<1 | uint(r.data[i/8]>>(7-i%8)&1)
+	}
+	return
+}
+
+// expGolomb reads an unsigned Exp-Golomb code (ue(v)), which highest bounds.
+func (r *bitReader) expGolomb(highest uint) uint {
+	zeros := 0
+	for r.err == nil && r.bits(1) == 0 {
+		zeros++
+	}
+	// an id takes 7 zeros at most, and 32 can not overflow
+	if zeros > 32 {
+		r.err = errors.New("an id out of range")
+		return 0
+	}
+	value := uint(1)<<zeros - 1 + r.bits(zeros)
+	if r.err == nil && value > highest {
+		r.err = errors.New("an id out of range")
+	}
+	if r.err != nil {
+		return 0
+	}
+	return value
 }
 
 // parseAVCDecoderConfiguration reads an H.264 decoder configuration record (ISO/IEC 14496-15, avcC):
 // the size of the NAL unit lengths of the packets and its sequence and picture parameter sets. What
 // follows them (the chroma format and bit depths of the high profiles, which the sequence parameter
 // sets hold) is not read.
-func parseAVCDecoderConfiguration(record []byte) (lengthSize int, sets []NALUnit, err error) {
+func parseAVCDecoderConfiguration(record []byte) (lengthSize int, sets [][]byte, err error) {
 	if len(record) < 7 || record[0] != 1 {
 		return 0, nil, fmt.Errorf("not an H.264 decoder configuration record of version 1 (%d bytes)", len(record))
 	}
@@ -296,7 +608,7 @@ func parseAVCDecoderConfiguration(record []byte) (lengthSize int, sets []NALUnit
 			if length < 1 || length > len(rest) {
 				return 0, nil, fmt.Errorf("a parameter set of %d bytes where %d are left", length, len(rest))
 			}
-			sets = append(sets, NewNALUnit(rest[:length]))
+			sets = append(sets, rest[:length])
 			rest = rest[length:]
 		}
 	}

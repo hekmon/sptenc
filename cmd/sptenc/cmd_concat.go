@@ -63,11 +63,13 @@ var concatCommand = &cli.Command{
 		"headers than the first one, what its container holds of its encoder's settings apart from its\n" +
 		"packets, as the same encoder run with other settings writes: the output holds the first file's, and\n" +
 		"decodes every packet with them. AV1, MPEG-2 and ProRes files may differ in them, and so may H.264\n" +
-		"and HEVC files when every keyframe of each carries its own parameter sets, or for H.264 is an IDR\n" +
-		"picture, HEVC files giving the lengths of their NAL units on as many bytes besides. Remuxed by\n" +
-		"mkvmerge, an HEVC file has its own at every keyframe. Only what each file declares, its codec\n" +
-		"headers and the timestamps of its video packets are read, the keyframes of H.264 and HEVC files\n" +
-		"whose headers differ, and the first frame of a PQ file: a file whose pictures do not match its\n" +
+		"and HEVC files when every keyframe of each carries parameter sets of its own, whole, in order and\n" +
+		"before its slices, or for H.264 is an IDR picture carrying none before which ffmpeg writes the\n" +
+		"file's, as it does for libx264's default files, HEVC files giving the lengths of their NAL units on\n" +
+		"as many bytes besides. Remuxed by mkvmerge, an HEVC file whose keyframes carry none has its own at\n" +
+		"every keyframe. Only what each file declares, its codec headers and the timestamps of its video\n" +
+		"packets are read, with, where the headers differ, the video packets of H.264 files and the\n" +
+		"keyframes of HEVC ones, and the first frame of a PQ file: a file whose pictures do not match its\n" +
 		"declarations, and a property changing inside a file, are not detected.\n\n" +
 		"ORIGINAL FILE\n" +
 		"--" + originalFileFlagName + " is optional, and without it the difference is minimal: give it the file the\n" +

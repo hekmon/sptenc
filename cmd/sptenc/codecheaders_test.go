@@ -105,6 +105,124 @@ func twoByteLengths(t *testing.T, ctx context.Context, path string) string {
 	return rewritten
 }
 
+// rewriteKeyframes writes a copy of an MP4 H.264 or HEVC file whose keyframes hold what rewrite makes
+// of their NAL units (see rewritePackets).
+func rewriteKeyframes(t *testing.T, ctx context.Context, path, name string, rewrite func(units [][]byte) [][]byte) string {
+	t.Helper()
+	return rewritePackets(t, ctx, path, name, 2, func(_ int, keyframe bool, units [][]byte) [][]byte {
+		if keyframe {
+			units = rewrite(units)
+		}
+		return units
+	})
+}
+
+// rewritePackets writes a copy of an MP4 H.264 or HEVC file, which must hold as many keyframes as
+// keyframes is, whose packets hold what rewrite makes of their NAL units, their headers of 1 or 2 bytes
+// first, given the rank of the packet and whether it is a keyframe. They must take as many bytes as
+// they had: every other byte of the file, the parameter sets of its container included, stays as it
+// is.
+func rewritePackets(t *testing.T, ctx context.Context, path, name string, keyframes int, rewrite func(packet int, keyframe bool, units [][]byte) [][]byte) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := exec.CommandContext(ctx, ffmpeg.FFProbeBinary, "-v", "error", "-select_streams", "V:0",
+		"-show_entries", "packet=size,pos,flags", "-of", "csv=p=0", path).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, found := 0, 0
+	for line := range strings.Lines(string(list)) {
+		var size, pos int
+		var flags string
+		if _, err := fmt.Sscanf(line, "%d,%d,%s", &size, &pos, &flags); err != nil {
+			t.Fatalf("%q: %s", line, err)
+		}
+		keyframe := strings.Contains(flags, "K")
+		if keyframe {
+			found++
+		}
+		var units [][]byte
+		for rest := data[pos : pos+size]; len(rest) > 0; {
+			length := int(binary.BigEndian.Uint32(rest))
+			units, rest = append(units, slices.Clone(rest[4:4+length])), rest[4+length:]
+		}
+		var rewritten []byte
+		for _, unit := range rewrite(read, keyframe, units) {
+			rewritten = append(binary.BigEndian.AppendUint32(rewritten, uint32(len(unit))), unit...)
+		}
+		if copy(data[pos:pos+size], rewritten) != len(rewritten) || len(rewritten) != size {
+			t.Fatalf("a packet of %d bytes rewritten in %d", size, len(rewritten))
+		}
+		read++
+	}
+	if found != keyframes {
+		t.Fatalf("expected %d keyframes in %s, got %d", keyframes, path, found)
+	}
+	rewritten := filepath.Join(filepath.Dir(path), name)
+	if err := os.WriteFile(rewritten, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return rewritten
+}
+
+// firstSetsAlone writes a copy of an MP4 H.264 file whose first keyframe alone keeps its parameter
+// sets, those of the others turned into filler data.
+func firstSetsAlone(t *testing.T, ctx context.Context, path, name string, keyframes int) string {
+	t.Helper()
+	return rewritePackets(t, ctx, path, name, keyframes, func(packet int, _ bool, units [][]byte) [][]byte {
+		for _, unit := range units {
+			if packet > 0 && isH264Set(unit) {
+				unit[0] = h264NALUnitFiller
+			}
+		}
+		return units
+	})
+}
+
+// h264NALUnitFiller is the H.264 NAL unit type of filler data.
+const h264NALUnitFiller = 12
+
+// isH264Set tells whether an H.264 NAL unit is a parameter set.
+func isH264Set(unit []byte) bool { return unit[0]&0x1f == 7 || unit[0]&0x1f == 8 }
+
+// remuxedByMKVMerge remuxes a file with mkvmerge, skipping the test without it.
+func remuxedByMKVMerge(t *testing.T, ctx context.Context, path string) string {
+	t.Helper()
+	if _, err := exec.LookPath(mkvtoolnix.MKVMerge()); err != nil {
+		t.Skipf("%s not available", mkvtoolnix.MKVMerge())
+	}
+	remuxed := strings.TrimSuffix(path, filepath.Ext(path)) + "_remuxed.mkv"
+	if output, err := exec.CommandContext(ctx, mkvtoolnix.MKVMerge(), "-o", remuxed, path).CombinedOutput(); err != nil {
+		t.Fatalf("failed to remux %s: %s\n%s", path, err, output)
+	}
+	return remuxed
+}
+
+// hevcScenes makes a file of 24 frames as encode writes one with hevc_videotoolbox: two scenes of 12
+// frames merged by concat, each encoded at a QP and with a PPS of its own its keyframe carries, the
+// container holding the first scene's alone. libx265 writes the same sets at every QP, the PPS
+// changing here with the offset of the chroma's.
+func hevcScenes(t *testing.T, ctx context.Context, dir, name, source string, qps ...int) string {
+	t.Helper()
+	var scenes []string
+	for i, qp := range qps {
+		scenes = append(scenes, headersClip(t, ctx, dir, fmt.Sprintf("%d_%s", i, name), strings.Replace(source, "duration=1", "duration=0.5", 1), "libx265",
+			x265Headers(fmt.Sprintf("repeat-headers=1:qp=%d:cbqpoffs=%d", qp, qp-30))...))
+	}
+	merged, log, err := concatRun(t, concatDir(t, scenes...))
+	if err != nil {
+		t.Fatalf("failed to merge the scenes: %s\n%s", err, log)
+	}
+	path := filepath.Join(dir, name)
+	if err := os.Rename(merged, path); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 // TestConcatCodecHeaders runs concat for real on two files (three in one case) that declare the same
 // video and were encoded with other settings of one encoder.
 //
@@ -116,8 +234,22 @@ func twoByteLengths(t *testing.T, ctx context.Context, path string) string {
 // 60000/1001 and 19001/317 fps, one frame rate up to Matroska's rounding, in one time base, whose
 // headers hold the resolution of the time increments its pictures are coded with; H.264 whose second
 // file starts on a keyframe that is not an IDR picture; H.264 of open GOPs at two CRF, right from its
-// start and wrong after a seek (seen completing with the first keyframe of each file read alone); and
-// HEVC giving the lengths of its NAL units on 4 then 2 bytes. Each refusal says what to do.
+// start and wrong after a seek (seen completing with the first keyframe of each file read alone);
+// HEVC giving the lengths of its NAL units on 4 then 2 bytes; and files whose keyframes carry sets of
+// their own that do not decode them: HEVC giving its PPS before its SPS or its sets after its slices,
+// which merged into wrong pictures, without its PPS, or with one that can not be read. So are the
+// H.264 files holding an IDR picture without sets that the demuxer writes none before (see
+// ffmpeg.CodecHeaders.InEveryKeyframe): decoded from that picture's packet, with the first file's sets,
+// the pictures of its GOP are wrong or lost (seen completing with every IDR picture without sets
+// taken). Decoding the merge does not always show it. From its start all are right, and `ffmpeg -ss`
+// starts these clips on an earlier keyframe: asked for the IDR picture after a first GOP of one
+// picture, or for the one after a packet ending with sets, it reads the sets on its way and gives the
+// right pictures, where the IDR pictures in a row, with nal-hrd or without, are wrong from the middle
+// of their file. And, by the same rule, a first file whose packets start before its first keyframe, the
+// last of them ending with sets (seen completing without -copyinkf, which gives those packets to the
+// filter): its merge decoded right once, the output holding its headers, and played twice, its 12
+// pictures were wrong the second time. Each refusal says what is wrong and what to do, the remux by
+// mkvmerge only where it makes a file that merges.
 //
 // Merged, the frames of the output being those of each file decoded alone, in their order, from its
 // start and after a seek to each later keyframe: FFV1 with the same settings; HEVC at another CRF,
@@ -125,9 +257,13 @@ func twoByteLengths(t *testing.T, ctx context.Context, path string) string {
 // coding tree, each file repeating its parameter sets (seen refused without the keyframes read), by
 // libx265 or once remuxed by mkvmerge, as the refusal says to, or listing a cover before its video
 // (seen refused with the first video stream read, the cover); H.264 of open GOPs at two CRF repeating
-// theirs, and with other settings (seen refused without the IDR pictures taken); AV1 of two encoders,
-// MPEG-2 with another matrix and ProRes of two profiles (seen refused without
-// ffmpeg.CodecHeadersInPackets).
+// theirs; with other settings, or whose first keyframe alone carries its sets, or whose IDR pictures
+// carry their SPS alone (the three seen refused with the packets judged as the file holds them, the
+// demuxer writing what they lack); or ending with a unit of one byte (seen refused as a file that can
+// not be cut into NAL units); AV1 of two encoders, MPEG-2 with another matrix and ProRes of two profiles (seen
+// refused without ffmpeg.CodecHeadersInPackets); and HEVC files of two scenes, each keyframe carrying
+// the sets of its scene, which are not its container's in the second one (seen refused with the sets
+// compared byte for byte), and HEVC with its sets after its slices once remuxed by mkvmerge.
 func TestConcatCodecHeaders(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -149,6 +285,43 @@ func TestConcatCodecHeaders(t *testing.T) {
 	prores := func(t *testing.T, name, source, profile string) string {
 		return headersClip(t, ctx, dir, name, source, "prores_ks", "-profile:v", profile, "-pix_fmt", "yuv422p10le")
 	}
+	// a file repeating its parameter sets, of another coding tree than ctu64r.mp4, its keyframes rewritten
+	ctu32Rewritten := func(t *testing.T, name string, rewrite func(units [][]byte) [][]byte) []string {
+		return []string{x265(t, "ctu64r.mp4", headersSourceA, "ctu=64:repeat-headers=1"),
+			rewriteKeyframes(t, ctx, x265(t, "ctu32r.mp4", headersSourceB, "ctu=32:repeat-headers=1"), name, rewrite)}
+	}
+	isSet := func(unit []byte) bool { return unit[0]>>1 >= hevcNALUnitVPS && unit[0]>>1 <= hevcNALUnitPPS }
+	setsLast := func(units [][]byte) [][]byte {
+		return slices.Concat(slices.DeleteFunc(slices.Clone(units), isSet), slices.DeleteFunc(slices.Clone(units), func(unit []byte) bool { return !isSet(unit) }))
+	}
+	// a file of two GOPs whose keyframes carry no set, the packet before the second one ending with them
+	setsBefore := func(t *testing.T, name string) string {
+		// a constant bit rate too high for the pictures: the filler data of each packet leave room for sets
+		whole := x264(t, "cbr.mp4", headersSourceB, "-bf", "0", "-x264-params", "repeat-headers=1:scenecut=0:nal-hrd=cbr:bitrate=6000:vbv-maxrate=6000:vbv-bufsize=6000:qpmin=26")
+		var sets [][]byte
+		return rewritePackets(t, ctx, whole, name, 2, func(packet int, keyframe bool, units [][]byte) [][]byte {
+			switch {
+			case keyframe:
+				for _, unit := range units {
+					if isH264Set(unit) {
+						if packet == 0 {
+							sets = append(sets, slices.Clone(unit))
+						}
+						unit[0] = h264NALUnitFiller
+					}
+				}
+			case packet == 11:
+				filler := units[len(units)-1]
+				for _, set := range sets {
+					filler = filler[4+len(set):]
+				}
+				filler[0] = h264NALUnitFiller
+				units = slices.Concat(units[:len(units)-1], sets, [][]byte{filler})
+			}
+			return units
+		})
+	}
+	const encodeAgain = "before the slices, their merge decoding a keyframe that does not with the sets of another file, or with none; encode the files again with one encoder and one set of options"
 	for _, tc := range []struct {
 		name    string
 		refusal string // empty where the files are merged
@@ -160,7 +333,7 @@ func TestConcatCodecHeaders(t *testing.T) {
 		{"FFV1, another coder", "seg_02.mkv holds other ffv1 headers than seg_01.mkv", func(t *testing.T) []string {
 			return []string{ffv1(t, "rice.mkv", headersSourceA, "-coder", "rice"), ffv1(t, "range.mkv", headersSourceB, "-coder", "range_def")}
 		}},
-		{"HEVC, another coding tree", "seg_02.mkv holds other hevc parameter sets than seg_01.mkv (its encoder's settings, which its container holds apart from its packets), and the keyframe of seg_01.mkv at 0.000000 s does not carry its own: the files of a directory must all hold the same, or each carry its own at every keyframe, their merge decoding with the first file's the packets that carry none; remux each file with mkvmerge, which repeats them at every keyframe, or encode the files again with one encoder and one set of options",
+		{"HEVC, another coding tree", "seg_02.mkv holds other hevc parameter sets than seg_01.mkv (its encoder's settings, which its container holds apart from its packets), and the keyframe of seg_01.mkv at 0.000000 s does not carry its own: the files of a directory must all hold the same, or each carry its own at every keyframe, VPS, SPS then PPS before the slices, their merge decoding a keyframe that does not with the sets of another file, or with none; remux each file with mkvmerge, which writes them before every keyframe that carries none, or encode the files again with one encoder and one set of options",
 			func(t *testing.T) []string {
 				return []string{x265(t, "ctu64.mkv", headersSourceA, "ctu=64"), x265(t, "ctu32.mkv", headersSourceB, "ctu=32")}
 			}},
@@ -174,19 +347,69 @@ func TestConcatCodecHeaders(t *testing.T) {
 		{"MPEG-4 Part 2, another time increment resolution", "seg_02.mp4 holds other mpeg4 headers than seg_01.mp4", func(t *testing.T) []string {
 			return []string{mpeg4(t, "60000.mp4", "60000/1001"), mpeg4(t, "19001.mp4", "19001/317")}
 		}},
-		{"H.264, a keyframe that is not an IDR picture", "and the keyframe of seg_02.mkv at 0.000000 s does not carry its own", func(t *testing.T) []string {
+		{"H.264, a keyframe that is not an IDR picture", "and the keyframe of seg_02.mkv at 0.000000 s, as their merge gives it, does not carry its own", func(t *testing.T) []string {
 			intraRefresh := []string{"-bf", "0", "-x264-params", "scenecut=0:intra-refresh=1"}
 			whole := x264(t, "refresh.mkv", headersSourceB, append(intraRefresh, "-refs", "4")...)
 			cut := filepath.Join(dir, "refresh_cut.mkv")
 			concatCutEncode(t, ctx, "", "-ss", "0.5", "-i", whole, "-map", "0:V:0", "-c", "copy", cut)
 			return []string{x264(t, "cavlc.mkv", headersSourceA, "-bf", "0", "-coder", "vlc", "-refs", "1"), cut}
 		}},
-		{"H.264, open GOPs at another CRF", "and the keyframe of seg_01.mkv at 0.500000 s does not carry its own: the files of a directory must all hold the same, or each carry its own at every keyframe, their merge decoding with the first file's the packets that carry none; encode the files again with one encoder and one set of options, or with an encoder that repeats them at every keyframe (libx264's repeat-headers=1)", func(t *testing.T) []string {
+		{"H.264, open GOPs at another CRF", "and the keyframe of seg_01.mkv at 0.500000 s, as their merge gives it, does not carry its own: the files of a directory must all hold the same, or each carry its own at every keyframe, SPS then PPS before the slices, their merge decoding a keyframe that does not with the sets of another file, or with none; encode the files again with one encoder and one set of options, or with an encoder that repeats them at every keyframe (libx264's repeat-headers=1)", func(t *testing.T) []string {
 			return []string{x264(t, "open18.mkv", headersSourceA, append(openGOP(""), "-crf", "18")...), x264(t, "open28.mkv", headersSourceB, append(openGOP(""), "-crf", "28")...)}
 		}},
 		{"HEVC, the lengths of the NAL units on 2 bytes, each file repeating its parameter sets", "seg_02.mp4 gives the lengths of the NAL units of its packets on 2 bytes where seg_01.mp4 gives them on 4", func(t *testing.T) []string {
 			return []string{x265(t, "lengths4.mp4", headersSourceA, "repeat-headers=1"),
 				twoByteLengths(t, ctx, x265(t, "lengths2.mp4", headersSourceB, "repeat-headers=1"))}
+		}},
+		{"HEVC, each keyframe giving its PPS before its SPS", "and the keyframe of seg_02.mp4 at 0.000000 s carries SPS 0 after PPS 0, which refers to it: the files of a directory must all hold the same, or each carry its own at every keyframe, VPS, SPS then PPS " + encodeAgain, func(t *testing.T) []string {
+			return ctu32Rewritten(t, "pps_first.mp4", func(units [][]byte) [][]byte {
+				sps := slices.IndexFunc(units, func(unit []byte) bool { return unit[0]>>1 == hevcNALUnitSPS })
+				units[sps], units[sps+1] = units[sps+1], units[sps]
+				return units
+			})
+		}},
+		{"HEVC, each keyframe giving its sets after its slices", "and the keyframe of seg_02.mp4 at 0.000000 s carries VPS 0 after its first slice: the files of a directory must all hold the same, or each carry its own at every keyframe, VPS, SPS then PPS before the slices, their merge decoding a keyframe that does not with the sets of another file, or with none; remux each file with mkvmerge", func(t *testing.T) []string {
+			return ctu32Rewritten(t, "sets_last.mp4", setsLast)
+		}},
+		{"HEVC, each keyframe lacking its PPS", "and the keyframe of seg_02.mp4 at 0.000000 s carries parameter sets but not PPS 0, which its container holds: the files of a directory must all hold the same, or each carry its own at every keyframe, VPS, SPS then PPS " + encodeAgain, func(t *testing.T) []string {
+			return ctu32Rewritten(t, "no_pps.mp4", func(units [][]byte) [][]byte {
+				for _, unit := range units {
+					if unit[0]>>1 == hevcNALUnitPPS {
+						unit[0] = 38 << 1 // filler data
+					}
+				}
+				return units
+			})
+		}},
+		{"HEVC, a PPS that can not be read", "and the keyframe of seg_02.mp4 at 0.000000 s carries a PPS that can not be read (an id out of range)", func(t *testing.T) []string {
+			return ctu32Rewritten(t, "odd_pps.mp4", func(units [][]byte) [][]byte {
+				for _, unit := range units {
+					if unit[0]>>1 == hevcNALUnitPPS {
+						unit[2] = 1 // 7 zeros, then a 1: an id of 127 at least
+					}
+				}
+				return units
+			})
+		}},
+		{"H.264, every picture an IDR one, the first alone carrying its sets", "and the keyframe of seg_02.mp4 at 0.041667 s, as their merge gives it, does not carry its own: the files of a directory must all hold the same, or each carry its own at every keyframe, SPS then PPS " + encodeAgain, func(t *testing.T) []string {
+			return []string{x264(t, "refs1.mp4", headersSourceA, "-refs", "1"),
+				firstSetsAlone(t, ctx, x264(t, "idr.mp4", headersSourceB, "-g", "1", "-x264-params", "repeat-headers=1"), "idr_first.mp4", 24)}
+		}},
+		{"H.264, a first GOP of one picture, the first alone carrying its sets", "and the keyframe of seg_02.mp4 at 0.041667 s, as their merge gives it, does not carry its own", func(t *testing.T) []string {
+			whole := x264(t, "gop1.mp4", headersSourceB, "-bf", "0", "-refs", "4", "-x264-params", "repeat-headers=1:scenecut=0", "-force_key_frames", "expr:eq(n,0)+eq(n,1)")
+			return []string{x264(t, "refs1.mp4", headersSourceA, "-refs", "1"), firstSetsAlone(t, ctx, whole, "gop1_first.mp4", 3)}
+		}},
+		{"H.264, every picture an IDR one starting with a buffering period", "and the keyframe of seg_02.mkv at 0.042000 s, as their merge gives it, does not carry its own", func(t *testing.T) []string {
+			return []string{x264(t, "refs1.mkv", headersSourceA, "-refs", "1"),
+				x264(t, "periods.mkv", headersSourceB, "-g", "1", "-x264-params", "nal-hrd=vbr:bitrate=1500:vbv-maxrate=1500:vbv-bufsize=1500")}
+		}},
+		{"H.264, the sets of the second IDR picture at the end of the packet before it", "and the keyframe of seg_02.mp4 at 0.500000 s, as their merge gives it, does not carry its own", func(t *testing.T) []string {
+			return []string{x264(t, "refs1.mp4", headersSourceA, "-refs", "1"), setsBefore(t, "sets_before.mp4")}
+		}},
+		{"H.264, a first file starting between two keyframes, the packet before the second one ending with sets", "and the keyframe of seg_01.mkv at 0.500000 s, as their merge gives it, does not carry its own", func(t *testing.T) []string {
+			cut := filepath.Join(dir, "sets_before_cut.mkv")
+			concatCutEncode(t, ctx, "copy", "-i", setsBefore(t, "sets_before_whole.mp4"), "-c", "copy", "-copyinkf", "-bsf:v", `noise=drop=lt(n\,7)`, cut)
+			return []string{cut, x264(t, "refs1r.mkv", headersSourceA, "-refs", "1", "-x264-params", "repeat-headers=1")}
 		}},
 
 		{"FFV1, the same settings", "", func(t *testing.T) []string {
@@ -201,15 +424,19 @@ func TestConcatCodecHeaders(t *testing.T) {
 		{"HEVC, another coding tree, each remuxed by mkvmerge", "", func(t *testing.T) []string {
 			files := []string{x265(t, "merge64.mkv", headersSourceA, "ctu=64"), x265(t, "merge32.mkv", headersSourceB, "ctu=32")}
 			for i, file := range files {
-				if _, err := exec.LookPath(mkvtoolnix.MKVMerge()); err != nil {
-					t.Skipf("%s not available", mkvtoolnix.MKVMerge())
-				}
-				files[i] = strings.TrimSuffix(file, ".mkv") + "_remuxed.mkv"
-				if output, err := exec.CommandContext(ctx, mkvtoolnix.MKVMerge(), "-o", files[i], file).CombinedOutput(); err != nil {
-					t.Fatalf("failed to remux %s: %s\n%s", file, err, output)
-				}
+				files[i] = remuxedByMKVMerge(t, ctx, file)
 			}
 			return files
+		}},
+		{"HEVC, sets after the slices, remuxed by mkvmerge", "", func(t *testing.T) []string {
+			files := ctu32Rewritten(t, "sets_last.mp4", setsLast)
+			for i, file := range files {
+				files[i] = remuxedByMKVMerge(t, ctx, file)
+			}
+			return files
+		}},
+		{"HEVC, scenes at other QPs, each repeating its own", "", func(t *testing.T) []string {
+			return []string{hevcScenes(t, ctx, dir, "scenes1.mkv", headersSourceA, 24, 32), hevcScenes(t, ctx, dir, "scenes2.mkv", headersSourceB, 34, 27)}
 		}},
 		{"HEVC, another coding tree, each repeating its own, their covers listed before their videos", "", func(t *testing.T) (files []string) {
 			for i, source := range []string{headersSourceA, headersSourceB} {
@@ -224,6 +451,34 @@ func TestConcatCodecHeaders(t *testing.T) {
 		}},
 		{"H.264, other settings", "", func(t *testing.T) []string {
 			return []string{x264(t, "h264_a.mkv", headersSourceA, "-coder", "vlc", "-refs", "1"), x264(t, "h264_b.mkv", headersSourceB, "-coder", "ac", "-refs", "4")}
+		}},
+		{"H.264, GOPs whose first keyframe alone carries its sets", "", func(t *testing.T) []string {
+			return []string{x264(t, "refs1.mp4", headersSourceA, "-refs", "1"),
+				firstSetsAlone(t, ctx, x264(t, "refs4.mp4", headersSourceB, "-refs", "4", "-x264-params", "repeat-headers=1"), "gops_first.mp4", 2)}
+		}},
+		{"H.264, each IDR picture carrying its SPS alone", "", func(t *testing.T) []string {
+			return []string{x264(t, "refs1.mp4", headersSourceA, "-refs", "1"),
+				rewriteKeyframes(t, ctx, x264(t, "refs4.mp4", headersSourceB, "-refs", "4", "-x264-params", "repeat-headers=1"), "sps_alone.mp4", func(units [][]byte) [][]byte {
+					for _, unit := range units {
+						if unit[0]&0x1f == 8 { // the PPS
+							unit[0] = h264NALUnitFiller
+						}
+					}
+					return units
+				})}
+		}},
+		{"H.264, a last keyframe followed by an end of sequence, each repeating its own", "", func(t *testing.T) []string {
+			raw := headersClip(t, ctx, dir, "sequence.h264", headersSourceB, "libx264", "-g", "1", "-x264-params", "repeat-headers=1")
+			data, err := os.ReadFile(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(raw, append(data, 0, 0, 0, 1, 10), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			sequence := filepath.Join(dir, "sequence.mkv")
+			concatCutEncode(t, ctx, "copy", "-framerate", "24", "-i", raw, "-c", "copy", sequence)
+			return []string{x264(t, "refs1.mkv", headersSourceA, "-refs", "1"), sequence}
 		}},
 		{"AV1, another encoder", "", func(t *testing.T) []string {
 			return []string{headersClip(t, ctx, dir, "svt.mkv", headersSourceA, "libsvtav1", "-preset", "10"),
@@ -395,8 +650,9 @@ func TestConcatReorderedPictures(t *testing.T) {
 
 // TestCodecHeadersRefusalDiffer: what codecHeadersRefusal tells of the files it lets through, which
 // has encode decode the merge of the segments in software: nothing of files holding the same
-// headers, H.264 or AV1, that they differ of H.264 files carrying their own parameter sets and of
-// AV1 and MPEG-2 ones, whose keyframes carry everything.
+// headers, H.264 or AV1, that they differ of H.264 and HEVC files carrying their own parameter sets,
+// HEVC ones whose scenes do not hold the same among them, and of AV1 and MPEG-2 ones, whose keyframes
+// carry everything.
 func TestCodecHeadersRefusalDiffer(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -415,6 +671,9 @@ func TestCodecHeadersRefusalDiffer(t *testing.T) {
 		}, false},
 		{"H.264, other reference frames", ffmpeg.CodecVideoAVC, func(t *testing.T) []string {
 			return []string{clip(t, "a.mkv", headersSourceA, "libx264"), clip(t, "refs.mkv", headersSourceB, "libx264", "-refs", "8")}
+		}, true},
+		{"HEVC, scenes at other QPs, each repeating its own", ffmpeg.CodecVideoHEVC, func(t *testing.T) []string {
+			return []string{hevcScenes(t, ctx, dir, "scenes_a.mkv", headersSourceA, 24, 32), hevcScenes(t, ctx, dir, "scenes_b.mkv", headersSourceB, 34, 27)}
 		}, true},
 		{"AV1, the same", ffmpeg.CodecVideoAV1, func(t *testing.T) []string {
 			return []string{clip(t, "svt_a.mkv", headersSourceA, "libsvtav1", svt...), clip(t, "svt_b.mkv", headersSourceB, "libsvtav1", svt...)}

@@ -194,9 +194,9 @@ Then the packets are read, and each of these files is refused:
 | packets an MP4 edit list hides after the last picture (`concatHiddenEndRefusal`) | the stream copy writes them, and the pictures come back |
 | an edit list of several edits (`ffmpeg.CountVideoPackets`) | each moves the pictures by its own time |
 | pictures that are not a frame apart (`concatFirstFrame`) | a picture is missing, or the rate declared is not theirs |
-| other codec headers (`codecHeadersRefusal`) | the merge takes the first file's, and later files are decoded with them |
+| other codec headers (`codecHeadersRefusal`) | the merge takes the first file's, and later files are decoded with them, unless every keyframe carries sets that decode it |
 
-`codecHeadersRefusal` compares H.264 and HEVC on their parameter sets, lets them differ when every keyframe carries its own, does not read the codecs that hold theirs in the packets (AV1, MPEG-2, ProRes), and compares the others byte for byte ([figures](../../BENCHMARKS.md#files-of-a-concat-differing-in-their-codec-headers)). What it says to do is only what was run.
+`codecHeadersRefusal` compares H.264 and HEVC on their parameter sets, lets them differ when every keyframe carries its own or, for H.264, is an IDR picture carrying none before which the demuxer writes the file's, does not read the codecs that hold theirs in the packets (AV1, MPEG-2, ProRes), and compares the others byte for byte ([figures](../../BENCHMARKS.md#files-of-a-concat-differing-in-their-codec-headers)). The keyframes of H.264 are judged as the merge gives them, by the demuxer's filter. What a keyframe carries is compared with its container by the kind and the id of each set, not by content: the scenes of one output can each have theirs. The order of the sets and their place before the slices are asked for too ([why](../../ffmpeg/README.md#putting-segments-back-together)). What it says to do is only what was run.
 
 ### Where the frames go
 
