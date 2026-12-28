@@ -51,7 +51,7 @@ The measurements behind the quality, banding, search time, file size and disk sp
 
 ## Setup
 
-- **Machines:** AMD Ryzen 9 9950X3D (16 cores, 32 threads), NVIDIA RTX 5090, Linux under WSL2 on Windows, ffmpeg n9.0.2 with libvmaf f85a8536 (a September 2026 build), for every run but those whose section names another machine: `hevc_vaapi`'s, on an Intel Core i7-14700T and its integrated GPU (Linux, iHD driver 26.3.2, ffmpeg n9.0.2; see [Encoders](#encoders) and [Two encodes at once](#two-encodes-at-once)), and those on an Apple M4 Max, VideoToolbox's (see [VideoToolbox](#videotoolbox)) and the runs of [Segments of one frame](#segments-of-one-frame) but its `av1_nvenc` run, [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes), [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property), [Pre-split segments holding their video at another index](#pre-split-segments-holding-their-video-at-another-index), [Files of a concat differing in a property](#files-of-a-concat-differing-in-a-property), [The same sizes on an Apple M4 Max](#the-same-sizes-on-an-apple-m4-max), [Scene detectors per shot](#scene-detectors-per-shot), [NEON, Apple M4 Max](#neon-apple-m4-max), the arm64 part of [Fused multiply-adds, on both machines](#fused-multiply-adds-on-both-machines), the second machine's runs in [TransNetV2's threads](#transnetv2s-threads) and [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs), [The counts through a hardware decoder](#the-counts-through-a-hardware-decoder) of [Frames of a pre-split directory against the original file](#frames-of-a-pre-split-directory-against-the-original-file) and [darwin/arm64, 2026-12-15, twice per case](#darwinarm64-2026-12-15-twice-per-case) of [Children of a sptenc killed without notice](#children-of-a-sptenc-killed-without-notice).
+- **Machines:** AMD Ryzen 9 9950X3D (16 cores, 32 threads), NVIDIA RTX 5090, Linux under WSL2 on Windows, ffmpeg n9.0.2 with libvmaf f85a8536 (a September 2026 build), for every run but those whose section names another machine: `hevc_vaapi`'s, on an Intel Core i7-14700T and its integrated GPU (Linux, iHD driver 26.3.2, ffmpeg n9.0.2; see [Encoders](#encoders) and [Two encodes at once](#two-encodes-at-once)), and those on an Apple M4 Max, VideoToolbox's (see [VideoToolbox](#videotoolbox)) and the runs of [Segments of one frame](#segments-of-one-frame) but its `av1_nvenc` run, [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes), [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property), [Pre-split segments holding their video at another index](#pre-split-segments-holding-their-video-at-another-index), [Files of a concat differing in a property](#files-of-a-concat-differing-in-a-property), [The same sizes on an Apple M4 Max](#the-same-sizes-on-an-apple-m4-max), [Scene detectors per shot](#scene-detectors-per-shot), [NEON, Apple M4 Max](#neon-apple-m4-max), the arm64 part of [Fused multiply-adds, on both machines](#fused-multiply-adds-on-both-machines), the second machine's runs in [TransNetV2's threads](#transnetv2s-threads) and [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs), [The counts through a hardware decoder](#the-counts-through-a-hardware-decoder) of [Frames of a pre-split directory against the original file](#frames-of-a-pre-split-directory-against-the-original-file), the two darwin/arm64 parts of [Children of a sptenc killed without notice](#children-of-a-sptenc-killed-without-notice), and the runs that name it in the other sections. Those of 2026-12-28 on that machine that link here ran, unless they say otherwise, on macOS 27.2.1 (build 26B131), with Homebrew ffmpeg 9.1, libvmaf reporting itself as 3.2.0, MKVToolNix v104.0 and sptenc built from `4a53410`, on synthetic clips, other work running on the machine.
 - **Contents:** two 8-bit 1080p Blu-ray remuxes at 23.976 fps. A 26 min anime episode with dark gradients (37,393 frames, cut in 163 segments at threshold 8.0055) and a 101 min live-action film (145,397 frames, 225 segments at threshold 10), both by `scdet` with the 5 s minimum segment length, sptenc's defaults at the time (both since removed: see [Scene detectors per shot](#scene-detectors-per-shot)). Every run of a content on the first machine encoded the very same segments; the runs on the other machines cut the episode from its source, with builds cutting a few segments differently, and are compared on the segments cut the same way. Source files of 4.04 and 23.77 GiB, lossless FFV1 masters of 14.29 and 59.30 GiB (33.0 and 35.2 GiB per hour). A third content, another live-action film, serves the comparison of the scene detectors only (see [Scene detectors per shot](#scene-detectors-per-shot)).
 - **Runs:** `hevc_nvenc` with `-C 6` (in [Encoders](#encoders), `libx265` with `-C 3`, `hevc_vaapi` and `hevc_videotoolbox` with `-C 2`), a cold cache for each run (an empty cache directory), a harmonic mean gate unless said otherwise. sptenc v0.1.0 for the v0 runs, development builds of v0.2.0 for the others. NVENC ran with its adaptive quantization on, which sptenc has since turned off, except in the runs labeled AQ off (see [NVENC adaptive quantization](#nvenc-adaptive-quantization)). The NVENC encodes made by sptenc before 2026-12-24 ran with `-rc-lookahead 32`, as those of today do for every source but a PQ one (see [NVENC lookahead](#nvenc-lookahead)).
 - **Scores of the outputs:** each output scored against its source (or its lossless master, the same pictures), the whole file at once, then split back into its segments.
@@ -389,6 +389,15 @@ With the lock, the output is the same at `-C 2` and `-C 1`: the same QP, size, k
 A synthetic clip is enough to show it. The keyframes added cost little there, its temporal noise making every frame expensive, and much on segment 107, where they replace cheap predicted frames.
 
 In the `hevc_vaapi` run of the episode ([Encoders](#encoders)), 2 segments at a time, the encode kept for segment 107 is the one a lone encode gives at the same QP, 22: the same size and pictures.
+
+### Keyframes inside a segment
+
+What `hevc_videotoolbox` writes at the keyframes it places after the first one, on 2026-12-28 on the M4 Max (see [Setup](#setup)), 720p pictures at 24000/1001 fps, one run each:
+
+- **A scene of 240 frames** encoded with sptenc's options at `-q:v 50`, but a keyframe every 48 frames (`-g 48`): 5 keyframes, the first an IDR picture, the four others CRA pictures (NAL unit types 20 and 21), each followed by 3 pictures shown before it, the leading pictures of an open GOP.
+- **Cut at each of those keyframes by a stream copy:** segments of 45, 48, 48, 48 and 51 packets, of which 45, 45, 45, 45 and 48 pictures decode alone. `encode` refused that directory, naming the second segment. `concat` merged it back into the pictures of the whole.
+- **A scene of 480 frames through `encode`** (`-g 250`): an IDR picture and a CRA one, 480 pictures, each on its time, no error line from a decode in software nor from one by VideoToolbox.
+- **An output of `encode` of six scenes of 240 frames, cut where its scenes start:** each segment starts on an IDR picture and gives its 240 pictures alone, and `encode` took the directory.
 
 ## Banding
 
@@ -1122,6 +1131,8 @@ ffmpeg's master build (N-131011-gd65878e7c9) writes the same sets at the same pl
 
 Two outputs as `encode` makes them with `hevc_videotoolbox`, 1280×720, three scenes each, encoded from generated pictures, one at a time, with sptenc's arguments at `-q:v` 60, 40, 75 and 35, 70, 55, and merged by `concat`: 408 and 192 frames, each scene with a PPS of its own, the container of each output holding its first scene's. Refused with the sets compared byte for byte, as not carrying their own, which they do. Merged with their kinds and ids compared: the 600 frames of the files, in their order, in both orders of the files, whole and from each of the 7 keyframes, without an error line.
 
+One segment of 240 frames encoded by `hevc_videotoolbox` at `-q:v` 40 and 60, on 2026-12-28 on the M4 Max (see [Setup](#setup)): the quality is in the parameter sets (`init_qp_minus26` 8 and −3). With those in the container alone, `concat` refused the two files; merged by ffmpeg's concat demuxer, they decode without an error line, the second half at 13.9 dB of PSNR from its own pictures. With a copy of the sets before each keyframe (`dump_extra`, as sptenc encodes), or once each file is remuxed by mkvmerge, `concat` gives the 480 right pictures.
+
 **Refused though right**, seen on the merge ffmpeg's concat demuxer makes of them: libx265 at 60000/1001 and 19001/317 fps in one time base (both orders, 60 frames of 60), libx265 at CRF 20 without then with `-maxrate 2M`, `hevc_nvenc` at QP 20 then at 40 Mb/s, MPEG-4 Part 2 encoded on 1 then 4 threads and the reverse (96 of 96). `hevc_nvenc` at QP 20 then 30 holds the same parameter sets and is merged.
 
 Limits: synthetic clips, linux/amd64 but for what a keyframe carries, software encoders but for those of `hevc_nvenc` and `hevc_videotoolbox`; the merges decoded by ffmpeg in software, not by a hardware decoder nor by another player; a header changing inside a file but for those above, and `.mov` files (which `concat` does not take) were not run.
@@ -1854,7 +1865,7 @@ What they do not settle:
 
 ## Children of a sptenc killed without notice
 
-What becomes of the processes sptenc started when sptenc itself is killed without a chance to end them (see the package doc of [`childprocess`](childprocess/childprocess.go)). Two parts, each with its own machine, date, commands and run count: the Linux and Windows runs of 2026-12-09, which compare sptenc with a control built without the mechanism, and the darwin runs of 2026-12-15, which have no control, `childprocess` doing nothing on darwin.
+What becomes of the processes sptenc started when sptenc itself is killed without a chance to end them (see the package doc of [`childprocess`](childprocess/childprocess.go)). Three parts, each with its own machine, date, commands and run count: the Linux and Windows runs of 2026-12-09, which compare sptenc with a control built without the mechanism, and the darwin runs of 2026-12-15 and 2026-12-28, which have no control, `childprocess` doing nothing on darwin.
 
 ### Linux and Windows, 2026-12-09, once per case
 
@@ -1902,11 +1913,27 @@ So an orphan runs until the work it holds is done: the encode's was one segment 
 
 What they do not settle:
 - One machine, one macOS, one ffmpeg build, one kill signal (SIGKILL), two runs of each case, every child killed over at one moment of its own command.
-- Three kinds of start were killed over and no others: a master's ffmpeg, the detection's two children and an encode's ffmpeg. A VMAF pass, a frame count, a remux and mkvpropedit were not, so "nothing else of the run survived" means nothing else was in flight.
+- Three kinds of start were killed over and no others: a master's ffmpeg, the detection's two children and an encode's ffmpeg. A VMAF pass and a remux are in the next part, a frame count and mkvpropedit were not run, so "nothing else of the run survived" means nothing else was in flight.
 - The `ps` readings are instants: between two of them nothing is known, and a delay is the first poll that found the process gone, so +0.033 s means somewhere in (0, 0.033] s. A process reparented to launchd and reaped by it cannot be told apart from one that never existed, and PID reuse inside 5 s was guarded against only by the command line read at each sighting.
 - The two delays of the encode's orphan are a hand transcription: a locale bug of the driver truncated them in the run's own metadata file, and the corrected values come from the note beside it.
 - Nothing timed: the machine was not verified idle, no run was alternated with another, and no figure here is a speed.
 - A kill during an `encode` was run with `-C 1`, the default, so the one encode in flight is the whole of what survived; several workers encoding at once was not run.
+
+### darwin/arm64, 2026-12-28, twice per case
+
+The same question for the encodes of `hevc_videotoolbox`, a VMAF pass and a remux, on the M4 Max (see [Setup](#setup)). `kill -9` was sent to sptenc alone, and the processes were read about every 0.08 s, the delays counted from the end of sptenc. In every run one process survived, an ffmpeg, with `ppid` 1 and at nice 19 at every reading, and it ended by itself:
+
+| Command, and when it was killed | Last seen alive after | What the orphan wrote |
+|---|---|---|
+| `encode -e hevc_videotoolbox`, a segment of 240 frames of 720p, as its first encode started | 0.49 and 0.49 s | the whole segment, 240 frames |
+| The same, a segment of 480 frames of 4K, 2 s into its first encode | 16.50 and 14.96 s | the whole segment, 480 frames, 50 MB |
+| `vmaf`, 1,440 frames of 720p, 2 s into the pass | 10.08 and 9.34 s | the whole report, 1,440 frames |
+| `remux` of a film of 1,920 s, 0.3 s after its output appeared | 2.00 and 3.06 s | the whole output, 6,488,853,868 bytes, the size of an uninterrupted remux |
+
+- **The output of a killed `remux`** is under its final name, and looks finished. The packets of one were compared with those of an uninterrupted remux: the same (one MD5 for all). The steps sptenc runs after ffmpeg are what it lacks: with an original of 480 s holding a cover, in one more run, the file left held the video, the two audio tracks, the two subtitle tracks and the font, and not the cover (1,622,211,738 bytes, against 1,622,217,022 uninterrupted).
+- **The temporary directory** stayed in every run, with what it held: the masters (3.2 GB for the 4K segment), the VMAF report, the tracks read apart for the remux.
+
+Not run: a frame count, mkvpropedit, the remux at the end of an `encode`, several encodes in flight.
 
 ## The processes sptenc starts: priorities, windows, signals
 
@@ -1941,6 +1968,7 @@ On 2026-12-27, sptenc `539470f` on Windows 10.0.26300, ffmpeg 9.1 (gyan.dev), th
 ### A run stopped by a signal
 
 - **An encode**, on 2026-12-15: a built sptenc given a signal during its first `libx265` encode, SIGINT, SIGTERM and SIGQUIT on linux/amd64, SIGINT and SIGTERM on darwin/arm64 (the M4 Max, macOS 27.2.1, ffmpeg 9.1). Standard error held one line, `Interrupted: interrupt signal received` for SIGINT; status 1, no output file, the working directory removed. With `--debug` the error the run stopped on followed, and the directory was kept and said so. SIGQUIT was not run on darwin, nor a Ctrl+C typed in a terminal, which on Unix reaches the children too.
+- **An encode with `hevc_videotoolbox` and a remux**, on 2026-12-28 on the M4 Max (see [Setup](#setup)), the signal sent to sptenc alone, eight runs: `encode -C 2` given SIGINT during its first encode, and SIGINT, then SIGTERM with `--debug`, during a VMAF pass and an encode; `remux` of a film of 1,920 s given SIGINT twice while it read the tracks apart, as its output appeared and 0.8 s later (1.7 GB written), and SIGTERM with `--debug`. Status 1, 5 to 79 ms after the signal, one line starting with `Interrupted:` (then the error the run stopped on, with `--debug`), no output file, and no process of sptenc left at the first reading, about 30 ms after its end. The temporary directory was removed, or kept and said so for the `encode` with `--debug`. An interruption while a cover is attached was not run.
 - **A detection**, on darwin/arm64, one run each: SIGINT sent to the process group of sptenc, SIGINT and SIGTERM sent to sptenc alone. Status 1, the cancellation printed, and sptenc, the TransNetV2 process and ffmpeg gone when looked at 3 s later.
 
 ## Concurrent segments with a CPU encoder
@@ -1997,6 +2025,10 @@ A hardware decoder hands its pictures in a layout of its own (`p010le`, `nv12`),
 | 4:4:4, full range | the encodes brought to 4:4:4 and full range | up to 1.61 from the search | 0.67 | 0.18 |
 
 Repacked, the final VMAF equals the search frame by frame. The clips and the date are not recorded.
+
+**With VideoToolbox**, on 2026-12-28 on the M4 Max (see [Setup](#setup)), a clip of 1,440 frames of 720p, 8-bit H.264, six scenes, one run each:
+- **`vmaf` of a 10-bit `hevc_videotoolbox` output against the clip**, both decoded in software, then both by VideoToolbox (`--videotoolbox-dec`): 1,440 frames counted in each file both ways, and the 20 metrics of each of the 1,440 frames the same (fidelity: harmonic mean 95.121575).
+- **`encode -e libx265` of the clip**, without the option and with it: the same QPs in as many attempts on the six segments, the 28 VMAF reports the same, the same video stream (MD5). The FFV1 segments were decoded in software both ways, the encodes and the clip by VideoToolbox with the option.
 
 ## Segment durations at the concat
 
@@ -2172,6 +2204,7 @@ The peak of the largest process of `remux` (`/usr/bin/time`), same machine, file
 | MPEG-TS: two AC-3, one ending at 4 s | 193 MB | 364 MB | 65 MB | 65 MB | 67 MB |
 
 - **Longer:** the film of 480 s with two fonts, 1702 MB before and 84 after (1701 and 83 with 9.0.2); an MPEG-TS audio track starting at 240 s of 480, 119 and 95 MB, and 96 to 97 after for one starting at 240 s of 960 and of 1920 s, and at 960 s of 1920.
+- **On macOS**, on 2026-12-28 on the M4 Max (see [Setup](#setup)): the film with forced subtitles ending at 41 s, a font and a cover, of 120 and 480 s, onto MPEG-2 videos of 301 and 1201 MB: 61 and 67 MB. ffmpeg alone, every track read from the original without a limit: 326 and 1715 MB.
 - **Tracks starting late, 240 s:** a subtitle 255 MB before, 68 after; an audio track 242 and 55.
 - **Many tracks, 240 s:** 32 text subtitle tracks, 54 MB; four Blu-ray subtitle tracks of 29 MB each, 63 MB.
 - **Order of the packets:** the furthest a packet is written after one of a later time was 0.125 s on every row, before and after, and 0.123 s in the file mkvmerge v82.0 writes of the same streams; 0.23 s at most on the late tracks.
@@ -2422,7 +2455,7 @@ These runs are why `encode` scores its encodes under the source's primaries, tra
 
 ### Static metadata through the encoders
 
-Whether the mastering display and the light level of a PQ source reach the bitstream of every keyframe of the output, read from the keyframes' own SEI messages or metadata OBUs (the way `encode` checks its output, see [Reading every keyframe](#reading-every-keyframe)), not from a decoded frame, which shows the container's values where the bitstream holds none. The clips declare both.
+Whether the mastering display and the light level of a PQ source reach the bitstream of every keyframe of the output, read from the keyframes' own SEI messages or metadata OBUs (the way `encode` checks its output, see [Reading every keyframe](#reading-every-keyframe)), not from a decoded frame, which shows the container's values where the bitstream holds none. The clips declare both, but for the M4 Max's, which declare neither.
 
 | Encoder | Encodes | Every keyframe carrying both |
 |---|---|---|
@@ -2430,6 +2463,8 @@ Whether the mastering display and the light level of a PQ source reach the bitst
 | `libsvtav1` | the same | yes, both keyframes (a metadata OBU, the maximum luminance written 256000/256) |
 | `libx265` | `encode` of a clip of two scenes of 48 and 300 frames | yes: keyframes at 0, 2 and 12.417 s, the last one placed by x265 inside the second segment |
 | `libsvtav1` | the same | yes: keyframes at 0, 2 and 8.708 s |
+| `libx265`, on the M4 Max (2026-12-28, macOS 27.2.1, ffmpeg `N-131011-gd65878e7c9`) | `encode -C 2` of a clip of two scenes of 48 and 300 frames declaring neither, its light level measured | the light level, yes: keyframes at 0, 2 and 12.417 s; no mastering display, the source having none |
+| `libsvtav1`, on the M4 Max | the same | the same: keyframes at 0, 2 and 8.708 s |
 | `libx265`, `-C 2` | `encode` of a 2160p clip of two scenes, 320 frames, from an HEVC source declaring both in its SEI | yes: keyframes at 0, 2.5 and 12.917 s |
 | `hevc_nvenc`, sptenc's arguments for a PQ source (no lookahead), both builds | FFV1 clips of 1, 2, 12, 28, 29, 40 and 251 frames (two keyframes, the second on the last frame), encoded alone at QP 30 | yes, every one |
 | The same | HEVC clips of 1, 12 and 28 frames decoded by NVDEC | yes, every one |
@@ -2499,7 +2534,17 @@ The medians put the master with the measure 23% (the HDR10 remux), 44% (the ProR
 | Windows | 4 MiB | 6.97 to 7.07 s |
 | Windows | 16 MiB (reads of 64 KiB and 4 MiB) | 12.08 to 15.92 s |
 
-Decoded to ffmpeg's null output, the same frames took 2.85 to 3.20 s on Linux and 3.76 to 5.19 s on Windows (two sessions). Windows 10.0.26300 through WSL interop, ffmpeg 9.1 of gyan.dev. With sptenc's 256 KiB pipe on Windows, the measure alone of the excerpt took 8.30 to 8.61 s, against 18.07 to 19.28 s through `os.Pipe`'s, and the raw frames read and dropped by sptenc's reader 6.19 to 6.33 s against 15.54 to 16.98 s; the master took 8.49 to 9.50 s, with the measure 10.42 to 12.32 s. macOS was not measured.
+Decoded to ffmpeg's null output, the same frames took 2.85 to 3.20 s on Linux and 3.76 to 5.19 s on Windows (two sessions). Windows 10.0.26300 through WSL interop, ffmpeg 9.1 of gyan.dev. With sptenc's 256 KiB pipe on Windows, the measure alone of the excerpt took 8.30 to 8.61 s, against 18.07 to 19.28 s through `os.Pipe`'s, and the raw frames read and dropped by sptenc's reader 6.19 to 6.33 s against 15.54 to 16.98 s; the master took 8.49 to 9.50 s, with the measure 10.42 to 12.32 s.
+
+On macOS sptenc leaves the pipe as the system makes it. Measured on 2026-12-28 on the M4 Max (see [Setup](#setup)), on 480 frames of 3840x2160 in 10-bit 4:2:0 (24.9 MB a raw frame), three rounds, read and dropped by sptenc's reader:
+
+| Clip | Decoder | Decoded to ffmpeg's null output | Raw frames to `/dev/null` | Raw frames through the pipe |
+|---|---|---|---|---|
+| Noisy pictures, HEVC, 152 MB | software | 3.55 to 3.56 s | 3.56 to 3.61 s | 3.89 to 4.07 s (two sessions) |
+| The same | VideoToolbox | 3.19 to 3.25 s | not run | 3.07 to 3.14 s |
+| A still colour, H.264 | software | 0.22 to 0.24 s | 0.40 to 0.41 s | 2.46 to 2.49 s |
+
+So the pipe carries about 195 frames of this size a second (4.8 GB/s), more than either decoder gave on the noisy clip, where it added 0.3 to 0.5 s to the software decode. A larger pipe was not tried. The commands were timed by `time`, the reads by the Go program making them. The raw frames of the noisy clip have the same SHA-256 decoded in software and by VideoToolbox.
 
 **ffmpeg's conversion to RGB.** A luma code of 940 (the white of a limited range 10-bit stream) converted to `gbrp16le` by ffmpeg comes out at 65283 of 65535, with 9.0.2 and the master build: its light is 3.6% below the 10000 cd/m² of that white.
 
@@ -2636,6 +2681,8 @@ Read apart: ffmpeg copied the video of each file with an access unit delimiter p
 The HDR10 excerpt of "Dolby Vision kept on excerpts of real content" (10 s from 600 s in, 256 frames, 3 segments), encoded with `hevc_nvenc -C 6` by sptenc built from that tree and from `97d1bff`, the tree before HDR10+ was kept, came out with the same packets, video and audio (`ffmpeg -map 0 -c copy -f framemd5`), its tags the same but for sptenc's version and the date of the statistics tags.
 
 On windows/amd64 (Windows 10.0.26300, through WSL2 interop, 2026-12-25): the tests of `hdr10plustool`, the extraction fed through its standard input among them, and of `ffmpeg`'s reading of the packets passed with hdr10plus_tool 1.7.2's Windows build; `sptenc check` found it in the `PATH` (and MKVToolNix v100's mkvmerge), and, run from a directory holding `hdr10plus_tool.exe` with none in the `PATH`, refused it with the hint naming `--hdr10plus-tool-path .\hdr10plus_tool.exe`. No `encode` keeping HDR10+ was run there.
+
+On darwin/arm64 (the M4 Max, macOS 27.2.1, 2026-12-28, ffmpeg `N-131011-gd65878e7c9`): the tests of `hdr10plustool`, `dovitool`, `ffmpeg` and `cmd/sptenc` that read and keep HDR10+ and Dolby Vision passed with hdr10plus_tool 1.7.2, dovi_tool 2.3.5 and MKVToolNix v104.0, their encodes made by `libx265` from synthetic clips; the one of `hevc_nvenc` was skipped. No real content was run there.
 
 ### Packets before the first keyframe
 

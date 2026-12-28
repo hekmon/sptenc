@@ -67,7 +67,7 @@ The search prints one line per finished segment: its QP, the QP of the VMAF sear
 
 Each command holds its own copy of the block doing it. The empty case matters: most refusals come before anything is written, and `left for inspection` would send the user to look at nothing.
 
-**A sptenc killed without notice** runs no code of its own. What ends its children then, and on which platforms, is in the package doc of `childprocess`. Its temporary directory stays whole, masters included, and on macOS an encode under way runs to its end ([figures](../../BENCHMARKS.md#children-of-a-sptenc-killed-without-notice)). When the job doing it on Windows can not be set up, one line says so and the run goes on.
+**A sptenc killed without notice** runs no code of its own. What ends its children then, and on which platforms, is in the package doc of `childprocess`. Its temporary directory stays whole, masters included, and on macOS an encode, a VMAF pass or a remux under way runs to its end, the remux leaving an output without the original's covers ([figures](../../BENCHMARKS.md#children-of-a-sptenc-killed-without-notice)). When the job doing it on Windows can not be set up, one line says so and the run goes on.
 
 Limits:
 
@@ -265,7 +265,7 @@ Rejected:
 
 Limits:
 
-- No release of ffmpeg or libvmaf runs the HDR models yet: they ran with one build of ffmpeg, on one machine. The thresholds are the SDR ones, on another model, and were not calibrated.
+- No release of ffmpeg or libvmaf runs the HDR models yet: they ran with two builds of ffmpeg's master branch, one on linux/amd64 and one on darwin/arm64. The thresholds are the SDR ones, on another model, and were not calibrated.
 - Only the declared transfer is read: PQ pictures declaring none are encoded as SDR.
 - The detection reads PQ frames as they are, without tone mapping. That was not measured.
 
@@ -314,7 +314,7 @@ What the output loses or keeps as it was:
 
 Rejected: a flag to turn it off, an HDR10 output being what a source without Dolby Vision gives; refusing a source when a program is missing, for metadata the source still holds.
 
-Limits: `libx265` and `hevc_nvenc` were run, the other HEVC encoders not. Profile 8.1 ran on synthetic clips, profile 7 on [excerpts of real sources](../../BENCHMARKS.md#dolby-vision-kept-on-excerpts-of-real-content), a real profile 5 not at all. One version of each program was run: dovi_tool 2.3.5, the oldest one accepted, and MKVToolNix 82, on Linux. The clips of the tests get their RPUs from dovi_tool's `generate`, and their HDR10+ from `libx265`.
+Limits: `libx265` and `hevc_nvenc` were run, the other HEVC encoders not. Profile 8.1 ran on synthetic clips, profile 7 on [excerpts of real sources](../../BENCHMARKS.md#dolby-vision-kept-on-excerpts-of-real-content), a real profile 5 not at all. dovi_tool was run in one version, 2.3.5, the oldest one accepted; MKVToolNix in 82 on Linux and, on the synthetic clips of the tests alone, in 104 on macOS. The clips of the tests get their RPUs from dovi_tool's `generate`, and their HDR10+ from `libx265`.
 
 ## HDR10+
 
@@ -337,7 +337,7 @@ Limits:
 - Packets before the first keyframe are read ([figures](../../BENCHMARKS.md#packets-before-the-first-keyframe)), but not when they were coded with other parameter sets than the file declares: both kinds of metadata are then dropped.
 - An hdr10plus_tool that blocks holds the run until it is stopped: nothing tells it from a slow source.
 - A message the tool writes back with other bytes is seen after the search only. Knowing it before would take writing the tool's own format, or a trial on the source.
-- Run on real excerpts with `hevc_nvenc` and `libx265`, on Linux; no encode keeping it was run on Windows.
+- Run on real excerpts with `hevc_nvenc` and `libx265`, on Linux, and on the synthetic clips of the tests with `libx265`, on macOS; no encode keeping it was run on Windows.
 
 ## Carrying dynamic metadata
 
@@ -431,7 +431,7 @@ Rejected: converting the distorted video into the colours of the reference; tone
 
 ## The covers of the original
 
-ffmpeg reads the covers of a file as video streams, and writes them back into Matroska as video tracks. [The remux](../../ffmpeg/README.md#the-remux) leaves them out, and `addOriginalCovers` attaches them again, for `encode` and for `remux`: each one is copied out by ffmpeg (`ffmpeg.ExtractCover`), then all are attached by one run of mkvpropedit (`mkvtoolnix.AddAttachments`), with the name, the type and the description the original declares.
+ffmpeg reads the covers of a file as video streams, and writes them back into Matroska as video tracks. [The remux](../../ffmpeg/README.md#the-remux) leaves them out, and `addOriginalCovers` attaches them again, for `encode` and for `remux`: each one is copied out by ffmpeg (`ffmpeg.ExtractCover`), then all are attached by one run of mkvpropedit (`mkvtoolnix.AddAttachments`), with the name, the type and the description the original declares (on macOS, their accented letters [stored as other bytes](../../MANUAL.md#output)).
 
 - **Before the statistics tags**, so that these and the size printed are those of the finished file.
 - **A failure is a warning**: the output holds everything else, after a search that can take days, and the original still holds its covers. A cover whose type is declared nowhere is left out the same way.
