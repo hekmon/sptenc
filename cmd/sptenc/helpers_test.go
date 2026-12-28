@@ -343,6 +343,104 @@ func TestEncodeDeclaresTheSourceColors(t *testing.T) {
 	}
 }
 
+// TestEncodeEndCheckReference runs encode for real (libx265, scratch cache and temporary
+// directories) on HEVC pictures whose stream declares other colours than their container, as a file
+// and as a pre-split directory of one segment. The encodes, and so the output, declare those of the
+// stream, as an encoder writing others than its source's would: what the end check says of it holds
+// what encode hands it. Of an SDR file it must say the transfer and the primaries, compared with the
+// source's, and of an SDR directory nothing, its segments' pictures being the reference: an encode
+// telling the check one is the other fails here. Of a PQ source, a file or a directory, it must say
+// the matrix and the primaries, compared with the source's: an encode not giving the check the
+// source's PQ colours fails here, the matrix of a file and both of a directory unsaid. The PQ cases
+// are skipped where ffmpeg can not run the HDR models (see hdrModels).
+func TestEncodeEndCheckReference(t *testing.T) {
+	encodeTools(t)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name              string
+		pq                bool
+		container, stream string // primaries, transfer and matrix, as setparams and hevc_metadata take them
+		declares, frames  [3]string
+		file, directory   []string
+	}{
+		{
+			name:      "SDR",
+			container: "color_primaries=bt709:color_trc=bt709:colorspace=bt709", declares: [3]string{"bt709", "bt709", "bt709"},
+			stream: "colour_primaries=5:transfer_characteristics=5:matrix_coefficients=5", frames: [3]string{"bt470bg", "bt470bg", "bt470bg"},
+			file: []string{
+				"WARNING: output color_trc in its container and its bitstream (bt470bg) does not match the source (bt709)",
+				"WARNING: output color_primaries in its container and its bitstream (bt470bg) does not match the source (bt709)",
+			},
+		},
+		{
+			name: "PQ", pq: true,
+			container: "color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc", declares: [3]string{"bt2020", "smpte2084", "bt2020nc"},
+			stream: "colour_primaries=12:transfer_characteristics=16:matrix_coefficients=1", frames: [3]string{"smpte432", "smpte2084", "bt709"},
+			file: []string{
+				"WARNING: output colorspace in its container and its bitstream (bt709) does not match the source (bt2020nc)",
+				"WARNING: output color_primaries in its container and its bitstream (smpte432) does not match the source (bt2020)",
+			},
+			directory: []string{
+				"WARNING: output colorspace in its container and its bitstream (bt709) does not match the source (bt2020nc)",
+				"WARNING: output color_primaries in its container and its bitstream (smpte432) does not match the source (bt2020)",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.pq {
+				needsHDRModels(t)
+			}
+			segments := t.TempDir()
+			clip := testSegmentDeclaring(t, ctx, t.TempDir(), "clip.mkv",
+				"testsrc2=size=320x192:rate=24:duration=0.5,setparams=range=tv:"+tc.container,
+				"-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-x265-params", "log-level=error")
+			source := filepath.Join(segments, "seg_01.mkv")
+			if output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-i", clip, "-c", "copy",
+				"-bsf:v", "hevc_metadata="+tc.stream, source).CombinedOutput(); err != nil {
+				t.Fatalf("failed to write the colours of the stream: %s\n%s", err, output)
+			}
+			stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: source})
+			if err != nil {
+				t.Fatal(err)
+			}
+			video := stats.VideoTrack()
+			if video == nil || [3]string{video.ColorPrimaries, video.ColorTransfer, video.ColorSpace} != tc.declares {
+				t.Fatalf("want the container declaring %v, got %+v", tc.declares, video)
+			}
+			frame, err := ffmpeg.FirstFrameSideData(ctx, ffmpeg.FirstFrameSideDataConfig{Path: source})
+			if err != nil || [3]string{frame.ColorPrimaries, frame.ColorTransfer, frame.ColorSpace} != tc.frames {
+				t.Fatalf("want the pictures declaring %v, got %+v (%v)", tc.frames, frame, err)
+			}
+			for _, run := range []struct {
+				name  string
+				input []string
+				want  []string
+			}{
+				{"file", []string{source}, tc.file},
+				{"directory", []string{"--" + originalFileFlagName, source, segments}, tc.directory},
+			} {
+				work := t.TempDir()
+				args := append([]string{"encode", "--" + encoderFlagName, string(ffmpeg.HEVCEncoderLibx265),
+					"--" + statsCacheDirFlagName, filepath.Join(work, "cache"), "--" + cacheProfileFlagName, "test",
+					"--" + tmpDirFlagName, work}, run.input...)
+				log, err := runSptenc(t, []string{sptencBrightnessScorerEnv + "=1"}, append(args, filepath.Join(work, "output.mkv"))...)
+				if err != nil {
+					t.Fatalf("%s: encode: %s\n%s", run.name, err, log)
+				}
+				var got []string
+				for line := range strings.SplitSeq(log, "\n") {
+					if strings.HasPrefix(line, "WARNING: output color") {
+						got = append(got, line)
+					}
+				}
+				if !slices.Equal(got, run.want) {
+					t.Errorf("%s: want the end check saying %q, got %q\n%s", run.name, run.want, got, log)
+				}
+			}
+		})
+	}
+}
+
 // TestVerifyColorMetadata checks the output's transfer and primaries against what the remux is
 // meant to declare (see ffmpeg.RemuxColorTransfer and ffmpeg.RemuxColorPrimaries), on files ffmpeg
 // writes: the encoded video's when it declares them, the source's otherwise, each warning naming
@@ -350,7 +448,8 @@ func TestEncodeDeclaresTheSourceColors(t *testing.T) {
 // encoded video's, which differ from the first segment's, is what the remux writes and is not
 // warned about. For a file, whose source declares the colors of the pictures, an output declaring
 // other values than the source's is warned about as well, an encoder having written them, and a
-// line the first comparison printed is not printed twice.
+// line the first comparison printed is not printed twice. The outputs are FFV1, whose bitstream the
+// check does not read: see TestVerifyColorMetadataBitstream for those it reads.
 func TestVerifyColorMetadata(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -367,12 +466,12 @@ func TestVerifyColorMetadata(t *testing.T) {
 	// the first segment of a directory of BT.709 segments, or a BT.709 source
 	source := &ffmpeg.FFProbeBinaryStream{CodecType: "video", PixFmt: "yuv420p10le", ColorPrimaries: "bt709", ColorTransfer: "bt709"}
 	encodedOverSource := []string{
-		"WARNING: output color_trc (bt709) does not match the encoded video (smpte2084)",
-		"WARNING: output color_primaries (bt709) does not match the encoded video (bt2020)",
+		"WARNING: output color_trc in its container (bt709) does not match the encoded video (smpte2084)",
+		"WARNING: output color_primaries in its container (bt709) does not match the encoded video (bt2020)",
 	}
 	notTheSource := []string{
-		"WARNING: output color_trc (smpte2084) does not match the source (bt709)",
-		"WARNING: output color_primaries (bt2020) does not match the source (bt709)",
+		"WARNING: output color_trc in its container (smpte2084) does not match the source (bt709)",
+		"WARNING: output color_primaries in its container (bt2020) does not match the source (bt709)",
 	}
 	for _, tc := range []struct {
 		name            string
@@ -394,7 +493,7 @@ func TestVerifyColorMetadata(t *testing.T) {
 		var out bytes.Buffer
 		previous := liveterm.Output
 		liveterm.Output = &out
-		err := verifyColorMetadata(ctx, tc.output, source, tc.encoded, tc.singleFile, chromaExpectation{}, "", false)
+		err := verifyColorMetadata(ctx, tc.output, source, tc.encoded, tc.singleFile, ffmpeg.Colors{}, chromaExpectation{}, "", false)
 		liveterm.Output = previous
 		if err != nil {
 			t.Errorf("%s: want no error, the output being written, got %s", tc.name, err)
@@ -481,30 +580,203 @@ func TestHDRStaticMetadataWarnings(t *testing.T) {
 	}
 }
 
-// TestBitstreamColorsWarnings holds the comparison of the matrix, the transfer and the primaries a
-// bitstream declares with the source's: none when they agree, BT.601's two labels of one matrix
-// included, one warning per property that differs, a property the bitstream declares none of
-// included.
-func TestBitstreamColorsWarnings(t *testing.T) {
-	hdr10 := ffmpeg.Colors{Matrix: "bt2020nc", Primaries: "bt2020", Transfer: "smpte2084"}
+// TestColorsWarnings holds the comparison of the four colour properties an output declares, in its
+// container and in its bitstream, with the values expected: none when they agree, BT.601's two labels
+// of one matrix and the labels of BT.709's curve included, in either place; one warning per property
+// that differs, naming the container, the bitstream or both, and the values read, a place declaring
+// none included; none for a property nothing is expected of; the container alone when the bitstream
+// was not read.
+func TestColorsWarnings(t *testing.T) {
+	expect := func(colors ffmpeg.Colors, origin string) (expected outputColorExpectations) {
+		one := func(value string) []colorExpectation {
+			if value == "" {
+				return nil
+			}
+			return []colorExpectation{{value, origin}}
+		}
+		return outputColorExpectations{one(colors.Range), one(colors.Matrix), one(colors.Transfer), one(colors.Primaries)}
+	}
+	pal := ffmpeg.Colors{Range: "tv", Matrix: "bt470bg", Primaries: "bt470bg", Transfer: "bt470bg"}
+	hdr10 := ffmpeg.Colors{Range: "tv", Matrix: "bt2020nc", Primaries: "bt2020", Transfer: "smpte2084"}
+	both := expect(ffmpeg.Colors{Transfer: "smpte2084"}, "encoded video")
+	both.transfer = append(both.transfer, colorExpectation{"bt709", "source"})
 	for _, tc := range []struct {
-		name              string
-		source, bitstream ffmpeg.Colors
-		warnings          []string
+		name      string
+		expected  outputColorExpectations
+		container ffmpeg.Colors
+		bitstream *ffmpeg.Colors
+		warnings  []string
 	}{
-		{"equal", hdr10, hdr10, nil},
-		{"BT.601's two labels", ffmpeg.Colors{Matrix: "smpte170m", Primaries: "bt2020", Transfer: "smpte2084"},
-			ffmpeg.Colors{Matrix: "bt470bg", Primaries: "bt2020", Transfer: "smpte2084"}, nil},
-		{"none declared", hdr10, ffmpeg.Colors{}, []string{
+		{"equal", expect(hdr10, "source"), hdr10, &hdr10, nil},
+		{"BT.601's two labels", expect(pal, "source"), pal,
+			&ffmpeg.Colors{Range: "tv", Matrix: "smpte170m", Primaries: "bt470bg", Transfer: "bt470bg"}, nil},
+		{"BT.709's curve under other labels", expect(ffmpeg.Colors{Transfer: "bt2020-10"}, "source"),
+			ffmpeg.Colors{Transfer: "smpte170m"}, &ffmpeg.Colors{Transfer: "bt709"}, nil},
+		{"the bitstream declaring none", expect(hdr10, "source"), hdr10, &ffmpeg.Colors{}, []string{
+			"WARNING: output color_range in its bitstream (none) does not match the source (tv)",
 			"WARNING: output colorspace in its bitstream (none) does not match the source (bt2020nc)",
 			"WARNING: output color_trc in its bitstream (none) does not match the source (smpte2084)",
 			"WARNING: output color_primaries in its bitstream (none) does not match the source (bt2020)"}},
-		{"another transfer", hdr10, ffmpeg.Colors{Matrix: "bt2020nc", Primaries: "bt2020", Transfer: "bt709"}, []string{
-			"WARNING: output color_trc in its bitstream (bt709) does not match the source (smpte2084)"}},
+		{"the container alone", expect(pal, "encoded video"),
+			ffmpeg.Colors{Range: "tv", Matrix: "bt709", Primaries: "bt470bg", Transfer: ""}, &pal, []string{
+				"WARNING: output colorspace in its container (bt709) does not match the encoded video (bt470bg)",
+				"WARNING: output color_trc in its container (none) does not match the encoded video (bt470bg)"}},
+		{"both places, the same value", expect(pal, "source"),
+			ffmpeg.Colors{Range: "pc", Matrix: "bt470bg", Primaries: "bt470bg", Transfer: "bt470bg"},
+			&ffmpeg.Colors{Range: "pc", Matrix: "bt470bg", Primaries: "bt470bg", Transfer: "bt470bg"}, []string{
+				"WARNING: output color_range in its container and its bitstream (pc) does not match the source (tv)"}},
+		{"both places, two values", expect(pal, "source"),
+			ffmpeg.Colors{Range: "tv", Matrix: "bt470bg", Primaries: "bt709", Transfer: "bt470bg"},
+			&ffmpeg.Colors{Range: "tv", Matrix: "bt470bg", Transfer: "bt470bg"}, []string{
+				"WARNING: output color_primaries in its container (bt709) and in its bitstream (none) does not match the source (bt470bg)"}},
+		{"nothing expected", outputColorExpectations{}, pal, &hdr10, nil},
+		{"the bitstream not read", expect(pal, "source"), pal, nil, nil},
+		{"two values expected, the second missed", both, ffmpeg.Colors{Transfer: "smpte2084"}, &ffmpeg.Colors{Transfer: "smpte2084"}, []string{
+			"WARNING: output color_trc in its container and its bitstream (smpte2084) does not match the source (bt709)"}},
+		{"two values expected, both missed, one line", both, ffmpeg.Colors{Transfer: "linear"}, &ffmpeg.Colors{Transfer: "linear"}, []string{
+			"WARNING: output color_trc in its container and its bitstream (linear) does not match the encoded video (smpte2084)"}},
 	} {
-		if got := bitstreamColorsWarnings(tc.source, tc.bitstream); !slices.Equal(got, tc.warnings) {
+		if got := colorsWarnings(tc.expected, tc.container, tc.bitstream); !slices.Equal(got, tc.warnings) {
 			t.Errorf("%s: want the warnings %q, got %q", tc.name, tc.warnings, got)
 		}
+	}
+}
+
+// verifyColorMetadataLines runs verifyColorMetadata, its first packet copied in a directory of its
+// own, which it must leave empty, and returns the lines it printed and its error.
+func verifyColorMetadataLines(t *testing.T, ctx context.Context, output string, source *ffmpeg.FFProbeBinaryStream, encoded string,
+	singleFile bool, pq ffmpeg.Colors) (lines []string, err error) {
+	t.Helper()
+	var out bytes.Buffer
+	previous := liveterm.Output
+	liveterm.Output = &out
+	defer func() { liveterm.Output = previous }()
+	tempDir := t.TempDir()
+	err = verifyColorMetadata(ctx, output, source, encoded, singleFile, pq, chromaExpectation{}, tempDir, false)
+	if left, readErr := os.ReadDir(tempDir); readErr != nil || len(left) != 0 {
+		t.Errorf("want the directory of the first packet left empty, got %d files (%v)", len(left), readErr)
+	}
+	for line := range strings.SplitSeq(strings.TrimSpace(out.String()), "\n") {
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return
+}
+
+// TestVerifyColorMetadataBitstream runs the end check of the colours on outputs whose bitstream says
+// otherwise than their container, as an encoder dropping colours leaves them: libx265 encodes whose
+// headers are rewritten by a stream copy, which keeps the colours of the track, for an SDR source
+// (bt470m and fcc) and for a PQ one, each as the encode of a file and of a pre-split directory. A
+// property the bitstream loses or changes is warned of, once; another name of the same matrix or
+// curve is not, nor is a property the source and the encoded video do not declare. An encoder writing
+// other primaries in both places is warned of for a file and for a PQ directory, whose reference is
+// the source, and not for an SDR directory, whose reference is the encoded video. Skipped without
+// ffmpeg, ffprobe or libx265.
+func TestVerifyColorMetadataBitstream(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	encode := func(name, params string) string {
+		return testSegmentDeclaring(t, ctx, dir, name, "testsrc2=size=64x64:rate=24:duration=0.25,"+params,
+			"-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-x265-params", "log-level=error")
+	}
+	if encoders, err := ffmpeg.GetEncoders(ctx); err != nil || !encoders.Has(string(ffmpeg.HEVCEncoderLibx265)) {
+		t.Skipf("%s not available (%v)", ffmpeg.HEVCEncoderLibx265, err)
+	}
+	rewritten := func(name, encode, options string) string {
+		path := filepath.Join(dir, name)
+		if output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-i", encode,
+			"-c", "copy", "-bsf:v", "hevc_metadata="+options, path).CombinedOutput(); err != nil {
+			t.Fatalf("failed to write %s: %s\n%s", path, err, output)
+		}
+		return path
+	}
+	stream := func(path string) *ffmpeg.FFProbeBinaryStream {
+		stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stats.VideoTrackSkippingCovers()
+	}
+	const unspecified = "colour_primaries=2:transfer_characteristics=2:matrix_coefficients=2"
+	fcc := encode("fcc.mkv", "setparams=range=tv:color_primaries=bt470m:color_trc=bt470m:colorspace=fcc")
+	fccLost := rewritten("fcc_lost.mkv", fcc, unspecified)
+	fccFull := rewritten("fcc_full.mkv", fcc, "video_full_range_flag=1")
+	pal := encode("pal.mkv", "setparams=range=tv:color_primaries=smpte170m:color_trc=smpte170m:colorspace=bt470bg")
+	palNames := rewritten("pal_names.mkv", pal, "transfer_characteristics=1:matrix_coefficients=6")
+	film := encode("film.mkv", "setparams=range=tv:color_primaries=film:color_trc=bt470m:colorspace=fcc")
+	undeclared := encode("undeclared.mkv", "setparams=range=tv:color_primaries=unknown:color_trc=unknown:colorspace=unknown")
+	undeclaredWritten := rewritten("undeclared_written.mkv", undeclared, "colour_primaries=9:transfer_characteristics=13:matrix_coefficients=9")
+	hdr10 := encode("hdr10.mkv", "setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc")
+	hdr10Lost := rewritten("hdr10_lost.mkv", hdr10, unspecified)
+	hdr10Full := rewritten("hdr10_full.mkv", hdr10, "video_full_range_flag=1")
+	hdr10Other := encode("hdr10_other.mkv", "setparams=range=tv:color_primaries=smpte432:color_trc=smpte2084:colorspace=bt2020nc")
+	pq := ffmpeg.Colors{Matrix: "bt2020nc", Primaries: "bt2020", Transfer: "smpte2084"}
+	for _, tc := range []struct {
+		name           string
+		source, output string
+		encoded        string
+		pq             ffmpeg.Colors
+		file, segments []string // the warnings for a file, and for a directory
+	}{
+		{"SDR, agreeing", fcc, fcc, fcc, ffmpeg.Colors{}, nil, nil},
+		{"SDR, the bitstream declaring none", fcc, fccLost, fcc, ffmpeg.Colors{}, []string{
+			"WARNING: output colorspace in its bitstream (none) does not match the source (fcc)",
+			"WARNING: output color_trc in its bitstream (none) does not match the source (bt470m)",
+			"WARNING: output color_primaries in its bitstream (none) does not match the source (bt470m)"}, []string{
+			"WARNING: output colorspace in its bitstream (none) does not match the source (fcc)",
+			"WARNING: output color_trc in its bitstream (none) does not match the source (bt470m)",
+			"WARNING: output color_primaries in its bitstream (none) does not match the source (bt470m)"}},
+		{"SDR, the range", fcc, fccFull, fcc, ffmpeg.Colors{},
+			[]string{"WARNING: output color_range in its bitstream (pc) does not match the source (tv)"},
+			[]string{"WARNING: output color_range in its bitstream (pc) does not match the source (tv)"}},
+		{"SDR, other names of the same colours", pal, palNames, pal, ffmpeg.Colors{}, nil, nil},
+		{"SDR, other primaries in both places", fcc, film, film, ffmpeg.Colors{},
+			[]string{"WARNING: output color_primaries in its container and its bitstream (film) does not match the source (bt470m)"}, nil},
+		{"SDR, nothing declared", undeclared, undeclaredWritten, undeclared, ffmpeg.Colors{}, nil, nil},
+		{"PQ, agreeing", hdr10, hdr10, hdr10, pq, nil, nil},
+		{"PQ, the bitstream declaring none", hdr10, hdr10Lost, hdr10, pq, []string{
+			"WARNING: output colorspace in its bitstream (none) does not match the source (bt2020nc)",
+			"WARNING: output color_trc in its bitstream (none) does not match the source (smpte2084)",
+			"WARNING: output color_primaries in its bitstream (none) does not match the source (bt2020)"}, []string{
+			"WARNING: output colorspace in its bitstream (none) does not match the source (bt2020nc)",
+			"WARNING: output color_trc in its bitstream (none) does not match the source (smpte2084)",
+			"WARNING: output color_primaries in its bitstream (none) does not match the source (bt2020)"}},
+		{"PQ, the range", hdr10, hdr10Full, hdr10, pq,
+			[]string{"WARNING: output color_range in its bitstream (pc) does not match the source (tv)"},
+			[]string{"WARNING: output color_range in its bitstream (pc) does not match the source (tv)"}},
+		{"PQ, other primaries in both places", hdr10, hdr10Other, hdr10Other, pq,
+			[]string{"WARNING: output color_primaries in its container and its bitstream (smpte432) does not match the source (bt2020)"},
+			[]string{"WARNING: output color_primaries in its container and its bitstream (smpte432) does not match the source (bt2020)"}},
+	} {
+		for singleFile, want := range map[bool][]string{true: tc.file, false: tc.segments} {
+			got, err := verifyColorMetadataLines(t, ctx, tc.output, stream(tc.source), tc.encoded, singleFile, tc.pq)
+			if err != nil {
+				t.Errorf("%s, file %t: want no error, the output being written, got %s", tc.name, singleFile, err)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s, file %t: want the warnings %q, got %q", tc.name, singleFile, want, got)
+			}
+		}
+	}
+	// an output none of whose packets is flagged as a keyframe: its bitstream can not be read, which is
+	// said of the colours and of the chroma location, and its container is compared all the same
+	noKey := filepath.Join(dir, "nokey.mkv")
+	if output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-i", fcc,
+		"-c", "copy", "-bsf:v", "noise=drop=key", noKey).CombinedOutput(); err != nil {
+		t.Fatalf("failed to write %s: %s\n%s", noKey, err, output)
+	}
+	got, err := verifyColorMetadataLines(t, ctx, noKey, stream(pal), pal, true, ffmpeg.Colors{})
+	if err != nil {
+		t.Errorf("no keyframe: want no error, the output being written, got %s", err)
+	}
+	if len(got) != 5 || !strings.HasPrefix(got[0], "WARNING: could not read the colours of the output's bitstream: ") ||
+		!strings.HasPrefix(got[len(got)-1], "WARNING: could not read the chroma location the output's bitstream declares: ") ||
+		!slices.Equal(got[1:len(got)-1], []string{
+			"WARNING: output colorspace in its container (fcc) does not match the source (bt470bg)",
+			"WARNING: output color_trc in its container (bt470m) does not match the source (smpte170m)",
+			"WARNING: output color_primaries in its container (bt470m) does not match the source (smpte170m)"}) {
+		t.Errorf("no keyframe: want the read failing said of the colours and of the chroma location, and the container compared, got %q", got)
 	}
 }
 
@@ -513,9 +785,8 @@ func TestBitstreamColorsWarnings(t *testing.T) {
 // Matroska container alone: a libx265 encode of a PQ clip given no HDR SEI, given both by
 // mkvpropedit, as an encoder writing them in the container alone would. Against a source declaring
 // the same values, it warns that the bitstream of its one keyframe declares none of either, one
-// line each, and nothing of the container nor of the bitstream's colours; the directory the first packet is copied into is
-// left empty. For an SDR source it reads nothing and prints nothing, --debug given. Skipped without
-// ffmpeg, ffprobe, libx265 or mkvpropedit.
+// line each, and nothing of the container. For an SDR source it reads nothing and prints nothing,
+// --debug given. Skipped without ffmpeg, ffprobe, libx265 or mkvpropedit.
 func TestVerifyHDRMetadata(t *testing.T) {
 	ctx := context.Background()
 	for _, bin := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary, mkvtoolnix.MKVPropEdit} {
@@ -546,14 +817,12 @@ func TestVerifyHDRMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := hdrTestStream(t, "{"+hdrTestPQColors+"}")
-	run := func(hdr hdrSource, debug bool) (lines []string, tempDir string) {
+	run := func(hdr hdrSource, debug bool) (lines []string) {
 		t.Helper()
 		var out bytes.Buffer
 		previous := liveterm.Output
 		liveterm.Output = &out
-		tempDir = t.TempDir()
-		if err := verifyHDRMetadata(ctx, clip, hdr, source, "", tempDir, debug); err != nil {
+		if err := verifyHDRMetadata(ctx, clip, hdr, debug); err != nil {
 			t.Errorf("want no error, the output being written, got %s", err)
 		}
 		liveterm.Output = previous
@@ -564,17 +833,14 @@ func TestVerifyHDRMetadata(t *testing.T) {
 		}
 		return
 	}
-	lines, tempDir := run(hdrSource{pq: true, sideData: sideData}, false)
+	lines := run(hdrSource{pq: true, sideData: sideData}, false)
 	if want := []string{
 		"WARNING: output mastering display in its bitstream (none) does not match the source (R(0.68,0.32) G(0.265,0.69) B(0.15,0.06) WP(0.3127,0.329) L(1000,0.005)) on 1 of 1 keyframes, at 0s",
 		"WARNING: output content light level in its bitstream (none) does not match the source (MaxCLL 1000, MaxFALL 400 cd/m²) on 1 of 1 keyframes, at 0s",
 	}; !slices.Equal(lines, want) {
 		t.Errorf("PQ: want the lines %q, got %q", want, lines)
 	}
-	if left, err := os.ReadDir(tempDir); err != nil || len(left) != 0 {
-		t.Errorf("PQ: want the directory of the first packet left empty, got %d files (%v)", len(left), err)
-	}
-	if lines, _ := run(hdrSource{}, true); len(lines) != 0 {
+	if lines := run(hdrSource{}, true); len(lines) != 0 {
 		t.Errorf("SDR: want nothing read nor printed, got %q", lines)
 	}
 }
@@ -679,14 +945,10 @@ func TestVerifyHDRMetadataEveryKeyframe(t *testing.T) {
 	}
 	output := filepath.Join(dir, "output.mkv")
 	run("-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", output)
-	stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: clip})
-	if err != nil {
-		t.Fatal(err)
-	}
 	var out bytes.Buffer
 	previous := liveterm.Output
 	liveterm.Output = &out
-	err = verifyHDRMetadata(ctx, output, hdrSource{pq: true, sideData: testFileHDRSideData(t, ctx, clip)}, stats.VideoTrack(), "", t.TempDir(), false)
+	err := verifyHDRMetadata(ctx, output, hdrSource{pq: true, sideData: testFileHDRSideData(t, ctx, clip)}, false)
 	liveterm.Output = previous
 	if err != nil {
 		t.Errorf("want no error, the output being written, got %s", err)
@@ -713,7 +975,7 @@ func verifyHDRMetadataLines(t *testing.T, ctx context.Context, output string, si
 	previous := liveterm.Output
 	liveterm.Output = &out
 	defer func() { liveterm.Output = previous }()
-	err = verifyHDRMetadata(ctx, output, hdrSource{pq: true, sideData: sideData}, hdrTestStream(t, "{"+hdrTestPQColors+"}"), "", t.TempDir(), false)
+	err = verifyHDRMetadata(ctx, output, hdrSource{pq: true, sideData: sideData}, false)
 	for line := range strings.SplitSeq(strings.TrimSpace(out.String()), "\n") {
 		if line != "" {
 			lines = append(lines, line)
@@ -722,23 +984,36 @@ func verifyHDRMetadataLines(t *testing.T, ctx context.Context, output string, si
 	return
 }
 
-// TestVerifyHDRMetadataReadFailures runs the end check of the HDR metadata on outputs whose
-// bitstream can not be read: an FFV1 file (testClipHDR10), whose codec the reading of the keyframes
-// and the copy of the first packet both refuse, and a libx265 encode none of whose packets is
-// flagged as a keyframe (noise=drop=key on a stream copy), against the values of the FFV1 file and
-// of the encode it was copied from. Each read that fails is a warning naming what could not be read and why, and the
-// check returns no error, the output being written. Skipped without ffmpeg, ffprobe or libx265.
+// TestVerifyHDRMetadataReadFailures runs the end checks of the HDR metadata and of the colours of a
+// PQ source on outputs whose bitstream can not be read: an FFV1 file (testClipHDR10), whose codec
+// the reading of the keyframes and the copy of the first packet both refuse, and a libx265 encode
+// none of whose packets is flagged as a keyframe (noise=drop=key on a stream copy), against the
+// values of the FFV1 file and of the encode it was copied from. Each read that fails is a warning
+// naming what could not be read and why, and the checks return no error, the output being written.
+// Skipped without ffmpeg, ffprobe or libx265.
 func TestVerifyHDRMetadataReadFailures(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	clip := testClipHDR10(t, ctx, dir, "ffv1.mkv")
-	lines, err := verifyHDRMetadataLines(t, ctx, clip, testFileHDRSideData(t, ctx, clip))
-	if err != nil {
-		t.Errorf("FFV1: want no error, the output being written, got %s", err)
+	source := hdrTestStream(t, "{"+hdrTestPQColors+"}")
+	pq := ffmpeg.Colors{Matrix: "bt2020nc", Primaries: "bt2020", Transfer: "smpte2084"}
+	check := func(name, output string, sideData ffmpeg.HDRSideData) (lines []string) {
+		t.Helper()
+		lines, err := verifyHDRMetadataLines(t, ctx, output, sideData)
+		if err != nil {
+			t.Errorf("%s: want no error, the output being written, got %s", name, err)
+		}
+		colors, err := verifyColorMetadataLines(t, ctx, output, source, output, true, pq)
+		if err != nil {
+			t.Errorf("%s: want no error of the colours, the output being written, got %s", name, err)
+		}
+		return append(lines, colors...)
 	}
+	lines := check("FFV1", clip, testFileHDRSideData(t, ctx, clip))
 	if want := []string{
 		`WARNING: could not read the HDR metadata of the output's keyframes: no reading of the keyframes of the codec "ffv1": HEVC and AV1 only`,
 		`WARNING: could not read the colours of the output's bitstream: no raw elementary stream for the codec "ffv1": HEVC and AV1 only`,
+		`WARNING: could not read the chroma location the output's bitstream declares: no raw elementary stream for the codec "ffv1": HEVC and AV1 only`,
 	}; !slices.Equal(lines, want) {
 		t.Errorf("FFV1: want the lines %q, got %q", want, lines)
 	}
@@ -754,12 +1029,9 @@ func TestVerifyHDRMetadataReadFailures(t *testing.T) {
 			t.Fatalf("ffmpeg %s: %s\n%s", strings.Join(args, " "), err, output)
 		}
 	}
-	lines, err = verifyHDRMetadataLines(t, ctx, noKey, testFileHDRSideData(t, ctx, encode))
-	if err != nil {
-		t.Errorf("no keyframe: want no error, the output being written, got %s", err)
-	}
+	lines = check("no keyframe", noKey, testFileHDRSideData(t, ctx, encode))
 	// the first packet copied is no keyframe either, which its decode reports
-	if len(lines) != 2 || lines[0] != "WARNING: could not read the HDR metadata of the output's keyframes: no packet is flagged as one" ||
+	if len(lines) != 3 || lines[0] != "WARNING: could not read the HDR metadata of the output's keyframes: no packet is flagged as one" ||
 		!strings.HasPrefix(lines[1], "WARNING: could not read the colours of the output's bitstream: ") ||
 		!strings.HasSuffix(lines[1], " gave no keyframe") {
 		t.Errorf("no keyframe: want the warnings that no packet is flagged as one and that the bitstream's colours could not be read, got %q", lines)
@@ -1345,7 +1617,7 @@ func TestEncodeRefusesHDR(t *testing.T) {
 				source.MasteringDisplay, source.LightLevel, got.MasteringDisplay, got.LightLevel)
 		}
 		// the end check of the HDR metadata read the output's bitstream, and found nothing to say
-		for _, read := range []string{"Copy the first packet to a raw stream", "List the keyframes",
+		for _, read := range []string{"Copy the first packet, for its colours and chroma location, to a raw stream", "List the keyframes",
 			"Read every keyframe's mastering display and light level"} {
 			if !strings.Contains(log, read) {
 				t.Errorf("PQ: want the output's bitstream read by the end check (%q), got\n%s", read, log)
@@ -1384,8 +1656,7 @@ func TestEncodeRefusesHDR(t *testing.T) {
 		t.Fatalf("the clip declaring BT.709's transfer: want the run completed, got %s\n%s", err, log)
 	}
 	// nothing of its HDR side data is read, at the start (checkHDRSource) nor at the end (verifyHDRMetadata)
-	for _, read := range []string{"Read the first keyframe's side data", "Copy the first packet to a raw stream",
-		"List the keyframes", "Read every keyframe's mastering display and light level"} {
+	for _, read := range []string{"Read the first keyframe's side data", "List the keyframes", "Read every keyframe's mastering display and light level"} {
 		if strings.Contains(log, read) {
 			t.Errorf("the clip declaring BT.709's transfer: want no %q, got\n%s", read, log)
 		}
@@ -3589,6 +3860,34 @@ func TestCheckOutputFramesCancel(t *testing.T) {
 	}
 }
 
+// TestVerifyColorMetadataBitstreamCancel cancels the end check of the colours while ffmpeg copies the
+// first packet of the output (see cancelWhileHeld), a libx265 encode declaring other colours than its
+// source: it returns the cancellation and prints nothing, neither the warning of a read that failed
+// nor those of the container, probed before. Skipped without ffmpeg, ffprobe or libx265.
+func TestVerifyColorMetadataBitstreamCancel(t *testing.T) {
+	ctx := context.Background()
+	if encoders, err := ffmpeg.GetEncoders(ctx); err != nil || !encoders.Has(string(ffmpeg.HEVCEncoderLibx265)) {
+		t.Skipf("%s not available (%v)", ffmpeg.HEVCEncoderLibx265, err)
+	}
+	output := testSegmentDeclaring(t, ctx, t.TempDir(), "output.mkv",
+		"testsrc2=size=64x64:rate=24:duration=0.25,setparams=range=tv:color_primaries=bt470m:color_trc=bt470m:colorspace=fcc",
+		"-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-x265-params", "log-level=error")
+	source := &ffmpeg.FFProbeBinaryStream{CodecType: "video", PixFmt: "yuv420p10le", ColorPrimaries: "bt709", ColorTransfer: "bt709"}
+	var (
+		lines    []string
+		checkErr error
+	)
+	cancelWhileHeld(t, &ffmpeg.FFMPEGBinary, func(ctx context.Context) {
+		lines, checkErr = verifyColorMetadataLines(t, ctx, output, source, output, true, ffmpeg.Colors{})
+	})
+	if checkErr == nil {
+		t.Error("want the cancellation, got no error")
+	}
+	if len(lines) != 0 {
+		t.Errorf("want nothing printed, got %q", lines)
+	}
+}
+
 // TestVerifyColorMetadataCancel cancels the end check of the colours while ffprobe probes the
 // output (see cancelWhileHeld): it returns the cancellation, which encode returns for main to report
 // as an interruption, and prints nothing, not the warning of a probe that failed.
@@ -3603,7 +3902,7 @@ func TestVerifyColorMetadataCancel(t *testing.T) {
 	liveterm.Output = &out
 	defer func() { liveterm.Output = previous }()
 	cancelWhileHeld(t, &ffmpeg.FFProbeBinary, func(ctx context.Context) {
-		checkErr = verifyColorMetadata(ctx, filepath.Join(dir, "output.mkv"), source, filepath.Join(dir, "encoded.mkv"), true, chromaExpectation{}, "", false)
+		checkErr = verifyColorMetadata(ctx, filepath.Join(dir, "output.mkv"), source, filepath.Join(dir, "encoded.mkv"), true, ffmpeg.Colors{}, chromaExpectation{}, "", false)
 	})
 	if checkErr == nil {
 		t.Error("want the cancellation, got no error")

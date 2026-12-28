@@ -912,30 +912,27 @@ var encodeCommand = &cli.Command{
 				return
 			}
 		}
-		// Verify container-level color metadata was propagated correctly: the
-		// color range, the matrix, the transfer and the primaries the output
-		// declares (see verifyColorMetadata), and nothing else. If this fails
-		// (e.g. due to an ffmpeg muxer regression), a future fallback could
-		// use mkvpropedit to fix the container tags.
-		// and the chroma location of its pictures (see outputChromaLocation): the left for the
+		// Verify the colours the output declares, in its container and in the bitstream of its first
+		// keyframe: the color range, the matrix, the transfer and the primaries (see
+		// verifyColorMetadata for what each is compared with). If this fails (e.g. due to an
+		// ffmpeg muxer regression), a future fallback could use mkvpropedit to fix the container tags.
+		// And the chroma location of its pictures (see outputChromaLocation): the left for the
 		// pictures sptenc subsampled itself, the source's for a 4:2:0 one, the master's otherwise
-		converted := sourceRGBToYUV != "" || ffmpeg.IsFullChromaYUV(videoStream.PixFmt)
+		converted, rgbMatrix := sourceRGBToYUV != "" || ffmpeg.IsFullChromaYUV(videoStream.PixFmt), sourceRGBToYUV
 		if inputInfos.IsDir() {
-			converted = segmentsMasters
+			converted, rgbMatrix = segmentsMasters, segmentsRGBToYUV
 		}
 		chroma := outputChromaLocation(ctx, videoStream, converted, segmentsPaths[0], cmd.Bool(debugFlagName))
+		pq := hdr.vmafPQ(videoStream, rgbMatrix).colors
 		if err = verifyColorMetadata(ctx, outputPath, videoStream, encodedSegmentsMerged, !inputInfos.IsDir(),
+			ffmpeg.Colors{Matrix: pq.Matrix, Primaries: pq.Primaries, Transfer: pq.Transfer},
 			chroma, workingDir, cmd.Bool(debugFlagName)); err != nil {
 			return
 		}
-		// The mastering display, the light level and the colours of the output of a PQ source, in
-		// its container and in its bitstream, against the source's (see verifyHDRMetadata): nothing
-		// is read for an SDR source
-		rgbMatrix := sourceRGBToYUV
-		if inputInfos.IsDir() {
-			rgbMatrix = segmentsRGBToYUV
-		}
-		if err = verifyHDRMetadata(ctx, outputPath, hdr, videoStream, rgbMatrix, workingDir, cmd.Bool(debugFlagName)); err != nil {
+		// The mastering display and the light level of the output of a PQ source, in its container
+		// and in its bitstream, against the source's (see verifyHDRMetadata): nothing is read for an
+		// SDR source
+		if err = verifyHDRMetadata(ctx, outputPath, hdr, cmd.Bool(debugFlagName)); err != nil {
 			return
 		}
 

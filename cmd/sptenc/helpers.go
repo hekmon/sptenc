@@ -2012,13 +2012,17 @@ func formatPercent(v float64) string {
 	return s + "%"
 }
 
-// verifyColorMetadata probes the output file and warns via liveprogress.Bypass if its
-// container-level color metadata is not what ffmpeg.RemuxSwapVideo writes: the color range, the
-// matrix, the transfer and the primaries of the encoded video when it declares them, the values of
-// the source video stream otherwise (see ffmpeg.RemuxColorRange, ffmpeg.RemuxColorSpace,
-// ffmpeg.RemuxColorTransfer and ffmpeg.RemuxColorPrimaries). Each warning names where the value it
-// expected comes from: the source when the encoded video declares the same or none, the encoded
-// video otherwise.
+// verifyColorMetadata checks the colours the output of encode declares, and warns via
+// liveprogress.Bypass of every difference: the color range, the matrix, the transfer and the
+// primaries, in its container (the track ffprobe reports) and in the bitstream of its first
+// keyframe (see ffmpeg.BitstreamSideData, its packet copied into tempDir), one line per property
+// that differs in either, naming where and the values read.
+//
+// Both are compared with what ffmpeg.RemuxSwapVideo writes: the values of the encoded video when it
+// declares them, those of the source video stream otherwise (see ffmpeg.RemuxColorRange,
+// ffmpeg.RemuxColorSpace, ffmpeg.RemuxColorTransfer and ffmpeg.RemuxColorPrimaries). Each warning
+// names where the value it expected comes from: the source when the encoded video declares the same
+// or none, the encoded video otherwise. A property neither declares is not compared.
 //
 // singleFile is true for the encode of a file, whose source is the original file itself: its master
 // and its encodes convert no colors, so the transfer and the primaries the source declares are
@@ -2028,23 +2032,43 @@ func formatPercent(v float64) string {
 // The segments of a pre-split directory are compared with what the remux was meant to declare
 // alone: an upscaler may have converted them, and the first segment's values are theirs.
 //
-// The chroma location is compared too, with the location of the pictures the output holds (chroma,
-// see outputChromaLocation; where it is unknown, the two places below with each other, see
-// verifyChromaLocation): the one its container declares, and the one the bitstream of its first
-// keyframe declares (see ffmpeg.BitstreamSideData, its packet copied
-// into tempDir), which a decoder reads where the two disagree. An AV1 bitstream is expected to
-// declare what AV1 can (see ffmpeg.AV1ChromaLocation): unknown for a location other than left and
-// topleft. hevc_nvenc wrote no location into its encodes until its bitstream filter (see
-// ffmpeg.HEVCNVEncEncodeQP): their Matroska track declared the source's topleft and their bitstream
-// none, which decoders read as left, a container alone would not have shown it.
+// pq holds the matrix, the transfer and the primaries of a PQ source, which its passes take (see
+// hdrSource.vmafPQ), and is zero for an SDR one: the output of a file as of a directory is compared
+// with them, the pictures of every segment being scored under them. The range is not: a full range
+// source comes out limited, converted when its master is written.
 //
-// It returns an error only when ctx is cancelled during a probe, printing nothing then: the probe
+// The chroma location is compared too, with the location of the pictures the output holds (chroma,
+// see outputChromaLocation; where it is unknown, the two places with each other, see
+// verifyChromaLocation). An AV1 bitstream is expected to declare what AV1 can (see
+// ffmpeg.AV1ChromaLocation): unknown for a location other than left and topleft. hevc_nvenc wrote no
+// location into its encodes until its bitstream filter (see ffmpeg.HEVCNVEncEncodeQP): their
+// Matroska track declared the source's topleft and their bitstream none, which decoders read as
+// left, a container alone would not have shown it.
+//
+// # WHY THE BITSTREAM TOO
+//
+// Its colours are the ones ffmpeg's decoder gives the frames, and an encoder can drop there what
+// the track declares: hevc_videotoolbox writes no fcc matrix in its bitstream by itself, under a
+// track declaring it (see ffmpeg.HEVCVideoToolboxEncodeQP, which declares the colours for it). The
+// other encoder functions declare none, and what their encoder drops is told here. The first
+// keyframe alone is read, for the others: every segment is encoded by the same function, from
+// pictures declaring the same colours. A segment of a directory whose frames declare others than its
+// container, which is what the segments are compared by, is not seen.
+//
+// # EDGE CASES
+//
+//   - Two names of the same coefficients or of the same curve are no difference (see sameMatrix and
+//     sameTransfer): they show the same pictures.
+//   - Only the bitstream of HEVC and AV1 outputs is read, the codecs of sptenc's encoders. One that
+//     can not be read is a warning, the container then being compared alone.
+//
+// It returns an error only when ctx is cancelled during a read, printing nothing then: the read
 // killed by the cancellation is no failure of the output to report, and encode returns the
 // cancellation, which main reports as an interruption with status 1. A Ctrl+C sent while the output
 // was probed ended encode with status 0, a warning that the probe was killed and the line saying
 // the encode was complete. Any other failure is a warning, the output being written.
 func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *ffmpeg.FFProbeBinaryStream, encodedPath string,
-	singleFile bool, chroma chromaExpectation, tempDir string, debug bool) error {
+	singleFile bool, pq ffmpeg.Colors, chroma chromaExpectation, tempDir string, debug bool) error {
 	bypass := liveprogress.Bypass()
 	outputStats, err := getStreamsInfos(ctx, outputPath, debug)
 	if err != nil {
@@ -2060,59 +2084,156 @@ func verifyColorMetadata(ctx context.Context, outputPath string, sourceStream *f
 		return nil
 	}
 	var encodedStream *ffmpeg.FFProbeBinaryStream
-	if encodedStats, err := getStreamsInfos(ctx, encodedPath, debug); err == nil {
+	encodedStats, encodedErr := getStreamsInfos(ctx, encodedPath, debug)
+	if encodedErr == nil {
 		encodedStream = encodedStats.VideoTrackSkippingCovers()
-	} else {
+	} else if countCancelled(ctx, encodedErr) {
+		return encodedErr
+	}
+	// the frame of the first keyframe, read once for the colours and the chroma location
+	var (
+		frame    *ffmpeg.FFProbeFrame
+		frameErr error
+	)
+	if outStream.CodecName == ffmpeg.CodecVideoHEVC || outStream.CodecName == ffmpeg.CodecVideoAV1 ||
+		chroma.location != "" || pq != (ffmpeg.Colors{}) {
+		printDebug := func(s string) {
+			if debug {
+				fmt.Fprintf(bypass, "DEBUG: %s\n", s)
+			}
+		}
+		read, err := ffmpeg.BitstreamSideData(ctx, ffmpeg.BitstreamSideDataConfig{Path: outputPath, Codec: outStream.CodecName,
+			TempDir: tempDir, Debug: printDebug, Reading: "colours and chroma location"})
 		if countCancelled(ctx, err) {
 			return err
 		}
-		fmt.Fprintf(bypass, "WARNING: could not probe the encoded video for its color metadata: %s\n", err)
-	}
-	if expectedRange := ffmpeg.RemuxColorRange(sourceStream, encodedStream); expectedRange != "" && outStream.ColorRange != expectedRange {
-		origin := "encoded video"
-		if expectedRange == sourceStream.ColorRange {
-			origin = "source" // same value, or the encoded video declares none
+		if err == nil {
+			frame = &read
 		}
-		fmt.Fprintf(bypass, "WARNING: output color_range (%s) does not match the %s (%s)\n", outStream.ColorRange, origin, expectedRange)
+		frameErr = err
 	}
-	if expectedMatrix := ffmpeg.RemuxColorSpace(sourceStream, encodedStream); expectedMatrix != "" && outStream.ColorSpace != expectedMatrix {
-		origin := "encoded video"
-		if expectedMatrix == sourceStream.ColorSpace {
-			origin = "source" // same value, or the encoded video declares none
-		}
-		fmt.Fprintf(bypass, "WARNING: output colorspace (%s) does not match the %s (%s)\n", outStream.ColorSpace, origin, expectedMatrix)
+	if encodedErr != nil {
+		fmt.Fprintf(bypass, "WARNING: could not probe the encoded video for its color metadata: %s\n", encodedErr)
 	}
-	if expectedTransfer := ffmpeg.RemuxColorTransfer(sourceStream, encodedStream); expectedTransfer != "" && outStream.ColorTransfer != expectedTransfer {
-		origin := "encoded video"
-		if expectedTransfer == sourceStream.ColorTransfer {
-			origin = "source" // same value, or the encoded video declares none
-		}
-		fmt.Fprintf(bypass, "WARNING: output color_trc (%s) does not match the %s (%s)\n", outStream.ColorTransfer, origin, expectedTransfer)
+	if frameErr != nil {
+		fmt.Fprintf(bypass, "WARNING: could not read the colours of the output's bitstream: %s\n", frameErr)
 	}
-	if expectedPrimaries := ffmpeg.RemuxColorPrimaries(sourceStream, encodedStream); expectedPrimaries != "" && outStream.ColorPrimaries != expectedPrimaries {
-		origin := "encoded video"
-		if expectedPrimaries == sourceStream.ColorPrimaries {
-			origin = "source" // same value, or the encoded video declares none
-		}
-		fmt.Fprintf(bypass, "WARNING: output color_primaries (%s) does not match the %s (%s)\n", outStream.ColorPrimaries, origin, expectedPrimaries)
+	container := declaredColors(outStream)
+	var bitstream *ffmpeg.Colors
+	if frame != nil {
+		colors := declaredColors(&ffmpeg.FFProbeBinaryStream{ColorRange: frame.ColorRange, ColorSpace: frame.ColorSpace,
+			ColorPrimaries: frame.ColorPrimaries, ColorTransfer: frame.ColorTransfer})
+		bitstream = &colors
 	}
-	if err := verifyChromaLocation(ctx, bypass, outputPath, outStream, chroma, tempDir, debug); err != nil {
-		return err
+	for _, warning := range colorsWarnings(colorExpectations(sourceStream, encodedStream, singleFile, pq), container, bitstream) {
+		fmt.Fprintln(bypass, warning)
 	}
-	if !singleFile {
-		return nil
-	}
-	// the source's values against the output's, unless the comparison above printed that very line
-	source := declaredColors(sourceStream)
-	if source.Transfer != "" && outStream.ColorTransfer != source.Transfer &&
-		ffmpeg.RemuxColorTransfer(sourceStream, encodedStream) != source.Transfer {
-		fmt.Fprintf(bypass, "WARNING: output color_trc (%s) does not match the source (%s)\n", outStream.ColorTransfer, source.Transfer)
-	}
-	if source.Primaries != "" && outStream.ColorPrimaries != source.Primaries &&
-		ffmpeg.RemuxColorPrimaries(sourceStream, encodedStream) != source.Primaries {
-		fmt.Fprintf(bypass, "WARNING: output color_primaries (%s) does not match the source (%s)\n", outStream.ColorPrimaries, source.Primaries)
-	}
+	verifyChromaLocation(bypass, outStream, frame, frameErr, chroma)
 	return nil
+}
+
+// colorExpectation is a value the output of encode is expected to declare, and what declares it
+// (origin, in the warnings).
+type colorExpectation struct {
+	value, origin string
+}
+
+// outputColorExpectations holds, for each colour property of the output of encode, the values it is
+// compared with, in order (see colorExpectations): none for a property that is not compared.
+type outputColorExpectations struct {
+	colorRange, matrix, transfer, primaries []colorExpectation
+}
+
+// colorExpectations returns what verifyColorMetadata compares the colours of the output with, from
+// the streams of the source and of the encoded video (nil when it could not be probed): see there
+// for singleFile and pq.
+func colorExpectations(sourceStream, encodedStream *ffmpeg.FFProbeBinaryStream, singleFile bool, pq ffmpeg.Colors) (expected outputColorExpectations) {
+	source := declaredColors(sourceStream)
+	remuxed := declaredColors(&ffmpeg.FFProbeBinaryStream{
+		ColorRange:     ffmpeg.RemuxColorRange(sourceStream, encodedStream),
+		ColorSpace:     ffmpeg.RemuxColorSpace(sourceStream, encodedStream),
+		ColorTransfer:  ffmpeg.RemuxColorTransfer(sourceStream, encodedStream),
+		ColorPrimaries: ffmpeg.RemuxColorPrimaries(sourceStream, encodedStream),
+	})
+	// the value the remux writes, the source's when the encoded video declares the same or none
+	written := func(value, sourceValue string) []colorExpectation {
+		switch value {
+		case "":
+			return nil
+		case sourceValue:
+			return []colorExpectation{{value, "source"}}
+		default:
+			return []colorExpectation{{value, "encoded video"}}
+		}
+	}
+	expected.colorRange = written(remuxed.Range, source.Range)
+	if pq != (ffmpeg.Colors{}) {
+		expected.matrix = []colorExpectation{{pq.Matrix, "source"}}
+		expected.transfer = []colorExpectation{{pq.Transfer, "source"}}
+		expected.primaries = []colorExpectation{{pq.Primaries, "source"}}
+		return
+	}
+	expected.matrix = written(remuxed.Matrix, source.Matrix)
+	expected.transfer = written(remuxed.Transfer, source.Transfer)
+	expected.primaries = written(remuxed.Primaries, source.Primaries)
+	if singleFile {
+		if source.Transfer != "" && source.Transfer != remuxed.Transfer {
+			expected.transfer = append(expected.transfer, colorExpectation{source.Transfer, "source"})
+		}
+		if source.Primaries != "" && source.Primaries != remuxed.Primaries {
+			expected.primaries = append(expected.primaries, colorExpectation{source.Primaries, "source"})
+		}
+	}
+	return
+}
+
+// colorsWarnings returns the warnings of verifyColorMetadata for the colours the output declares in
+// its container and in its bitstream (nil when it was not read), "" for none, against the values
+// expected: one per property, on the first of its values that either place differs from.
+func colorsWarnings(expected outputColorExpectations, container ffmpeg.Colors, bitstream *ffmpeg.Colors) (warnings []string) {
+	var read ffmpeg.Colors
+	if bitstream != nil {
+		read = *bitstream
+	}
+	value := func(v string) string {
+		if v == "" {
+			return "none"
+		}
+		return v
+	}
+	for _, property := range []struct {
+		name            string
+		expected        []colorExpectation
+		container, read string
+		same            func(a, b string) bool
+	}{
+		{"color_range", expected.colorRange, container.Range, read.Range, sameValue},
+		{"colorspace", expected.matrix, container.Matrix, read.Matrix, sameMatrix},
+		{"color_trc", expected.transfer, container.Transfer, read.Transfer, sameTransfer},
+		{"color_primaries", expected.primaries, container.Primaries, read.Primaries, sameValue},
+	} {
+		for _, want := range property.expected {
+			inContainer := !property.same(property.container, want.value)
+			inBitstream := bitstream != nil && !property.same(property.read, want.value)
+			var where string
+			switch {
+			case inContainer && inBitstream && property.container == property.read:
+				where = fmt.Sprintf("its container and its bitstream (%s)", value(property.container))
+			case inContainer && inBitstream:
+				where = fmt.Sprintf("its container (%s) and in its bitstream (%s)", value(property.container), value(property.read))
+			case inContainer:
+				where = fmt.Sprintf("its container (%s)", value(property.container))
+			case inBitstream:
+				where = fmt.Sprintf("its bitstream (%s)", value(property.read))
+			default:
+				continue
+			}
+			warnings = append(warnings, fmt.Sprintf("WARNING: output %s in %s does not match the %s (%s)",
+				property.name, where, want.origin, value(want.value)))
+			break
+		}
+	}
+	return
 }
 
 // chromaExpectation is the chroma location the output of encode is expected to declare (see
@@ -2149,10 +2270,10 @@ func outputChromaLocation(ctx context.Context, source *ffmpeg.FFProbeBinaryStrea
 
 // verifyChromaLocation is verifyColorMetadata's comparison of the chroma location of the output
 // (outStream, its probe) with the one its pictures are sited at (chroma), warning on bypass of each
-// place declaring another: its container, and the bitstream of its first keyframe. Where that
-// location is not known, the container and the bitstream are compared with each other, each
-// declaring one, and their disagreement is warned about. It returns an error only when ctx is
-// cancelled during the read of the bitstream.
+// place declaring another: its container, and the bitstream of its first keyframe (frame, the frame
+// it decodes to, nil when it was not read or could not be, for the reason frameErr gives). Where
+// that location is not known, the container and the bitstream are compared with each other, each
+// declaring one, and their disagreement is warned about.
 //
 // # WHY THE CONTAINER AGAINST THE BITSTREAM
 //
@@ -2172,11 +2293,8 @@ func outputChromaLocation(ctx context.Context, source *ffmpeg.FFProbeBinaryStrea
 //     a track declaring center over a sequence header declaring unknown is no disagreement.
 //   - Only HEVC and AV1 outputs are read, the codecs of sptenc's encoders (see
 //     ffmpeg.BitstreamSideData).
-func verifyChromaLocation(ctx context.Context, bypass io.Writer, outputPath string, outStream *ffmpeg.FFProbeBinaryStream,
-	chroma chromaExpectation, tempDir string, debug bool) error {
-	if chroma.location == "" && outStream.CodecName != ffmpeg.CodecVideoHEVC && outStream.CodecName != ffmpeg.CodecVideoAV1 {
-		return nil
-	}
+func verifyChromaLocation(bypass io.Writer, outStream *ffmpeg.FFProbeBinaryStream, frame *ffmpeg.FFProbeFrame, frameErr error,
+	chroma chromaExpectation) {
 	declared := func(location string) string {
 		if location == "" {
 			return ffmpeg.ChromaLocationUnspecified
@@ -2193,18 +2311,10 @@ func verifyChromaLocation(ctx context.Context, bypass io.Writer, outputPath stri
 		expected = ffmpeg.AV1ChromaLocation(expected)
 		container = ffmpeg.AV1ChromaLocation(container)
 	}
-	printDebug := func(s string) {
-		if debug {
-			fmt.Fprintf(bypass, "DEBUG: %s\n", s)
-		}
-	}
-	frame, err := ffmpeg.BitstreamSideData(ctx, ffmpeg.BitstreamSideDataConfig{Path: outputPath, Codec: outStream.CodecName,
-		TempDir: tempDir, Debug: printDebug, Reading: "chroma location"})
 	switch {
-	case countCancelled(ctx, err):
-		return err
-	case err != nil:
-		fmt.Fprintf(bypass, "WARNING: could not read the chroma location the output's bitstream declares: %s\n", err)
+	case frameErr != nil:
+		fmt.Fprintf(bypass, "WARNING: could not read the chroma location the output's bitstream declares: %s\n", frameErr)
+	case frame == nil:
 	case chroma.location != "":
 		if declared(frame.ChromaLocation) != expected {
 			fmt.Fprintf(bypass, "WARNING: the output's bitstream declares the %s chroma location, where its pictures are sited at the %s's (%s)\n",
@@ -2215,7 +2325,6 @@ func verifyChromaLocation(ctx context.Context, bypass io.Writer, outputPath stri
 		fmt.Fprintf(bypass, "WARNING: the output's bitstream declares the %s chroma location, its container the %s one: ffmpeg's decoder reads the bitstream's\n",
 			frame.ChromaLocation, outStream.ChromaLocation)
 	}
-	return nil
 }
 
 // verifyHDRMetadata checks the HDR metadata of the output of a PQ encode, and warns via
@@ -2223,13 +2332,11 @@ func verifyChromaLocation(ctx context.Context, bypass io.Writer, outputPath stri
 // mastering display and the light level the output declares in its container (the side data of its
 // video stream, one line per kind) and in the bitstream of every keyframe (see
 // ffmpeg.KeyframesHDRSideData, one line per kind and value read, see
-// keyframesStaticMetadataWarnings), and the matrix, the transfer and the primaries the bitstream of
-// its first keyframe declares (see ffmpeg.BitstreamSideData). Nothing is printed when they agree.
-// The source is what checkHDRSource read of it (hdr: its first keyframe's mastering display and
-// light level, its stream's filling in, see ffmpeg.FrameThenStream), the first segment for a
-// pre-split directory, and its colours those the passes of the run take (see hdrSource.vmafPQ:
-// rgbMatrix is the matrix of the conversion of an RGB source). tempDir is where the first packet of
-// the output is copied. For an SDR source (hdr.pq false) nothing is read and nothing is printed.
+// keyframesStaticMetadataWarnings). Nothing is printed when they agree. The colours of the output
+// are verifyColorMetadata's to compare. The source is what checkHDRSource read of it (hdr: its first
+// keyframe's mastering display and light level, its stream's filling in, see
+// ffmpeg.FrameThenStream), the first segment for a pre-split directory. For an SDR source (hdr.pq
+// false) nothing is read and nothing is printed.
 //
 // # WHY THE CONTAINER AND THE BITSTREAM APART
 //
@@ -2246,8 +2353,6 @@ func verifyChromaLocation(ctx context.Context, bypass io.Writer, outputPath stri
 // others: hevc_nvenc given a lookahead of 32 frames wrote it as zeros on the keyframes it encoded in
 // the last 28 frames of a segment, every keyframe of a segment of 28 frames or fewer (see
 // hdrStaticEncoders), which a reading of the first keyframe, the first segment's, does not see.
-// The colours are read from the first keyframe alone: every segment is encoded with the same
-// arguments from pictures declaring the same colours.
 //
 // # WHY A CANCELLATION IS RETURNED
 //
@@ -2264,8 +2369,7 @@ func verifyChromaLocation(ctx context.Context, bypass io.Writer, outputPath stri
 // wrote a mastering display SEI of zeros, which ffprobe reads as an entry holding no value, and a
 // light level SEI of 0 and 0, where the source declared both (see hdrStaticEncoders); "none" says
 // the place holds no entry at all.
-func verifyHDRMetadata(ctx context.Context, outputPath string, hdr hdrSource, sourceStream *ffmpeg.FFProbeBinaryStream,
-	rgbMatrix ffmpeg.YUVMatrix, tempDir string, debug bool) error {
+func verifyHDRMetadata(ctx context.Context, outputPath string, hdr hdrSource, debug bool) error {
 	if !hdr.pq {
 		return nil
 	}
@@ -2312,22 +2416,6 @@ func verifyHDRMetadata(ctx context.Context, outputPath string, hdr hdrSource, so
 		for _, warning := range keyframesStaticMetadataWarnings(expected, keyframes, hdr.light.reference()) {
 			fmt.Fprintln(bypass, warning)
 		}
-	}
-	frame, err := ffmpeg.BitstreamSideData(ctx, ffmpeg.BitstreamSideDataConfig{Path: outputPath, Codec: outStream.CodecName,
-		TempDir: tempDir, Debug: printDebug})
-	if err != nil {
-		if countCancelled(ctx, err) {
-			return err
-		}
-		fmt.Fprintf(bypass, "WARNING: could not read the colours of the output's bitstream: %s\n", err)
-		return nil
-	}
-	pq := hdr.vmafPQ(sourceStream, rgbMatrix).colors
-	bitstreamColors := declaredColors(&ffmpeg.FFProbeBinaryStream{ColorSpace: frame.ColorSpace,
-		ColorPrimaries: frame.ColorPrimaries, ColorTransfer: frame.ColorTransfer})
-	for _, warning := range bitstreamColorsWarnings(ffmpeg.Colors{Matrix: pq.Matrix, Primaries: pq.Primaries, Transfer: pq.Transfer},
-		bitstreamColors) {
-		fmt.Fprintln(bypass, warning)
 	}
 	return nil
 }
@@ -2427,33 +2515,6 @@ func describeMasteringDisplay(md *ffmpeg.MasteringDisplay) string {
 	default:
 		return md.String()
 	}
-}
-
-// bitstreamColorsWarnings returns the warnings of verifyHDRMetadata for the matrix, the transfer
-// and the primaries the bitstream of the output declares (bitstream, "" for none), against the
-// source's (source), one per difference, under the names of verifyColorMetadata's lines.
-func bitstreamColorsWarnings(source, bitstream ffmpeg.Colors) (warnings []string) {
-	value := func(v string) string {
-		if v == "" {
-			return "none"
-		}
-		return v
-	}
-	for _, property := range []struct {
-		name         string
-		source, read string
-		same         func(a, b string) bool
-	}{
-		{"colorspace", source.Matrix, bitstream.Matrix, sameMatrix},
-		{"color_trc", source.Transfer, bitstream.Transfer, sameValue},
-		{"color_primaries", source.Primaries, bitstream.Primaries, sameValue},
-	} {
-		if !property.same(property.read, property.source) {
-			warnings = append(warnings, fmt.Sprintf("WARNING: output %s in its bitstream (%s) does not match the source (%s)",
-				property.name, value(property.read), value(property.source)))
-		}
-	}
-	return
 }
 
 /*

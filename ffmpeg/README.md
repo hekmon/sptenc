@@ -83,7 +83,8 @@ The reasons and the figures are in `HEVCVideoToolboxEncodeQP`; the runs are in [
 
 - **The QP is a quality turned over.** `-q:v` goes from 1 to 100, higher being better; the search sees `101-X`. The encoder turns each value into one HEVC QP, in uneven steps: neighbouring values can make the same encode, and some QPs are never reached.
 - **`-g 250` and `-bf 1`**: ffmpeg otherwise passes its own defaults on, a keyframe every 12 frames and no B-frame.
-- **`dump_extra` must stay.** This encoder writes its quality into the parameter sets, and gives those in the header of the file alone. The merge keeps the header of the first segment, so without a copy before each keyframe every later segment is decoded with foreign parameter sets, into garbage. It is chained *after* the filter declaring the chroma location, so that the copies carry it: ffmpeg takes one `-bsf:v` per stream, the last one given.
+- **`dump_extra` must stay.** This encoder writes its quality into the parameter sets, and gives those in the header of the file alone. The merge keeps the header of the first segment, so without a copy before each keyframe every later segment is decoded with foreign parameter sets, into garbage. It is chained *after* the filter declaring the chroma location and the colours, so that the copies carry them: ffmpeg takes one `-bsf:v` per stream, the last one given.
+- **The colours are written into the bitstream by `hevc_metadata`**, for this encoder alone ([below](#the-colours-videotoolbox-drops)).
 - **One encode at a time** (`videoToolboxEncodes`). Two encodes at once change each other's output. The lock covers the encode alone: the counts, the VMAF passes and the hardware decodes go on beside it, and do not disturb it ([figures](../BENCHMARKS.md#two-encodes-at-once)).
 
 Rejected for that last point: forcing one segment at a time, which loses the time gained on everything that is not an encode; `-prio_speed 0`, which changes nothing; and documenting the exception, which leaves the output larger and different at each run.
@@ -92,6 +93,24 @@ Limits:
 
 - The lock is held by the process. Two programs encoding at once are not kept apart. `cmd/concurrency-check` tests any encoder on any machine.
 - The bytes of the stream differ from one lone run to the next; the pictures and the size do not. **Compare those**, never a checksum of the stream.
+
+### The colours VideoToolbox drops
+
+VideoToolbox refuses some of the colours ffmpeg gives it: its bitstream then declares "unspecified" for the BT.470 M primaries and transfer, the BT.470 B/G transfer, the FCC matrix and a few others, under a Matroska track that declares them ([the whole table](../BENCHMARKS.md#the-colours-videotoolbox-writes)). A decoder reads the bitstream. So `HEVCVideoToolboxEncodeQP` gives `hevc_metadata` the range, the primaries, the transfer and the matrix (`hevcColorOptions`), in every parameter set. The pictures do not change.
+
+- **The colours of the first decoded frame, not of the container.** The two can disagree, and the encoder is given the frames. If the frame can not be read, the encode fails: going on would lose colours in silence.
+- **Only what the frame declares.** The filter leaves the other fields as the encoder wrote them.
+- **No range nor matrix for RGB and gray pictures**, nor for the others that are not YUV: ffmpeg converts them to limited range, whatever they declared.
+- **The end of `encode` checks the output of every encoder** (`verifyColorMetadata`, `cmd/sptenc`), in the track and in the bitstream. It tells of a bitstream lacking what the track declares, as when an encoder loses a colour, this one included. It warns the same way of a colour the pictures given to the encoder did not declare: an HEVC source with its colours in its container alone, a gray source declaring a matrix. The two are not told apart, and the warning is kept for both: it is true, and the manual says [what it means](../MANUAL.md#output).
+
+Rejected:
+
+- **The same filter in every encoder function.** `libx265`, `libsvtav1` and `libaom-av1` keep every colour they accept, and VA-API, D3D12VA and NVENC were not measured for each value. A filter would hide what they do, for no known loss. The check tells of one.
+- **The check alone, without the filter.** It would warn, at the end of each such encode, of a bitstream the user can not correct with sptenc.
+- **The filter alone, without the check.** The next encoder to lose a colour would do it unseen.
+- **Following the container.** Where it disagrees with the frames, the output declares colours that are not those of its pictures ([the difference](../BENCHMARKS.md#the-inputs-container-against-its-frames)).
+
+Limit: an output made without these colours and one made with them can be merged by `concat`, and their bitstreams then declare different colours in one file. ffmpeg's command line converts the pictures of the second to the colours of the first when it decodes such a file, unless given `-reinit_filter 0` ([measured](../BENCHMARKS.md#a-merge-of-both-kinds)). Other players were not tried.
 
 ## The master
 
@@ -210,8 +229,8 @@ The range, the matrix, the transfer and the primaries are **the new video's**, s
 
 Limits:
 
-- An encoder that declared other values than its input's would have them written. The end of `encode` warns of it for a file; for a pre-split directory nothing tells it from segments that declare those values.
-- `libx265`, `hevc_nvenc`, `libsvtav1` and `av1_nvenc` keep the values of their input. VideoToolbox, VA-API and D3D12VA were not checked.
+- An encoder that declared other values than its input's in its track would have them written. The end of `encode` warns of it for the transfer and the primaries of a file, and for the matrix too when the source is PQ, a file or a directory. It does not for the others: in a pre-split directory of SDR video, nothing tells them from segments that declare those values. A bitstream that says otherwise than the track is always told.
+- `libx265`, `hevc_nvenc`, `libsvtav1` and `av1_nvenc` keep the values of their input, and `hevc_videotoolbox` is [given them](#the-colours-videotoolbox-drops). VA-API and D3D12VA were not checked.
 - Segments that declare no colours are SDR to sptenc, even if their original is PQ. Their output then declares PQ, taken from the original, and the run says so.
 
 ### The streams it takes
@@ -344,7 +363,7 @@ An input that sptenc subsamples itself, RGB or 4:4:4, is sited on the left in `e
 
 Limits:
 
-- VA-API, D3D12VA and VideoToolbox were not run: they are given the filter, and what they write without it was not read.
+- VA-API and D3D12VA were not run: they are given the filter, and what they write without it was not read.
 - Encodes of 4:2:2 segments get no filter. `hevc_nvenc` then declares the location of the segments in the track and none in the bitstream, and `av1_nvenc` declares it unknown.
 - A location that changes in the middle of a stream is not looked for.
 

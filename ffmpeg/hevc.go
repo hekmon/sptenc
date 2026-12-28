@@ -933,6 +933,13 @@ func HEVCVideoToolboxEncodeQP(ctx context.Context, config HEVCVideoToolboxEncode
 		config.RuntimeError(fmt.Errorf("failed to probe input for VideoToolbox decode auto-detection: %w, falling back to software decode", err))
 	}
 	is10Bit := strings.Contains(pixFmt, "p10") || strings.Contains(pixFmt, "10le")
+	// The colours of the frames the encoder is given (see the bitstream filters below). Without them
+	// the encode would fail to declare some without a word: an input whose first frame can not be read
+	// is an error
+	firstFrame, err := FirstFrameSideData(ctx, FirstFrameSideDataConfig{Path: config.Input, Debug: config.Debug, Reading: "colours"})
+	if err != nil {
+		return fmt.Errorf("failed to read the colours of the first frame of the input: %w", err)
+	}
 	// Prepare
 	args := []string{
 		"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
@@ -1019,15 +1026,37 @@ func HEVCVideoToolboxEncodeQP(ctx context.Context, config HEVCVideoToolboxEncode
 	// (init_qp_minus26 0), and no parameter set in-band (120 frames, 3 keyframes, one SPS in all,
 	// the extradata's; written as a raw HEVC stream, it repeats them before every keyframe).
 	//
-	// The chroma location of the pictures goes first, into the parameter sets of the extradata that
-	// dump_extra then copies (see EncodeChromaLocation; what hevc_videotoolbox writes was not read):
-	// one -bsf:v per stream, the last one given replacing the others, so the two are one chain. The
-	// chain was run on a libx265 encode holding its parameter sets in its extradata (+global_header):
-	// every parameter set dump_extra put before a keyframe declared the location, with ffmpeg 9.0.2
-	// and its master build of 2026-12.
+	// The filter declaring the chroma location and the colours of the pictures goes first, into the
+	// parameter sets of the extradata that dump_extra then copies: one -bsf:v per stream, the last one
+	// given replacing the others, so they are one chain. The chroma location is declared as every
+	// encoder function does (see EncodeChromaLocation): hevc_videotoolbox writes none by itself.
+	//
+	// The colours are declared here, and by no other encoder function, because this encoder is the one
+	// measured to lose them. ffmpeg hands it those of its frames, and VideoToolbox refuses some: the
+	// bitstream then declares "unspecified" (the bt470m, smpte240m, film and smpte428 primaries, the
+	// bt470m, bt470bg, iec61966-2-4 and bt1361e transfers, the fcc matrix) or another name of the same
+	// curve or coefficients (bt709 for the smpte170m and bt2020 transfers, smpte170m for the bt470bg
+	// matrix), while the Matroska track declares the right ones and nothing is said: ffmpeg only
+	// warns, which -loglevel error does not print. A decoder reads the bitstream, and an fcc matrix
+	// taken for another shows other colours (BENCHMARKS.md, The colours VideoToolbox writes).
+	// libx265, libsvtav1 and libaom-av1 keep them, and what the encoders not measured write is left as
+	// it is: the end of encode compares it with what the output must declare (verifyColorMetadata, in
+	// cmd/sptenc).
+	//
+	// They are the colours of the first decoded frame, not those of the input's container: the frames
+	// are what the encoder is given, the bitstream's values winning over the container's when the two
+	// disagree, and declaring the container's would show the pictures in colours that are not theirs.
 	bsfs := "dump_extra"
-	if bsf := hevcChromaLocationBSF(chromaLocation); bsf != "" {
-		bsfs = bsf + "," + bsfs
+	metadata := hevcChromaLocationBSF(chromaLocation)
+	if colors := hevcColorOptions(firstFrame); colors != "" {
+		if metadata == "" {
+			metadata = "hevc_metadata=" + colors
+		} else {
+			metadata += ":" + colors
+		}
+	}
+	if metadata != "" {
+		bsfs = metadata + "," + bsfs
 	}
 	args = append(args,
 		"-bsf:v", bsfs,

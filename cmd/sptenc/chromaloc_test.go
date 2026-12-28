@@ -93,10 +93,17 @@ func TestVerifyChromaLocation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out bytes.Buffer
-		if err := verifyChromaLocation(ctx, &out, tc.output, stats.VideoTrackSkippingCovers(), tc.chroma, dir, false); err != nil {
-			t.Errorf("%s: want no error, got %s", tc.name, err)
+		video := stats.VideoTrackSkippingCovers()
+		var bitstream *ffmpeg.FFProbeFrame
+		if video.CodecName == ffmpeg.CodecVideoHEVC {
+			frame, err := ffmpeg.BitstreamSideData(ctx, ffmpeg.BitstreamSideDataConfig{Path: tc.output, Codec: video.CodecName, TempDir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			bitstream = &frame
 		}
+		var out bytes.Buffer
+		verifyChromaLocation(&out, video, bitstream, nil, tc.chroma)
 		var got []string
 		for line := range strings.SplitSeq(strings.TrimSpace(out.String()), "\n") {
 			if line != "" {

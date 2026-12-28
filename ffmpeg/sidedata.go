@@ -444,6 +444,7 @@ func (md *MasteringDisplay) String() string {
 type FFProbeFrame struct {
 	StreamIndex    int                     `json:"stream_index"`
 	KeyFrame       int                     `json:"key_frame"`
+	PixFmt         string                  `json:"pix_fmt,omitempty"`
 	ColorRange     string                  `json:"color_range,omitempty"`
 	ColorSpace     string                  `json:"color_space,omitempty"`
 	ColorPrimaries string                  `json:"color_primaries,omitempty"`
@@ -534,7 +535,7 @@ func firstKeyframes(ctx context.Context, config FirstFrameSideDataConfig, packet
 		"-select_streams", "V:0", // the video every command reads: the first video stream that is not a cover
 		"-skip_frame", "nokey", // keyframes alone: see WHY A KEYFRAME
 		"-read_intervals", "%+#" + strconv.Itoa(packets), // its first packets, flushed out of the decoder
-		"-show_entries", "frame=stream_index,key_frame,color_range,color_space,color_primaries,color_transfer,chroma_location:frame_side_data",
+		"-show_entries", "frame=stream_index,key_frame,pix_fmt,color_range,color_space,color_primaries,color_transfer,chroma_location:frame_side_data",
 		config.Path,
 	}
 	if config.Debug != nil {

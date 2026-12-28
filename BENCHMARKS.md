@@ -47,6 +47,7 @@ The measurements behind the quality, banding, search time, file size and disk sp
 43. [PQ sources and the HDR models](#pq-sources-and-the-hdr-models)
 44. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
 45. [Chroma locations](#chroma-locations)
+46. [The colours VideoToolbox writes](#the-colours-videotoolbox-writes)
 
 ## Setup
 
@@ -2717,7 +2718,8 @@ FFV1 masters of 48 frames of `testsrc2`, 640x360, 24000/1001 fps, 10-bit 4:2:0, 
 - **A master declaring none:** `libx265` flag 0 and `libsvtav1` position 0, their stream and frame read as `left` and unspecified; given `-chroma_sample_location topleft`, type 2 and position 2. The NVENC encoders as from a master declaring `topleft`.
 - `hevc_nvenc` writes its parameter sets into the `hvcC` of the Matroska track alone: an encode of 120 frames with 3 keyframes held one SPS, the extradata's, the same extradata at QP 20 and QP 40 (`init_qp_minus26` 0); written as a raw HEVC stream, it repeats them before every keyframe. So its bitstream filter changes the track's `hvcC` and not the packets (`-c copy -f framemd5` the same).
 - `hevc_nvenc`'s stream declared `topleft` where its bitstream declared nothing: its Matroska track takes the location of the frames, its bitstream none, and a decoder reads the bitstream (the frame `left`).
-- **VideoToolbox's chain** (not run here, no Apple machine): a `libx265` encode with its parameter sets out of band (`+global_header`, as VideoToolbox writes them) through `hevc_metadata=chroma_sample_loc_type=2,dump_extra`: every in-band SPS declared type 2, on both builds. VA-API and D3D12VA were not run.
+- **VideoToolbox's chain**, without VideoToolbox: a `libx265` encode with its parameter sets out of band (`+global_header`, as VideoToolbox writes them) through `hevc_metadata=chroma_sample_loc_type=2,dump_extra`: every in-band SPS declared type 2, on both builds. VA-API and D3D12VA were not run.
+- **`hevc_videotoolbox`**, on 2026-12-28 on the machine of [The colours VideoToolbox writes](#the-colours-videotoolbox-writes), FFV1 clips of 300 frames of the same `testsrc2`, 2 keyframes: with `dump_extra` alone, `chroma_loc_info_present_flag` 0 in its 3 parameter sets whether the clip declares `topleft`, `left` or `center`, its stream declaring the clip's and its frame `left`; with `hevc_metadata=chroma_sample_loc_type=N,dump_extra`, the clip's location in the 3 parameter sets, the stream and the frame, the same pictures.
 
 ### What the master declares
 
@@ -2795,3 +2797,62 @@ Two clips of 24 frames of 1080p `testsrc2`, written by `libx265` at QP 10 from p
 | PQ, `topleft` (`hdr_vmaf_v1.1.8_3d0h`) | QP 0, best effort, 72.09833, 3,228,959 bytes | QP 16, 94.035627, 1,417,811 bytes |
 
 Two excerpts of real content, 96 frames from 30 min in of the HDR10 remux and of the Dolby Vision remux of [Excerpts of real content](#excerpts-of-real-content), 2160p, PQ, declaring `topleft` as the discs do, re-encoded losslessly by `hevc_nvenc` with their timestamps numbered again (an excerpt cut by a stream copy held frames of up to 166 ms, refused as of a variable frame rate). `hevc_nvenc` on the master build, `hdr_vmaf_v1.1.8_1d5h_2160`: the same QPs (13 and 15 for the HDR10 one, 15 for the Dolby Vision one), harmonic means of fidelity of 93.397115 → 93.461755 and 93.603143 → 93.646529, the outputs 17 bytes larger, the location written into the bitstream.
+
+## The colours VideoToolbox writes
+
+On 2026-12-28, on the Apple M4 Max of [VideoToolbox](#videotoolbox), macOS 27.2.1 (build 26B131), Homebrew ffmpeg 9.1 with x265 4.3 and SVT-AV1 4.3.0; `libaom-av1` with ffmpeg's master build of 2026-12 (`N-131011-gd65878e7c9`), Homebrew's having none. Which colours of its input an encode declares in its bitstream, where a decoder reads them, and not in its Matroska track alone.
+
+### Each value, by itself
+
+One clip per value: `testsrc2`, 320x192, 24 fps, `yuv420p10le`, lossless, declaring that value for one property and BT.709 in limited range for the three others (`setparams`), in FFV1, the full range one in lossless H.264, FFV1 coming out limited. Each was encoded with the command of `HEVCVideoToolboxEncodeQP`, `-c:v hevc_videotoolbox -profile:v main10 -q:v 50 -g 250 -bf 1`, twice with `-bsf:v dump_extra` alone, then once with the value given to `hevc_metadata` before `dump_extra`. 300 frames make 2 keyframes, so 3 sequence parameter sets with the track's, all read with `trace_headers`. The two encodes, and the 3 sets of each, always agreed.
+
+| Property | Declared by the input (its H.273 number) | Written by VideoToolbox alone |
+|---|---|---|
+| Range | `tv` (0), `pc` (1) | the same |
+| Primaries | `bt709` (1), `bt470bg` (5), `smpte170m` (6), `bt2020` (9), `smpte431` (11), `smpte432` (12), `ebu3213` (22) | the same |
+| | `bt470m` (4), `smpte240m` (7), `film` (8), `smpte428` (10) | **2, unspecified** |
+| Transfer | `bt709` (1), `smpte240m` (7), `linear` (8), `iec61966-2-1` (13), `smpte2084` (16), `smpte428` (17), `arib-std-b67` (18) | the same |
+| | `smpte170m` (6), `bt2020-10` (14), `bt2020-12` (15) | 1, `bt709`, the same curve |
+| | `bt470m` (4), `bt470bg` (5), `iec61966-2-4` (11), `bt1361e` (12) | **2, unspecified** |
+| | `log100` (9), `log316` (10) | no encode |
+| Matrix | `bt709` (1), `smpte170m` (6), `smpte240m` (7), `bt2020nc` (9) | the same |
+| | `bt470bg` (5) | 6, `smpte170m`, the same coefficients |
+| | `fcc` (4) | **2, unspecified** |
+| | `ycgco` (8), `bt2020c` (10), `smpte2085` (11), `chroma-derived-nc` (12), `chroma-derived-c` (13), `ictcp` (14), `ipt-c2` (15), `ycgco-re` (16), `ycgco-ro` (17) | no encode |
+
+- **With the filter, each of the 33 values that encode is in the 3 parameter sets**, and the pictures are those of the encode without it (the checksums of the decoded frames).
+- **The Matroska track declared the input's value every time**, with the filter or without it: read alone, it shows nothing lost.
+- **No encode:** ffmpeg refuses to convert pictures declaring these 11 values to `p010le`, the format this encoder is given, so they never reach it.
+- **ffmpeg says it as a warning**, `Could not set ycbcr matrix: -12902`, `Could not set color primaries: -12902` and `Could not set gamma level: -12900` for a clip declaring `bt470m` and `fcc`, which the `-loglevel error` of sptenc's commands does not print.
+- **The other encoders**, on the same clips cut to 24 frames, read the same way: `libsvtav1` (preset 10) and `libaom-av1` (`-cpu-used 8`) wrote each of the 44 values, `libx265` (preset `ultrafast`) 41, refusing to encode the other 3 (`ebu3213`, `ycgco-re`, `ycgco-ro`).
+
+### In whole encodes
+
+`encode` at its defaults on two sources of 96 frames in two scenes (`testsrc2`, then `mandelbrot`), 640x360, 8-bit H.264, limited range: a file declaring `bt470m` primaries and transfer and the `fcc` matrix, and a pre-split directory of two segments declaring `bt470bg` for the three. sptenc built from commit `4a53410` with uncommitted changes, without the filter's colours, then with them:
+
+| Source | Bitstream without: primaries, transfer, matrix | With | Pictures, QPs, VMAF tags, track |
+|---|---|---|---|
+| File, `bt470m` and `fcc` | 2, 2, 2 | 4, 4, 4 | the same |
+| Directory, `bt470bg` | 5, 2, 6 | 5, 5, 5 | the same |
+
+- The check at the end of `encode`, on the outputs without the filter's colours, warned of the three properties of the first and of the transfer of the second. On those with them, nothing.
+- The same two sources with `libx265`, `libsvtav1` and `libaom-av1` (the last one not offered by the commands: a build of sptenc letting it through): every header declares the source's colours, and no warning.
+
+### The input's container against its frames
+
+48 frames of `testsrc2`, 640x360, in HEVC, whose bitstream declares `bt470bg` in full range and whose Matroska track declares BT.709 in limited range: ffmpeg decodes them to frames declaring the bitstream's. Encoded with `-q:v 80`, the filter given one or the other, the first picture converted to RGB by ffmpeg and compared with the input's:
+
+| Colours given to the filter | Mean absolute difference, of 255 |
+|---|---|
+| The frames' | 0.1 |
+| The track's | 13.71 |
+
+### RGB and gray inputs
+
+A frame of each software pixel format of ffmpeg 9.1, declaring `pc` and `bt709`, through `format=p010le`. 50 of the 253 formats could not be made or converted. Of the 203 others, the 118 YUV ones kept both. The 85 RGB, palette, gray, black and white and XYZ ones came out declaring neither, and the encodes of a full range RGB clip and of a full range gray one declare limited range. So the filter is given neither the range nor the matrix for them.
+
+### A merge of both kinds
+
+The two outputs of the `fcc` file above, the one with the colours in its bitstream first, merged by ffmpeg's concat demuxer (`-c copy`, 192 frames), decoded by ffmpeg's command line and compared frame by frame with the outputs alone: the 96 frames of the second part differ, ffmpeg reconfiguring its filters and converting them, where the bitstream goes from `fcc` to unspecified. With `-reinit_filter 0`, none differs. In the other order, none differs either way.
+
+**What it does not settle.** One chip, one version of macOS and one of ffmpeg: what VideoToolbox accepts can change with each. Each value was tried with the others at BT.709, on synthetic pictures. Only ffmpeg read the outputs, no other player. `hevc_nvenc`, `av1_nvenc`, the VA-API encoders and `hevc_d3d12va` were not run.

@@ -3,6 +3,8 @@ package ffmpeg
 import (
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 )
 
 // Colors are the colors a YUV stream declares, as ffprobe names them: its matrix (color_space), its
@@ -82,6 +84,73 @@ func CanConvertColor(property, value string) bool {
 	default:
 		return false
 	}
+}
+
+// The numbers ITU-T H.273 gives the primaries (ColourPrimaries), the transfers
+// (TransferCharacteristics) and the matrices (MatrixCoefficients), which an HEVC stream writes,
+// under the names ffprobe prints (libavutil's pixdesc.c). Left out: what declares nothing
+// ("unknown", 2, and "reserved", 0 and 3), the identity ("gbr", 0), which is no matrix of YUV
+// pictures, and ffmpeg's own "vgamut" and "vlog", numbered 256, past what the stream can hold.
+var (
+	h273Primaries = map[string]int{"bt709": 1, "bt470m": 4, "bt470bg": 5, "smpte170m": 6, "smpte240m": 7, "film": 8,
+		"bt2020": 9, "smpte428": 10, "smpte431": 11, "smpte432": 12, "ebu3213": 22}
+	h273Transfers = map[string]int{"bt709": 1, "bt470m": 4, "bt470bg": 5, "smpte170m": 6, "smpte240m": 7, "linear": 8,
+		"log100": 9, "log316": 10, "iec61966-2-4": 11, "bt1361e": 12, "iec61966-2-1": 13, "bt2020-10": 14,
+		"bt2020-12": 15, "smpte2084": 16, "smpte428": 17, "arib-std-b67": 18}
+	h273Matrices = map[string]int{"bt709": 1, "fcc": 4, "bt470bg": 5, "smpte170m": 6, "smpte240m": 7, "ycgco": 8,
+		"bt2020nc": 9, "bt2020c": 10, "smpte2085": 11, "chroma-derived-nc": 12, "chroma-derived-c": 13, "ictcp": 14,
+		"ipt-c2": 15, "ycgco-re": 16, "ycgco-ro": 17}
+)
+
+// hevcColorOptions returns the options of the hevc_metadata bitstream filter declaring the colours
+// of the frames an encode is given, read from the first one its input decodes to (see
+// FirstFrameSideData): video_full_range_flag, colour_primaries, transfer_characteristics and
+// matrix_coefficients, each only when the frame declares the property, joined by ":", "" when it
+// declares none. The filter leaves a field it is not given as the encoder wrote it.
+//
+// # WHY NEITHER THE RANGE NOR THE MATRIX OF RGB AND GRAY PICTURES
+//
+// They are those of the frame before the encode converts it to its pixel format. From one YUV
+// format to another ffmpeg keeps both; RGB, gray, gray with alpha, black and white and XYZ pictures
+// it writes in limited range, whatever they declare, on frames declaring neither (every pixel format
+// of ffmpeg 9.1 it converts to p010le, each declaring pc and bt709). A full range declared over such
+// samples would have a decoder show them washed out. Their primaries and their transfer are not
+// touched by the conversion, and are given.
+func hevcColorOptions(frame FFProbeFrame) string {
+	var options []string
+	if !convertedToLimitedRange(frame.PixFmt) {
+		switch frame.ColorRange {
+		case "tv":
+			options = append(options, "video_full_range_flag=0")
+		case "pc":
+			options = append(options, "video_full_range_flag=1")
+		}
+	}
+	if number, declared := h273Primaries[frame.ColorPrimaries]; declared {
+		options = append(options, "colour_primaries="+strconv.Itoa(number))
+	}
+	if number, declared := h273Transfers[frame.ColorTransfer]; declared {
+		options = append(options, "transfer_characteristics="+strconv.Itoa(number))
+	}
+	if number, declared := h273Matrices[frame.ColorSpace]; declared && !convertedToLimitedRange(frame.PixFmt) {
+		options = append(options, "matrix_coefficients="+strconv.Itoa(number))
+	}
+	return strings.Join(options, ":")
+}
+
+// convertedToLimitedRange reports whether ffmpeg writes the pictures of a pixel format in limited
+// range, whatever they declare, when it converts them to the YUV of an encoder (see
+// hevcColorOptions): every format that is not YUV, by the prefixes of ffmpeg 9.1's names.
+func convertedToLimitedRange(pixFmt string) bool {
+	if IsRGBPixelFormat(pixFmt) {
+		return true
+	}
+	for _, prefix := range []string{"gray", "ya", "mono", "xyz"} {
+		if strings.HasPrefix(pixFmt, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func knownColor(known []string, value string) bool {

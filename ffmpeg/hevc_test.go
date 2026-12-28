@@ -21,6 +21,9 @@ func TestHEVCVideoToolboxEncodeQPOneAtATime(t *testing.T) {
 	dir := t.TempDir()
 	running := filepath.Join(dir, "running")
 	useFakeFFmpeg(t, fakeFFmpegLock, running)
+	ffprobeBinary := FFProbeBinary
+	t.Cleanup(func() { FFProbeBinary = ffprobeBinary })
+	FFProbeBinary = FFMPEGBinary // the encodes read the first frame of their input, which does not exist
 	// The fake does fail one of two runs at once
 	first, second := exec.Command(FFMPEGBinary), exec.Command(FFMPEGBinary)
 	if err := first.Start(); err != nil {
@@ -41,7 +44,7 @@ func TestHEVCVideoToolboxEncodeQPOneAtATime(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			errs[i] = HEVCVideoToolboxEncodeQP(context.Background(), HEVCVideoToolboxEncodeQPConfig{
-				// the input is only probed, and its probe failing is not an error (software decode)
+				// the input is only probed, by the fake
 				Input:        filepath.Join(dir, "segment.mkv"),
 				Output:       filepath.Join(dir, fmt.Sprintf("encode_%d.mkv", i)),
 				Quantization: 39,

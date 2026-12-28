@@ -34,7 +34,7 @@ Then, for both:
 2. the merge of the source segments (a directory), the frames of both sides counted, the final VMAF;
 3. the dynamic metadata put into the merged encodes (`carryDynamicMetadata`);
 4. the remux with the original file, then [its covers](#the-covers-of-the-original), then the statistics tags;
-5. the checks of the output: its frames (a directory, `checkOutputFrames`), its colours (`verifyColorMetadata`), its HDR metadata (`verifyHDRMetadata`). They warn, the output being written.
+5. the checks of the output: its frames (a directory, `checkOutputFrames`), its colours, in its track and in its bitstream (`verifyColorMetadata`), its HDR static metadata (`verifyHDRMetadata`). They warn, the output being written.
 
 The scenes are detected on the source and never on a master made from it: [the master](../../ffmpeg/README.md#the-master) of a full range source does not hold its pictures. `split --master` detects on the master it is given, having nothing else.
 
@@ -253,7 +253,7 @@ Nothing more is read of an SDR source, and an HDR model forced on it is refused.
 - **The mastering display and the light level**, which ffmpeg passes from the source to the encoders. A mastering display is never invented.
 - **Dolby Vision and HDR10+** where they [can be kept](#carrying-dynamic-metadata). Where not, the output is HDR10: one warning names what is dropped, the enhancement layer too when the source declares one, and the tag `sptenc_hdr_dynamic_metadata_dropped` names Dolby Vision, HDR10+ or both.
 
-`verifyHDRMetadata` compares the output with the source at the end: what its container declares, the metadata [of every keyframe](../../ffmpeg/README.md#reading-hdr-side-data-and-packets), and the colours of the first. Every keyframe, because the segments are encoded one by one and an encoder can lose the metadata in some of them only.
+`verifyHDRMetadata` compares the output with the source at the end: what its container declares and the metadata [of every keyframe](../../ffmpeg/README.md#reading-hdr-side-data-and-packets). Every keyframe, because the segments are encoded one by one and an encoder can lose the metadata in some of them only. The colours are compared by `verifyColorMetadata`, as for an SDR source, in the container and on the first keyframe: the matrix, the transfer and the primaries with the source's, the range with the encodes', a full range source coming out limited.
 
 **For a directory of PQ segments**, the original is read for its dynamic metadata too, to say what is lost, even with `--skip-original-frame-check`. `master` and `split` say what their master drops; `split --list-scenes` and `split --master` read nothing of it.
 

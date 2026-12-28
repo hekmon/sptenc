@@ -36,7 +36,9 @@ const (
 	// exits with status 0.
 	fakeFFmpegReport = "report"
 	// fakeFFmpegLock makes the directory of the path given or exits with status 3 when it is
-	// there (another fake holding it), holds it 0.3 s, then removes it.
+	// there (another fake holding it), holds it 0.3 s, then removes it. Given ffprobe's arguments
+	// (-print_format), it reports one keyframe declaring no colour, without that directory, and exits
+	// with status 0.
 	fakeFFmpegLock = "lock"
 	// fakeFFmpegPartial writes 292 bytes to the last of its arguments, the output of the command
 	// it stands in for, and exits with status 234: what ffmpeg left when the Matroska muxer refused
@@ -207,6 +209,10 @@ func runFakeFFmpeg(fake, path string, args []string) int {
 		}
 		return 0
 	case fakeFFmpegLock:
+		if slices.Contains(args, "-print_format") {
+			fmt.Print(`{"frames": [{"key_frame": 1}]}`)
+			return 0
+		}
 		// a directory is made by one call, which fails while another fake holds it
 		if err := os.Mkdir(path, 0o755); err != nil {
 			return 3

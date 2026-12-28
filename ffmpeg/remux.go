@@ -1029,8 +1029,9 @@ func RemuxColorSpace(originalVideo, newVideo *FFProbeBinaryStream) string {
 // the one of its source, an RGB source's included (TestFFV1VideoMasterRGB), and the encodes keep
 // their input's (checked with libx265, hevc_nvenc, libsvtav1 and av1_nvenc on a clip declaring
 // smpte170m, ffmpeg's master build of 2026-12-23, with plain ffmpeg command lines and not the
-// encoder functions of this package, which add no -color_* option), so the output of a source
-// declares what it did.
+// encoder functions of this package, which add no -color_* option; hevc_videotoolbox's writes the
+// colours in the bitstream too, see HEVCVideoToolboxEncodeQP), so the output of a source declares
+// what it did.
 // The segments of a pre-split directory are another matter: an upscaler delivers them, and may
 // have converted them on the way. Declaring the original's transfer over them wrote PQ
 // (smpte2084) in the container of an output whose segments, and so whose pictures, declared
