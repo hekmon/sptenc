@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -12,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,9 +21,15 @@ import (
 	"github.com/hekmon/sptenc/ffmpeg"
 )
 
-// concatCutEncode runs ffmpeg with the arguments given, skipping the test when the encoder it names
-// is missing.
-func concatCutEncode(t *testing.T, ctx context.Context, encoder string, args ...string) {
+// concatCutEncode runs ffmpeg with the arguments given. When ffmpeg fails and does not have the
+// encoder named, the test is skipped; every other failure fails it. A stream copy, named "copy", and a
+// command naming no codec, "", ask for no encoder: they never skip.
+//
+// ffmpeg is asked for its encoders rather than its message read: it reads its options before it looks
+// for the encoder, and one that belongs to a missing encoder alone, as libvvenc's -period, is what it
+// refuses first ("Unrecognized option"). Skipping on that message would turn a misspelled option into
+// a skip.
+func concatCutEncode(t testing.TB, ctx context.Context, encoder string, args ...string) {
 	t.Helper()
 	for _, bin := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary} {
 		if _, err := exec.LookPath(bin); err != nil {
@@ -31,11 +37,74 @@ func concatCutEncode(t *testing.T, ctx context.Context, encoder string, args ...
 		}
 	}
 	output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, append([]string{"-loglevel", "error", "-nostdin", "-y"}, args...)...).CombinedOutput()
-	if bytes.Contains(output, []byte("Unknown encoder '"+encoder+"'")) {
-		t.Skipf("ffmpeg has no %s:\n%s", encoder, output)
+	if err == nil {
+		return
 	}
-	if err != nil {
-		t.Fatalf("ffmpeg %v: %s\n%s", args, err, output)
+	if encoder != "" && encoder != "copy" {
+		encoders, listErr := ffmpeg.GetEncoders(ctx)
+		if listErr != nil {
+			t.Fatalf("ffmpeg %v: %s\n%s\nand its encoders can not be listed: %s", args, err, output, listErr)
+		}
+		if !encoders.Has(encoder) {
+			t.Skipf("ffmpeg has no %s:\n%s", encoder, output)
+		}
+	}
+	t.Fatalf("ffmpeg %v: %s\n%s", args, err, output)
+}
+
+// outcomeTB records whether a helper skips or fails the test it is given, and ends the helper's
+// goroutine there as testing does.
+type outcomeTB struct {
+	testing.TB
+	skipped, failed bool
+}
+
+func (o *outcomeTB) Skipf(string, ...any) {
+	o.skipped = true
+	runtime.Goexit()
+}
+
+func (o *outcomeTB) Fatalf(string, ...any) {
+	o.failed = true
+	runtime.Goexit()
+}
+
+// TestConcatCutEncodeOutcome: of the commands concatCutEncode is given that ffmpeg refuses, the one
+// asking for an encoder it does not have is skipped, even refused for an option of that encoder, and
+// the others fail: an unknown option given to an encoder it has, a stream copy, and a command naming
+// no codec.
+func TestConcatCutEncodeOutcome(t *testing.T) {
+	for _, bin := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	dir := t.TempDir()
+	out, missing := filepath.Join(dir, "out.mkv"), filepath.Join(dir, "missing.mkv")
+	source := []string{"-f", "lavfi", "-i", "color=size=64x64", "-frames:v", "1"}
+	for _, tc := range []struct {
+		name    string
+		encoder string
+		args    []string
+		skips   bool
+	}{
+		{"a missing encoder, with an option of its own", "sptenc_none", slices.Concat(source, []string{"-c:v", "sptenc_none", "-sptenc_option", "1", out}), true},
+		{"an encoder ffmpeg has, with an unknown option", "ffv1", slices.Concat(source, []string{"-c:v", "ffv1", "-sptenc_option", "1", out}), false},
+		{"a stream copy", "copy", []string{"-i", missing, "-c", "copy", out}, false},
+		{"no codec", "", []string{"-i", missing, out}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := &outcomeTB{TB: t}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				concatCutEncode(got, t.Context(), tc.encoder, tc.args...)
+			}()
+			<-done
+			if got.skipped != tc.skips || got.failed == tc.skips {
+				t.Errorf("expected the test skipped: %t, got skipped: %t, failed: %t", tc.skips, got.skipped, got.failed)
+			}
+		})
 	}
 }
 

@@ -36,6 +36,12 @@ type AddAttachmentsConfig struct {
 // AddAttachments adds config.Attachments to the Matroska file config.Path, in place, in one run of
 // mkvpropedit, each with its name, its MIME type and its description when it has one.
 //
+// On macOS, mkvpropedit (v104.0) writes the name and the description in decomposed Unicode, through
+// an option file as on its command line: é, given as U+00E9, is written as e followed by U+0301.
+// They read the same and are other bytes, which a program comparing them must know; a few
+// characters, such as the angstrom sign U+212B, are replaced for good. The attached file's bytes are
+// not changed.
+//
 // # WHY THE ARGUMENTS GO THROUGH AN OPTION FILE
 //
 // mkvpropedit reads any argument starting with '@' as the name of an option file, whatever option

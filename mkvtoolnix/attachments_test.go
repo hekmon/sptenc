@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -48,8 +49,9 @@ func TestAddAttachmentsRefusals(t *testing.T) {
 // description each starting with '@', the name holding a space, an accented letter and quotes, and
 // a JPEG image without a description, and the PNG image again declared image/jpeg, under a name
 // and a description holding spaces at their ends: each comes out as written, its bytes those of
-// its image. mkvpropedit would declare the third image/png otherwise, its MIME type guessed from
-// its content when none is given.
+// its image. On macOS the accented letter comes out decomposed (see AddAttachments): the name is
+// expected there in those bytes. mkvpropedit would declare the third image/png otherwise, its MIME
+// type guessed from its content when none is given.
 // Given on mkvpropedit's command line, an argument starting with '@' is read as the name of an
 // option file ("The file 'x' could not be opened for reading", exit status 2). A file mkvpropedit
 // can not edit fails with its output in the error, which names the file whatever its language.
@@ -104,6 +106,10 @@ func TestAddAttachments(t *testing.T) {
 		}
 		want := attachments[attached]
 		attached++
+		if runtime.GOOS == "darwin" {
+			// é, U+00E9, as e and the combining acute accent U+0301
+			want.Name = strings.ReplaceAll(want.Name, "\u00e9", "e\u0301")
+		}
 		if stream.Tags["filename"] != want.Name || stream.Tags["mimetype"] != want.MIMEType || stream.Tags["title"] != want.Description {
 			t.Errorf("attachment %d declares %v, want %+v", attached, stream.Tags, want)
 		}

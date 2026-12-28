@@ -303,59 +303,61 @@ func onFrameGrid(t *testing.T, ctx context.Context, path string, frames int) {
 func TestConcatReorderedPictures(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	x264 := func(name, source string, options ...string) string {
+	x264 := func(t *testing.T, name, source string, options ...string) string {
 		return headersClip(t, ctx, dir, name, source, "libx264", append([]string{"-g", "24"}, options...)...)
 	}
-	x265 := func(name, source, params string) string {
+	x265 := func(t *testing.T, name, source, params string) string {
 		return headersClip(t, ctx, dir, name, source, "libx265", x265Headers("repeat-headers=1:"+params)...)
 	}
-	none := func() string { return x264("none.mkv", headersSourceB, "-bf", "0") }
-	one := func() string { return x264("one.mkv", headersSourceB, "-bf", "3", "-x264-params", "b-pyramid=none") }
-	two := func() string { return x264("two.mkv", headersSourceA, "-bf", "3") }
-	copied := func(files ...string) []string { // into MP4, which holds the decoding timestamps
+	none := func(t *testing.T) string { return x264(t, "none.mkv", headersSourceB, "-bf", "0") }
+	one := func(t *testing.T) string {
+		return x264(t, "one.mkv", headersSourceB, "-bf", "3", "-x264-params", "b-pyramid=none")
+	}
+	two := func(t *testing.T) string { return x264(t, "two.mkv", headersSourceA, "-bf", "3") }
+	copied := func(t *testing.T, files ...string) []string { // into MP4, which holds the decoding timestamps
 		for i, file := range files {
 			files[i] = strings.TrimSuffix(file, ".mkv") + ".mp4"
 			concatCutEncode(t, ctx, "copy", "-i", file, "-map", "0:V:0", "-c", "copy", files[i])
 		}
 		return files
 	}
-	hevc := func() []string {
-		return []string{x265("hevc_none.mkv", headersSourceB, "bframes=0"), x265("hevc_two.mkv", headersSourceA, "bframes=4")}
+	hevc := func(t *testing.T) []string {
+		return []string{x265(t, "hevc_none.mkv", headersSourceB, "bframes=0"), x265(t, "hevc_two.mkv", headersSourceA, "bframes=4")}
 	}
-	mpeg2 := func(name, source, bFrames string) string {
+	mpeg2 := func(t *testing.T, name, source, bFrames string) string {
 		return headersClip(t, ctx, dir, name, source, "mpeg2video", "-q:v", "4", "-g", "24", "-bf", bFrames)
 	}
 	// 3 s of open GOPs, every keyframe but the first one decoded before pictures shown before it
 	long := strings.Replace(headersSourceA, "duration=1", "duration=3", 1)
-	open := func() string {
-		return x264("open.mkv", long, "-bf", "3", "-x264-params", "open-gop=1:scenecut=0:repeat-headers=1:b-pyramid=none")
+	open := func(t *testing.T) string {
+		return x264(t, "open.mkv", long, "-bf", "3", "-x264-params", "open-gop=1:scenecut=0:repeat-headers=1:b-pyramid=none")
 	}
 	for _, tc := range []struct {
 		name  string
-		files func() []string
-		whole func() string // what the files after the first were cut from, whole files otherwise
+		files func(t *testing.T) []string
+		whole func(t *testing.T) string // what the files after the first were cut from, whole files otherwise
 	}{
-		{"H.264, none then two", func() []string { return []string{none(), two()} }, nil},
-		{"H.264, none, none, then two", func() []string { return []string{none(), none(), two()} }, nil},
+		{"H.264, none then two", func(t *testing.T) []string { return []string{none(t), two(t)} }, nil},
+		{"H.264, none, none, then two", func(t *testing.T) []string { return []string{none(t), none(t), two(t)} }, nil},
 		{"HEVC, none then two", hevc, nil},
-		{"H.264, one frame, then two", func() []string {
-			return []string{x264("first.mkv", headersSourceB, "-bf", "0", "-frames:v", "1"), two()}
+		{"H.264, one frame, then two", func(t *testing.T) []string {
+			return []string{x264(t, "first.mkv", headersSourceB, "-bf", "0", "-frames:v", "1"), two(t)}
 		}, nil},
-		{"H.264, none then 16 B-frames of open GOPs", func() []string {
-			return []string{none(), x264("sixteen.mkv", long, "-bf", "16", "-x264-params", "open-gop=1:scenecut=0:b-adapt=0:repeat-headers=1")}
+		{"H.264, none then 16 B-frames of open GOPs", func(t *testing.T) []string {
+			return []string{none(t), x264(t, "sixteen.mkv", long, "-bf", "16", "-x264-params", "open-gop=1:scenecut=0:b-adapt=0:repeat-headers=1")}
 		}, nil},
-		{"H.264, none then the segments of open GOPs", func() []string {
-			files := []string{none()}
-			concatCutEncode(t, ctx, "copy", "-i", open(), "-map", "0:v:0", "-c", "copy", "-f", "segment", "-segment_time", "0.9", filepath.Join(dir, "open_%d.mkv"))
+		{"H.264, none then the segments of open GOPs", func(t *testing.T) []string {
+			files := []string{none(t)}
+			concatCutEncode(t, ctx, "copy", "-i", open(t), "-map", "0:v:0", "-c", "copy", "-f", "segment", "-segment_time", "0.9", filepath.Join(dir, "open_%d.mkv"))
 			for i := range 3 {
 				files = append(files, filepath.Join(dir, fmt.Sprintf("open_%d.mkv", i)))
 			}
 			return files
 		}, open},
-		{"MPEG-2, none then two", func() []string {
-			return []string{mpeg2("mpeg2_none.mkv", headersSourceB, "0"), mpeg2("mpeg2_two.mkv", headersSourceA, "2")}
+		{"MPEG-2, none then two", func(t *testing.T) []string {
+			return []string{mpeg2(t, "mpeg2_none.mkv", headersSourceB, "0"), mpeg2(t, "mpeg2_two.mkv", headersSourceA, "2")}
 		}, nil},
-		{"VVC, 23 pictures before a keyframe", func() []string {
+		{"VVC, 23 pictures before a keyframe", func(t *testing.T) []string {
 			var files []string
 			for i, source := range []string{headersSourceA, headersSourceB} {
 				files = append(files, headersClip(t, ctx, dir, fmt.Sprintf("vvc%d.mkv", i), source, "libvvenc", "-pix_fmt", "yuv420p10le",
@@ -363,24 +365,24 @@ func TestConcatReorderedPictures(t *testing.T) {
 			}
 			return files
 		}, nil},
-		{"H.264, two then none", func() []string { return []string{two(), none()} }, nil},
-		{"H.264, none then one", func() []string { return []string{none(), one()} }, nil},
-		{"H.264, one then two", func() []string { return []string{one(), two()} }, nil},
-		{"H.264, none then two, copied into MP4", func() []string { return copied(none(), two()) }, nil},
-		{"HEVC, none then two, copied into MP4", func() []string { return copied(hevc()...) }, nil},
-		{"H.264, one set of options", func() []string {
-			return []string{x264("frame.mkv", headersSourceA, "-frames:v", "1"), x264("still.mkv", "color=c=gray:size=320x192:rate=24/1:duration=1"),
-				x264("noise.mkv", headersSourceA+",noise=alls=60:allf=t"), two()}
+		{"H.264, two then none", func(t *testing.T) []string { return []string{two(t), none(t)} }, nil},
+		{"H.264, none then one", func(t *testing.T) []string { return []string{none(t), one(t)} }, nil},
+		{"H.264, one then two", func(t *testing.T) []string { return []string{one(t), two(t)} }, nil},
+		{"H.264, none then two, copied into MP4", func(t *testing.T) []string { return copied(t, none(t), two(t)) }, nil},
+		{"HEVC, none then two, copied into MP4", func(t *testing.T) []string { return copied(t, hevc(t)...) }, nil},
+		{"H.264, one set of options", func(t *testing.T) []string {
+			return []string{x264(t, "frame.mkv", headersSourceA, "-frames:v", "1"), x264(t, "still.mkv", "color=c=gray:size=320x192:rate=24/1:duration=1"),
+				x264(t, "noise.mkv", headersSourceA+",noise=alls=60:allf=t"), two(t)}
 		}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			files := tc.files()
+			files := tc.files(t)
 			output, log, err := concatRun(t, concatDir(t, files...))
 			if err != nil {
 				t.Fatalf("expected the files merged, got %s\n%s", err, log)
 			}
 			if tc.whole != nil {
-				files = []string{files[0], tc.whole()}
+				files = []string{files[0], tc.whole(t)}
 			}
 			var pictures []string
 			for _, file := range files {
@@ -398,34 +400,34 @@ func TestConcatReorderedPictures(t *testing.T) {
 func TestCodecHeadersRefusalDiffer(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	clip := func(name, source, encoder string, options ...string) string {
+	clip := func(t *testing.T, name, source, encoder string, options ...string) string {
 		return headersClip(t, ctx, dir, name, source, encoder, options...)
 	}
 	svt := []string{"-preset", "10"}
 	for _, tc := range []struct {
 		name   string
 		codec  ffmpeg.CodecName
-		files  func() []string
+		files  func(t *testing.T) []string
 		differ bool
 	}{
-		{"H.264, the same", ffmpeg.CodecVideoAVC, func() []string {
-			return []string{clip("a.mkv", headersSourceA, "libx264"), clip("b.mkv", headersSourceB, "libx264")}
+		{"H.264, the same", ffmpeg.CodecVideoAVC, func(t *testing.T) []string {
+			return []string{clip(t, "a.mkv", headersSourceA, "libx264"), clip(t, "b.mkv", headersSourceB, "libx264")}
 		}, false},
-		{"H.264, other reference frames", ffmpeg.CodecVideoAVC, func() []string {
-			return []string{clip("a.mkv", headersSourceA, "libx264"), clip("refs.mkv", headersSourceB, "libx264", "-refs", "8")}
+		{"H.264, other reference frames", ffmpeg.CodecVideoAVC, func(t *testing.T) []string {
+			return []string{clip(t, "a.mkv", headersSourceA, "libx264"), clip(t, "refs.mkv", headersSourceB, "libx264", "-refs", "8")}
 		}, true},
-		{"AV1, the same", ffmpeg.CodecVideoAV1, func() []string {
-			return []string{clip("svt_a.mkv", headersSourceA, "libsvtav1", svt...), clip("svt_b.mkv", headersSourceB, "libsvtav1", svt...)}
+		{"AV1, the same", ffmpeg.CodecVideoAV1, func(t *testing.T) []string {
+			return []string{clip(t, "svt_a.mkv", headersSourceA, "libsvtav1", svt...), clip(t, "svt_b.mkv", headersSourceB, "libsvtav1", svt...)}
 		}, false},
-		{"AV1, another encoder", ffmpeg.CodecVideoAV1, func() []string {
-			return []string{clip("svt_a.mkv", headersSourceA, "libsvtav1", svt...), clip("aom.mkv", headersSourceB, "libaom-av1", "-cpu-used", "8", "-crf", "30")}
+		{"AV1, another encoder", ffmpeg.CodecVideoAV1, func(t *testing.T) []string {
+			return []string{clip(t, "svt_a.mkv", headersSourceA, "libsvtav1", svt...), clip(t, "aom.mkv", headersSourceB, "libaom-av1", "-cpu-used", "8", "-crf", "30")}
 		}, true},
-		{"MPEG-2, another matrix", ffmpeg.CodecVideoMPEG2, func() []string {
-			return []string{clip("mpeg2_a.mkv", headersSourceA, "mpeg2video"), clip("mpeg2_b.mkv", headersSourceB, "mpeg2video", "-intra_matrix", "8"+strings.Repeat(",20", 63))}
+		{"MPEG-2, another matrix", ffmpeg.CodecVideoMPEG2, func(t *testing.T) []string {
+			return []string{clip(t, "mpeg2_a.mkv", headersSourceA, "mpeg2video"), clip(t, "mpeg2_b.mkv", headersSourceB, "mpeg2video", "-intra_matrix", "8"+strings.Repeat(",20", 63))}
 		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if differ, err := codecHeadersRefusal(ctx, tc.files(), tc.codec, "segment", "the merge", false); err != nil || differ != tc.differ {
+			if differ, err := codecHeadersRefusal(ctx, tc.files(t), tc.codec, "segment", "the merge", false); err != nil || differ != tc.differ {
 				t.Errorf("expected the files let through, their headers said to differ: %t, got %t, %v", tc.differ, differ, err)
 			}
 		})
