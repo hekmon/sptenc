@@ -2033,6 +2033,27 @@ ffprobe describes the 4:0:0 H.264 as 4:2:0 (`yuvj420p`, `yuv420p10le`, profile H
 
 **D3D12VA**, on the same GPU under Windows, with ffmpeg 9.1, gave the luma of the software decode on six clips of 8-bit 4:0:0 H.264, every sample. It fails on monochrome AV1. VA-API and VideoToolbox were not run.
 
+### What the NVENC functions upload
+
+The same day, GPU and ffmpeg, then ffmpeg n9.0.2-22-g46d8f462ee-20261001: every software pixel format ffmpeg lists, one picture through `format=X,hwupload,scale_cuda=format=p010le`.
+
+- **The master build** takes 21: 4:2:0, 4:2:2 and 4:4:4 in 8 and 10 bits, 4:4:4 in 16 and, padded to 16, in 10 and 12, the semi-planar layouts of 4:2:0 and 4:2:2 up to 16 bits, and four 8-bit RGB ones (`rgb0`, `bgr0`, `rgba`, `bgra`). The others fail, `yuvj420p`, gray, planar 12 bits and alpha channels among them.
+- **ffmpeg 9.0.2** takes many more, which it converts itself before the upload, not to a format it is told. It refuses 8-bit gray, alpha channels and the four RGB ones. sptenc uploads as they are the 17 both take.
+
+Encodes of 12 frames of `testsrc2` at 320x192 through the two functions, `hevc_nvenc` at QP 4 and `av1_nvenc` at 10, preset p1, 26 kinds of input, compared with the input converted by ffmpeg to 10-bit 4:2:0 in the range the encode declares. Mean difference of the samples, in codes of 1023:
+
+| Input | Luma | Chroma |
+|---|---|---|
+| Decoded by NVDEC, with color (H.264, HEVC in 10 and 12 bits) | 0.31 to 0.69 | 0.44 to 0.78 |
+| Decoded by NVDEC, monochrome AV1 | 0.15 to 0.18 | 0.00 in 10 bits, 2.00 in 8 |
+| Uploaded as it is, 4:2:0 | 0.14 to 0.18 | 0.25 to 0.27 |
+| Uploaded as it is, 4:2:2, then 4:4:4 | 0.14 to 0.19 | 1.39 to 1.45, then 2.97 and 2.98 |
+| Converted on the CPU, with color (12 bits, alpha channels) | 0.14 to 0.18 | 0.25 to 0.44 |
+| Converted on the CPU, gray | 0.14 to 0.40 | 0.00 |
+| Converted on the CPU, from `yuvj420p` (MJPEG, H.264 without chroma) | 1.54 to 1.59 | 0.49 to 0.72, 0.00 without chroma |
+
+Full range gray comes out in limited range when it is converted on the CPU, and stays in full range when NVDEC decodes it (AV1): the levels are right both ways, for what each declares. The 10-bit H.264 without chroma, which ffmpeg describes as `yuv420p10le`, is uploaded as it is: 0.29 and 0.30 in luma, 0.00 in chroma.
+
 ### Hardware decoded inputs of a VMAF pass
 
 A hardware decoder hands its pictures in a layout of its own (`p010le`, `nv12`), which libvmaf does not take. Left to ffmpeg, that input is converted into the format of the other one. The final VMAF of `hevc_nvenc` encodes decoded by NVDEC, before sptenc repacked them into the format of a software decode, against the passes of the search:

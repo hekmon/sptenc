@@ -442,11 +442,13 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 	// may say already: either one is enough to go without a lookahead (see the lookahead below)
 	// The same probe gives the chroma location of the input (see the bitstream filter below)
 	nvdec := false
+	pixFmt := ""
 	pq := config.PQ
 	chromaLocation := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
 			nvdec = HWDecoderConfig{NVDec: true}.decoding(ctx, config.Input, video, config.Debug, config.RuntimeError).NVDec
+			pixFmt = video.PixFmt
 			if video.ColorTransfer == nvEncPQTransfer {
 				pq = true
 			}
@@ -474,6 +476,8 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 	args = append(args, "-i", config.Input)
 	if nvdec {
 		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",scale_cuda=format=p010le") // convert to 10bits if necessary while staying on CUDA device between nvdec and nvenc
+	} else if !scaleCUDATakes(pixFmt) {
+		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",format=p010le,hwupload") // converted on the CPU, what is uploaded being what nvenc takes (see scaleCUDATakes)
 	} else {
 		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",hwupload,scale_cuda=format=p010le") // perform the 10bits conversion in CUDA for performance (as we are going to use nvenc)
 	}

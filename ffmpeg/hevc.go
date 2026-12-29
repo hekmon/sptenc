@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -279,6 +280,26 @@ type HEVCNVEncEncodeQPConfig struct {
 	FFMPEGStatsReport func(stats ProgressStats)
 }
 
+// scaleCUDAFormats are the pixel formats a software decode can give that scale_cuda converts to p010le,
+// with ffmpeg's master build of 2026-12 (N-130592) and with 9.0.2, every format they know tried. The
+// first takes rgb0, bgr0, rgba and bgra too, which the second refuses: they are left out.
+var scaleCUDAFormats = []string{
+	"yuv420p", "yuv422p", "yuv444p", "nv12", "nv16",
+	"yuv420p10le", "yuv422p10le", "yuv444p10le", "p010le", "p210le",
+	"p012le", "p212le", "p016le", "p216le", "yuv444p16le", "yuv444p10msble", "yuv444p12msble",
+}
+
+// scaleCUDATakes reports whether the NVENC functions upload the pictures of an input decoded in software,
+// of ffprobe's pixel format pixFmt (empty when it is not known), as they are, for scale_cuda to bring
+// them to 10 bits on the GPU. It refuses the others ("Unsupported input format", and the encode fails):
+// gray, an alpha channel, 12 bits in planes, the full range 8-bit formats of MJPEG (yuvj420p). Those are
+// converted to p010le on the CPU, then uploaded.
+//
+// The formats named are those that pass, not those that do not: one that is not known here is converted,
+// where it could fail. ffmpeg 9.0.2 converts most of those refused by itself before the upload, to a
+// format of its choice: named, it is the same with every ffmpeg.
+func scaleCUDATakes(pixFmt string) bool { return slices.Contains(scaleCUDAFormats, pixFmt) }
+
 // HEVCNVEncEncodeQP encodes a video file to HEVC/H.265 using the NVIDIA NVENC hardware encoder via FFmpeg.
 // A gray input in limited range is encoded as full range pictures, wrongly: give its master (see
 // LimitedGrayToMasterFilter, WHO APPLIES IT).
@@ -313,11 +334,13 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	// may say already: either one is enough to go without a lookahead (see the lookahead below)
 	// The same probe gives the chroma location of the input (see the bitstream filter below)
 	nvdec := false
+	pixFmt := ""
 	pq := config.PQ
 	chromaLocation := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
 			nvdec = HWDecoderConfig{NVDec: true}.decoding(ctx, config.Input, video, config.Debug, config.RuntimeError).NVDec
+			pixFmt = video.PixFmt
 			if video.ColorTransfer == nvEncPQTransfer {
 				pq = true
 			}
@@ -347,6 +370,8 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	args = append(args, "-i", config.Input)
 	if nvdec {
 		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",scale_cuda=format=p010le") // convert to 10bits if necessary while staying on CUDA device between nvdec and nvenc
+	} else if !scaleCUDATakes(pixFmt) {
+		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",format=p010le,hwupload") // converted on the CPU, what is uploaded being what nvenc takes (see scaleCUDATakes)
 	} else {
 		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",hwupload,scale_cuda=format=p010le") // perform the 10bits conversion in CUDA for performance (as we are going to use nvenc)
 	}

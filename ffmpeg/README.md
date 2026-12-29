@@ -77,6 +77,15 @@ Do not remove the lookahead nor change its depth without the size at the gates o
 
 **Limits.** No live-action SDR source and no PQ animation was measured: the two sets differ in content, in dynamic range and in VMAF model, and which of the three makes the difference is not known. The excerpts are short (4 minutes at most), from one machine and one driver, and `av1_nvenc` was run on animation alone. Shots holding a flash or a fade, where the lookahead's scene-cut and B-frame decisions could matter, were not looked at apart.
 
+### What is converted before the upload
+
+The frames NVDEC decodes stay on the GPU, where `scale_cuda` brings them to 10 bits. Those of a software decode are uploaded, then converted the same way, when `scale_cuda` takes their format (`scaleCUDATakes`). It refuses the others, and every encode of a pre-split directory of such segments failed: gray, an alpha channel, 12 bits in planes, MJPEG's full range. **Those are converted to `p010le` on the CPU, then uploaded.** The levels, the range and the chroma of each kind are checked on real encodes (`TestNVEncEncodesEveryFormat`, [figures](../BENCHMARKS.md#what-the-nvenc-functions-upload)).
+
+- **The list is of the formats that pass**, with the master build and with 9.0.2, so that one nobody tried is converted rather than given to a filter that may refuse it.
+- Rejected: **converting every software decode on the CPU.** It is simpler, but the FFV1 master, what most encodes read, passes as it is, and its command stays what it was.
+
+Limit: the VA-API functions upload the same way. Which formats their `scale_vaapi` takes was not measured.
+
 ## VideoToolbox
 
 The reasons and the figures are in `HEVCVideoToolboxEncodeQP`; the runs are in [BENCHMARKS.md](../BENCHMARKS.md#videotoolbox).
