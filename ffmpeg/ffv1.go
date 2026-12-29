@@ -123,6 +123,9 @@ type FFV1VideoMasterConfig struct {
 	InputFilePath string
 	// RGBToYUV is the matrix an RGB input is converted with (see YUVMatrix), empty for a YUV one.
 	RGBToYUV YUVMatrix
+	// GrayRange is the range of a gray input when the caller has read it (see ReadGrayRange): empty, it
+	// is read here.
+	GrayRange GrayRange
 	// Hardware decode (caller decides based on encoder choice and codec compatibility)
 	NVDec           bool   // use NVDEC for hardware-accelerated decoding
 	NVDevice        int    // NVIDIA GPU index, see CUDADefaultDevice
@@ -138,11 +141,11 @@ type FFV1VideoMasterConfig struct {
 	SegmentsDir    string
 	ScenesFrames   []int
 	// RawFrames, when not nil, is given the frames of the input as they are decoded, before the
-	// master's own conversions (RGBToYUV, FullChromaToMasterFilter), at their size (RawWidth x
-	// RawHeight, as ffprobe gives it), in RawFormat (see RawFormatOf), one whole frame per Write: a
-	// second output of the same ffmpeg, the frames decoded once for both (see WHY THE RAW FRAMES IN
-	// THE MASTER'S FFMPEG). StatsReport is then given the frames written to RawFrames
-	// (CurrentFrame alone), not ffmpeg's progress.
+	// master's own conversions (RGBToYUV, FullChromaToMasterFilter, LimitedGrayToMasterFilter), at
+	// their size (RawWidth x RawHeight, as ffprobe gives it), in RawFormat (see RawFormatOf), one
+	// whole frame per Write: a second output of the same ffmpeg, the frames decoded once for both
+	// (see WHY THE RAW FRAMES IN THE MASTER'S FFMPEG). StatsReport is then given the frames written
+	// to RawFrames (CurrentFrame alone), not ffmpeg's progress.
 	RawFrames io.Writer
 	RawFormat RawFormat
 	RawWidth  int
@@ -161,7 +164,8 @@ type FFV1VideoMasterConfig struct {
 // FFProbeStats.VideoTrackSkippingCovers); all other streams are dropped.
 // Intra frames only is what lets Segment cut at any frame: see Segment for why the source can
 // not be cut directly. An RGB input is converted with the matrix of RGBToYUV (see YUVMatrix), the
-// chroma of a full chroma YUV input subsampled with the left siting (see FullChromaToMasterFilter).
+// chroma of a full chroma YUV input subsampled with the left siting (see FullChromaToMasterFilter), and
+// the luma of a limited range gray one kept as it is (see LimitedGrayToMasterFilter).
 //
 // # WHY THE RAW FRAMES IN THE MASTER'S FFMPEG
 //
@@ -246,9 +250,17 @@ func FFV1VideoMaster(ctx context.Context, config FFV1VideoMasterConfig) (err err
 	if config.RGBToYUV != "" {
 		filters = append(filters, RGBToYUVFilter(config.RGBToYUV))
 	} else if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.InputFilePath}); err == nil && stats.VideoTrackSkippingCovers() != nil {
-		if video := stats.VideoTrackSkippingCovers(); IsFullChromaYUV(video.PixFmt) {
+		video := stats.VideoTrackSkippingCovers()
+		limitedGray, err := isLimitedGray(ctx, config.InputFilePath, video, config.GrayRange, config.Debug)
+		if err != nil {
+			return err
+		}
+		switch {
+		case IsFullChromaYUV(video.PixFmt):
 			filters = append(filters, FullChromaToMasterFilter)
-		} else {
+		case limitedGray:
+			filters = append(filters, LimitedGrayToMasterFilter)
+		default:
 			chromaLocation = EncodeChromaLocation(video)
 		}
 	}
@@ -390,10 +402,10 @@ func ffv1VideoMasterRaw(ctx context.Context, config FFV1VideoMasterConfig, args 
 
 // masterChromaLocation is the output option the master of a 4:2:0 YUV source declares its chroma
 // location with: the source's (see EncodeChromaLocation, which gives it; nothing is declared for a
-// source declaring none). An RGB or full chroma source is subsampled on the left by its filter,
-// which declares it (see RGBToYUVFilter and FullChromaToMasterFilter); any other source is
-// converted to 4:2:0 by -pix_fmt, which sites and declares its chroma as the build does (see WHY
-// 4:2:0 INPUTS ALONE in EncodeChromaLocation).
+// source declaring none). An RGB, full chroma or limited range gray source has its chroma on the
+// left by its filter, which declares it (see RGBToYUVFilter, FullChromaToMasterFilter and
+// LimitedGrayToMasterFilter); any other source is converted to 4:2:0 by -pix_fmt, which sites and
+// declares its chroma as the build does (see WHY 4:2:0 INPUTS ALONE in EncodeChromaLocation).
 //
 // # WHY
 //

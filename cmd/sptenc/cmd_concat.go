@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
@@ -69,8 +70,9 @@ var concatCommand = &cli.Command{
 		"as many bytes besides. Remuxed by mkvmerge, an HEVC file whose keyframes carry none has its own at\n" +
 		"every keyframe. Only what each file declares, its codec headers and the timestamps of its video\n" +
 		"packets are read, with, where the headers differ, the video packets of H.264 files and the\n" +
-		"keyframes of HEVC ones, and the first frame of a PQ file: a file whose pictures do not match its\n" +
-		"declarations, and a property changing inside a file, are not detected.\n\n" +
+		"keyframes of HEVC ones, and the first frame of a PQ file, and of a gray one declaring the limited\n" +
+		"range: a file whose pictures do not match its declarations, and a property changing inside a file,\n" +
+		"are not detected.\n\n" +
 		"ORIGINAL FILE\n" +
 		"--" + originalFileFlagName + " is optional, and without it the difference is minimal: give it the file the\n" +
 		"segments were cut from if you want their timestamps exactly on its frames. Matroska stores the\n" +
@@ -425,9 +427,9 @@ var concatCommand = &cli.Command{
 // chroma, the HDR metadata of files declaring the PQ transfer (the mastering display and the
 // content light level each file decodes with, and a Dolby Vision configuration record), its frame
 // rate, and the time base of its video. video and first are the first video stream of each file,
-// path and firstPath their paths. Nothing is decoded but the first frame of a PQ file, given by
-// firstFrame (see concatFirstFrames), once the comparisons before the HDR metadata have passed: an
-// SDR file is compared on what its stream declares alone.
+// path and firstPath their paths. Nothing is decoded but the first frame of a PQ file, and of a gray
+// one declaring the limited range, given by firstFrame (see concatFirstFrames), once the comparisons
+// before theirs have passed: any other file is compared on what its stream declares alone.
 //
 // # WHY EVERY FILE MUST DECLARE WHAT THE FIRST ONE DECLARES
 //
@@ -462,10 +464,10 @@ var concatCommand = &cli.Command{
 // meaningless.
 //
 // Equivalent labels are equal, as the rest of the code reads them: unknown and reserved mean "not
-// declared" (see declaredColors), a missing range is limited (see rangeOrLimited), smpte170m and
-// bt470bg are the same matrix (see sameMatrix). For the matrix, the primaries and the transfer
-// "not declared" stays a value of its own: what a decoder assumes for an undeclared matrix is not
-// ffmpeg's rule alone.
+// declared" (see declaredColors), a missing range is limited (see rangeOrLimited) but for gray files
+// (see concatGrayDifference), smpte170m and bt470bg are the same matrix (see sameMatrix). For the
+// matrix, the primaries and the transfer "not declared" stays a value of its own: what a decoder
+// assumes for an undeclared matrix is not ffmpeg's rule alone.
 //
 // # WHY THE CHROMA LOCATION IS COMPARED
 //
@@ -562,6 +564,9 @@ func concatSameDeclarations(ctx context.Context, path, firstPath string, video, 
 		firstColors = declaredColors(first)
 	)
 	sameRate, rateErr := core.SameFrameRate(video.RFrameRate, first.RFrameRate)
+	grayDifference := sync.OnceValue(func() error {
+		return concatGrayDifference(ctx, path, firstPath, video, first, firstFrame)
+	})
 	// how the value of a property reads in a sentence, an absent one included: "hevc video",
 	// "no video codec", "64x64 pictures", "the bt709 matrix", "no matrix"
 	codec := func(value ffmpeg.CodecName) string {
@@ -601,6 +606,9 @@ func concatSameDeclarations(ctx context.Context, path, firstPath string, video, 
 	case first.PixFmt != "" && video.PixFmt != first.PixFmt:
 		return fmt.Errorf("%s holds %s where %s holds %s: the files of a directory must all hold the same pixel format",
 			name, pictures(video.PixFmt), firstName, pictures(first.PixFmt))
+	// gray files, by the ranges of their pictures (see concatGrayDifference)
+	case grayDifference() != nil:
+		return grayDifference()
 	// the values compared are the ranges the two files are read in, the message the ranges they
 	// declare: a file declaring none is not said to declare tv, and how such a file is read is
 	// told only where one of the two is in that case
@@ -651,6 +659,39 @@ func concatSameDeclarations(ctx context.Context, path, firstPath string, video, 
 			name, timeBase(video.TimeBase), firstName, timeBase(first.TimeBase))
 	}
 	return nil
+}
+
+// concatGrayDifference returns why a gray file (path, its video stream video) can not be concatenated
+// with the first file (firstPath, first), nil when their pictures are in the same range (see
+// ffmpeg.ReadGrayRange) or are not gray. A gray file declaring no range is read as full range, where any
+// other is read as limited: beside a limited one, the output would declare one range for pictures of
+// both. The first frame of a file is given by firstFrame. The message is that of the segments of a
+// pre-split directory (see probePreSplitSegments).
+func concatGrayDifference(ctx context.Context, path, firstPath string, video, first *ffmpeg.FFProbeBinaryStream,
+	firstFrame func(ctx context.Context, path string) (ffmpeg.FFProbeFrame, error)) error {
+	read := func(path string, video *ffmpeg.FFProbeBinaryStream) (ffmpeg.GrayRange, error) {
+		return ffmpeg.ReadGrayRange(ctx, path, video, func(ctx context.Context) (ffmpeg.FFProbeFrame, error) {
+			return firstFrame(ctx, path)
+		})
+	}
+	firstGray, err := read(firstPath, first)
+	if err != nil || firstGray == "" {
+		return err
+	}
+	gray, err := read(path, video)
+	if err != nil || gray == firstGray {
+		return err
+	}
+	how := ""
+	if gray == ffmpeg.GrayRangeUndeclared || firstGray == ffmpeg.GrayRangeUndeclared {
+		undeclared := video
+		if firstGray == ffmpeg.GrayRangeUndeclared {
+			undeclared = first
+		}
+		how = ", a gray file declaring none being read as full range (pc). " + declareGrayRange(undeclared)
+	}
+	return fmt.Errorf("%s declares %s where %s declares %s: the files of a directory must all declare the same color range%s",
+		shellescape.Quote(filepath.Base(path)), describeGrayRange(gray), shellescape.Quote(filepath.Base(firstPath)), describeGrayRange(firstGray), how)
 }
 
 // concatHDRDifference returns why a PQ file (path, its video stream video) can not be concatenated

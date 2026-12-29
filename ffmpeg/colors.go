@@ -111,11 +111,13 @@ var (
 // # WHY NEITHER THE RANGE NOR THE MATRIX OF RGB AND GRAY PICTURES
 //
 // They are those of the frame before the encode converts it to its pixel format. From one YUV
-// format to another ffmpeg keeps both; RGB, gray, gray with alpha, black and white and XYZ pictures
-// it writes in limited range, whatever they declare, on frames declaring neither (every pixel format
-// of ffmpeg 9.1 it converts to p010le, each declaring pc and bt709). A full range declared over such
-// samples would have a decoder show them washed out. Their primaries and their transfer are not
-// touched by the conversion, and are given.
+// format to another ffmpeg keeps both; RGB, gray, gray with alpha and XYZ pictures it writes in limited
+// range, whatever they declare, on frames declaring neither (every pixel format of ffmpeg 9.1 it
+// converts to p010le, each declaring pc and bt709). A full range declared over such samples would have
+// a decoder show them washed out. Black and white pictures (monob, monow) it writes at 0 and 1023, the
+// ends of the 10 bits, on frames declaring neither too: read as limited range, they are still black and
+// white, so they are given nothing either. The primaries and the transfer of them all are not touched
+// by the conversion, and are given.
 func hevcColorOptions(frame FFProbeFrame) string {
 	var options []string
 	if !convertedToLimitedRange(frame.PixFmt) {
@@ -139,8 +141,9 @@ func hevcColorOptions(frame FFProbeFrame) string {
 }
 
 // convertedToLimitedRange reports whether ffmpeg writes the pictures of a pixel format in limited
-// range, whatever they declare, when it converts them to the YUV of an encoder (see
-// hevcColorOptions): every format that is not YUV, by the prefixes of ffmpeg 9.1's names.
+// range, whatever they declare, when it converts them to the YUV of an encoder, or as black and white
+// that read the same in it (see hevcColorOptions): every format that is not YUV, by the prefixes of
+// ffmpeg 9.1's names.
 func convertedToLimitedRange(pixFmt string) bool {
 	if IsRGBPixelFormat(pixFmt) {
 		return true

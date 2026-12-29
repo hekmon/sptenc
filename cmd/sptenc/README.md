@@ -26,7 +26,7 @@ Why the commands of sptenc do what they do, for who changes them. How to use the
 | Checks | the source (`checkSourceVideo`), then [its HDR](#hdr-sources) (`checkHDRSource`) | the original file, then every segment (`probePreSplitSegments`), then the two checks on the first segment |
 | VMAF | `setupVMAF`: the model of the run probed, the picture size, whether CAMBI is measured | the same |
 | Metadata and audio | what is kept of Dolby Vision and HDR10+ (`planDynamicMetadata`); the audio the output can not hold (`warnAudioRefused`) | both said to be dropped; the same for the original's audio |
-| Pictures | the scenes, detected on the source, then the master written already cut (`createMasterSegments`), which counts the frames and measures [the light level](#the-content-light-level) | the light level measured, the frames counted against the original's (`checkSegmentsFrames`), a master for each RGB or 4:4:4 segment (`writeSegmentsMasters`) |
+| Pictures | the scenes, detected on the source, then the master written already cut (`createMasterSegments`), which counts the frames and measures [the light level](#the-content-light-level) | the light level measured, the frames counted against the original's (`checkSegmentsFrames`), a master for each segment that is converted (`writeSegmentsMasters`, see [which](#the-segments-sptenc-converts)) |
 
 Then, for both:
 
@@ -119,7 +119,9 @@ The last point is read only where the merge of the segments is the reference of 
 - another range, matrix or [chroma location](../../BENCHMARKS.md#pre-split-segments-declaring-another-chroma-location) is lost, and its pictures are shown wrong. No score sees a label;
 - a segment cut on a keyframe of an open GOP, or between two keyframes, decodes to fewer frames alone than in the merge ([figures](../../BENCHMARKS.md#pre-split-segments-that-do-not-decode-alone-to-what-their-merge-holds)).
 
-**How they are compared.** Two labels of one thing count as equal, as everywhere in the code: `unknown` and `reserved` are not declared, a missing range is limited, `smpte170m` and `bt470bg` are one matrix. For the matrix, the primaries, the transfer and the chroma location, "not declared" is a value of its own: what a decoder assumes is not ffmpeg's rule alone. A comparison is off when the first segment does not tell its own value.
+**How they are compared.** Two labels of one thing count as equal, as everywhere in the code: `unknown` and `reserved` are not declared, a missing range is limited, but for gray, `smpte170m` and `bt470bg` are one matrix. For the matrix, the primaries, the transfer and the chroma location, "not declared" is a value of its own: what a decoder assumes is not ffmpeg's rule alone. A comparison is off when the first segment does not tell its own value.
+
+**Gray segments are compared on [the range their stream and pictures declare](../../ffmpeg/README.md#sources-that-are-converted)**, where "not declared" is a value of its own too: ffmpeg reads such gray as full range. Limited and undeclared segments taken together would come out with two contrasts, and nothing would tell. Reading the undeclared ones as the others is a guess, so the directory is refused and the message says how to declare the range. Segments read alike whose containers declare two ranges are refused too, as other segments are.
 
 **Read on the first segment alone, on purpose**: the VMAF model, the probe of the picture size, the matrix of an RGB conversion. They read only what the comparison holds equal.
 
@@ -135,7 +137,7 @@ The packets have their own list of rejected ways, in the comment of `probePreSpl
 
 ### The segments sptenc converts
 
-RGB segments get a master each, and so does every segment of a directory holding a 4:4:4 one (`writeSegmentsMasters`, its reasons in its comment). Upscaling the segments of a split, which upscalers deliver in RGB, is what these directories are for. The search and the final VMAF then work on the masters. An RGB directory mixing pixel formats is refused all the same.
+RGB segments get a master each, and so does every segment of a directory holding a 4:4:4 one, and gray segments in limited range (`writeSegmentsMasters`, its reasons in its comment). Upscaling the segments of a split, which upscalers deliver in RGB, is what these directories are for. The search and the final VMAF then work on the masters. An RGB directory mixing pixel formats is refused all the same.
 
 ### Frames compared with the original
 
@@ -178,7 +180,7 @@ Limits:
 
 The output has one video track, which declares what the first file declares. A file that differs is **refused, before anything is written, both files named**, since the first one can be the odd one. Merged all the same, such files give a status 0 and wrong colours, corrupt pictures or a video lost, depending on the property ([figures](../../BENCHMARKS.md#files-of-a-concat-differing-in-a-property)).
 
-`concatSameDeclarations` compares each file with the first, in this order: the index of the video stream, the codec, the picture size, the pixel format, the range, the matrix, the primaries, the transfer, [the chroma location](../../BENCHMARKS.md#files-of-a-concat-declaring-another-chroma-location), the HDR metadata of PQ files, the frame rate, the time base. Equivalent labels count as equal, as for [pre-split directories](#files-that-go-together).
+`concatSameDeclarations` compares each file with the first, in this order: the index of the video stream, the codec, the picture size, the pixel format, the range, the matrix, the primaries, the transfer, [the chroma location](../../BENCHMARKS.md#files-of-a-concat-declaring-another-chroma-location), the HDR metadata of PQ files, the frame rate, the time base. Equivalent labels count as equal, and gray files are compared on the range their stream and pictures declare (`concatGrayDifference`), as for [pre-split directories](#files-that-go-together).
 
 - **The index comes first**: the demuxer matches the streams by index, so a file holding its audio first would have it written as video, and nothing else compared would mean anything.
 - **The HDR metadata are what the pictures decode as**: the mastering display and the light level of the first frame, those of the stream where it has none, and the Dolby Vision record. The RPUs and the HDR10+ messages travel with each packet, and are not compared.
@@ -423,6 +425,7 @@ Rejected: a process group of its own for the child, which Ctrl+C in a terminal w
 - **The distorted video is scored as it is decoded**: it is the one judged. The reference is brought to its range, matrix, primaries and transfer, where both files declare them and they differ.
 - **The primaries and the transfer are converted as an indication**: tools do not convert them alike.
 - **A value only one file declares is not guessed**: the pictures are compared as they are.
+- **A gray file is read in limited range when its stream and its first frame both say so**, in full range otherwise, and a pair of which one declares the limited range and the other none is warned of as two ranges.
 - **The chroma location is not converted**, only said: ffmpeg's builds do not convert it alike. Where sptenc subsamples a file itself, an RGB or a 4:4:4 one, it does it at the location the other declares (`subsampleChromaLocation`).
 
 **HDR.** Two PQ files are scored with an HDR model, which converts each from the colours it declares; a value one does not declare is taken from the other, and refused when neither declares it. One of the two can declare no transfer at all. A PQ file against an SDR one, and HLG files, are scored with an SDR model and warned of: `vmaf` gates nothing, and comparing two files is what it is asked. For the same reason a model forced on the other family is a warning here, where `encode` refuses it.

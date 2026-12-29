@@ -197,7 +197,8 @@ func createMaster(ctx context.Context, inputFilePath, outputFile string, debug b
 // FFV1 master already cut at the scenes, into outputDir: the very segments createMaster then
 // Segment give, same packets and same timestamps (see ffmpeg.TestFFV1VideoMasterSegments),
 // without the master ever being on disk whole. Both with the hardware decoder of decoderCfg, and
-// an RGB source converted to YUV with the matrix rgbToYUV (see sourceYUVMatrix). dropped is printed
+// an RGB source converted to YUV with the matrix rgbToYUV (see sourceYUVMatrix); grayRange is the range of
+// a gray source where the caller has read it (see ffmpeg.ReadGrayRange). dropped is printed
 // once the frames are counted, as createMaster prints it. counted is the source's video as
 // counted, the timestamps of its frames kept when asked (timestamps, see countMasterFrames).
 //
@@ -238,7 +239,7 @@ func createMaster(ctx context.Context, inputFilePath, outputFile string, debug b
 // values known before the search's first encode. The measure must have seen every frame counted,
 // or the run fails.
 func createMasterSegments(ctx context.Context, inputFilePath, outputDir string, scenes []ffmpeg.Scene, debug bool,
-	decoderCfg ffmpeg.HWDecoderConfig, rgbToYUV ffmpeg.YUVMatrix, dropped string, timestamps bool, light *lightLevelPlan) (
+	decoderCfg ffmpeg.HWDecoderConfig, rgbToYUV ffmpeg.YUVMatrix, grayRange ffmpeg.GrayRange, dropped string, timestamps bool, light *lightLevelPlan) (
 	totalFrames int, counted *ffmpeg.FFProbeBinaryStream, err error) {
 	if totalFrames, _, counted, err = countMasterFrames(ctx, inputFilePath, debug, decoderCfg, timestamps); err != nil {
 		return
@@ -248,6 +249,7 @@ func createMasterSegments(ctx context.Context, inputFilePath, outputDir string, 
 	}
 	masterConfig := decoderCfg.ToFFV1MasterConfig()
 	masterConfig.RGBToYUV = rgbToYUV
+	masterConfig.GrayRange = grayRange
 	masterConfig.SegmentsDir = outputDir
 	masterConfig.ScenesFrames = scenesFrames(scenes)
 	var measure *lightlevel.Measure
@@ -302,8 +304,9 @@ func createMasterSegments(ctx context.Context, inputFilePath, outputDir string, 
 
 // writeSegmentsMasters writes the master of every segment of a pre-split directory into outputDir,
 // for the segments sptenc must convert itself: RGB ones, converted to YUV with the matrix rgbToYUV
-// (see sourceYUVMatrix), and full chroma YUV ones, subsampled to 4:2:0 (see
-// ffmpeg.FullChromaToMasterFilter, rgbToYUV empty). It returns their paths, named as
+// (see sourceYUVMatrix), full chroma YUV ones, subsampled to 4:2:0 (see
+// ffmpeg.FullChromaToMasterFilter), and gray ones in limited range (grayRange), their luma kept (see
+// ffmpeg.LimitedGrayToMasterFilter), rgbToYUV empty for both. It returns their paths, named as
 // createMasterSegments names the segments of a source: the segments the search and the final VMAF
 // work on. durations are those of the segments, for the progress.
 //
@@ -315,7 +318,8 @@ func createMasterSegments(ctx context.Context, inputFilePath, outputDir string, 
 // each encoder converted RGB ones its own way, with BT.601's matrix (measured with libx265 and
 // hevc_nvenc), into an output declaring no matrix, whose colors shift when read with BT.709's.
 // Splitting a source, upscaling its segments, which upscalers deliver in RGB, then encoding them, is
-// a workflow pre-split directories are made for: their segments get the master a source gets.
+// a workflow pre-split directories are made for: their segments get the master a source gets. Limited
+// range gray ones do too: every encoder would convert them as full range ones.
 //
 // # WHY NOT CONVERT AT EVERY STEP
 //
@@ -331,7 +335,7 @@ func createMasterSegments(ctx context.Context, inputFilePath, outputDir string, 
 //   - The 4:2:0 segments of a directory holding full chroma ones get a master too: their pictures
 //     are kept as they are.
 func writeSegmentsMasters(ctx context.Context, segmentsPaths []string, durations []time.Duration, outputDir string,
-	rgbToYUV ffmpeg.YUVMatrix, debug bool) (masters []string, err error) {
+	rgbToYUV ffmpeg.YUVMatrix, grayRange ffmpeg.GrayRange, debug bool) (masters []string, err error) {
 	mastersNoun, segmentsNoun := "masters", "segments"
 	if len(segmentsPaths) == 1 {
 		mastersNoun, segmentsNoun = "master", "segment"
@@ -342,7 +346,7 @@ func writeSegmentsMasters(ctx context.Context, segmentsPaths []string, durations
 	for i := range segmentsPaths {
 		masters[i] = filepath.Join(outputDir, fmt.Sprintf(ffmpeg.SegmentOutputFormat, i))
 	}
-	if err = liveSegmentsMasters(ctx, segmentsPaths, masters, durations, rgbToYUV, debug); err != nil {
+	if err = liveSegmentsMasters(ctx, segmentsPaths, masters, durations, rgbToYUV, grayRange, debug); err != nil {
 		return nil, fmt.Errorf("failed to write the masters of the segments: %w", err)
 	}
 	var size int64

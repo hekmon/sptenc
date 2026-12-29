@@ -1,6 +1,11 @@
 package ffmpeg
 
-import "strings"
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+)
 
 // YUVMatrix names the matrix an RGB source is converted to YUV with, as ffprobe names the matrix
 // a YUV stream declares (its color_space): the master declares it, and so do its encodes and the
@@ -177,6 +182,138 @@ func fullChromaSubsampleFilter(location string) string {
 	}
 	return "scale=out_chroma_loc=" + location
 }
+
+// GrayRange is the range of a gray video, which tells whether its pictures need
+// LimitedGrayToMasterFilter (see ReadGrayRange). Empty for a video that is not gray, or whose range was
+// not read yet.
+type GrayRange string
+
+// The ranges of a gray video.
+const (
+	GrayRangeLimited    GrayRange = "tv"
+	GrayRangeFull       GrayRange = "pc"
+	GrayRangeUndeclared GrayRange = "undeclared" // read by ffmpeg as full range, as GrayRangeFull is
+)
+
+// grayPixelFormats are ffprobe's names of the integer gray pixel formats up to 16 bits, with alpha or
+// not, without their byte order.
+var grayPixelFormats = []string{"gray", "gray9", "gray10", "gray12", "gray14", "gray16", "ya8", "ya16"}
+
+// IsGray reports whether ffprobe's pixel format (pix_fmt) holds gray pictures, of 8 to 16 bits, with
+// alpha or not. Black and white (monob, monow), 32-bit and float formats are not counted in: they have
+// no limited range pictures. Gray pictures in limited range must be made a master of before they are
+// encoded: see LimitedGrayToMasterFilter, WHO APPLIES IT.
+func IsGray(pixFmt string) bool {
+	return slices.Contains(grayPixelFormats, strings.TrimSuffix(strings.TrimSuffix(pixFmt, "le"), "be"))
+}
+
+// ReadGrayRange returns the range of the video of a file (path, its video stream video) when it is gray
+// (see IsGray): limited when its stream and its first decoded frame both declare that range, full when the
+// stream declares that one, or the frame of a stream declaring limited, undeclared otherwise. firstFrame
+// gives that frame (see FirstFrameSideData). It is read only where the stream declares the limited range,
+// the one case where it decides: ffmpeg reads the pictures as full range ones in every other. A video that
+// is not gray has no range here. A read ended by the cancellation of ctx returns that cancellation, one
+// that failed an error naming the file.
+//
+// Limited range pictures must be made a master of before they are encoded: see
+// LimitedGrayToMasterFilter, WHO APPLIES IT.
+//
+// # WHY THE STREAM AND THE FRAME
+//
+// The range of the stream is its container's, and each of the two can be wrong:
+//   - A full range HEVC stream in a Matroska track saying limited decodes to frames declaring pc, holding
+//     full range levels.
+//   - The frames of a MagicYUV file made by ffmpeg declare tv over full range pictures, in a track that
+//     declares pc in Matroska and nothing in AVI: its encoder never writes the range, and its decoder
+//     takes that for limited.
+//
+// Followed alone, one of them would have such pictures converted as limited range ones, and come out with
+// too much contrast. Where they disagree, the pictures are left to ffmpeg, which reads them as full range
+// ones. Limited range pictures whose container does not say so are read that way too: declaring the range
+// in the container corrects it, unless the pictures say full range, as PNG's always do. Those have to be
+// written again first, without loss in FFV1, whose pictures say what the container does.
+func ReadGrayRange(ctx context.Context, path string, video *FFProbeBinaryStream, firstFrame func(context.Context) (FFProbeFrame, error)) (GrayRange, error) {
+	switch {
+	case !IsGray(video.PixFmt):
+		return "", nil
+	case video.ColorRange == "pc":
+		return GrayRangeFull, nil
+	case video.ColorRange != "tv":
+		return GrayRangeUndeclared, nil
+	}
+	frame, err := firstFrame(ctx)
+	switch {
+	case err != nil && ctx.Err() != nil: // killed by it: the error is the kill's
+		return "", fmt.Errorf("read of the color range of %s interrupted: %w", path, context.Cause(ctx))
+	case err != nil:
+		return "", fmt.Errorf("failed to read the color range of the gray pictures of %s: %w", path, err)
+	}
+	switch frame.ColorRange {
+	case "tv":
+		return GrayRangeLimited, nil
+	case "pc":
+		return GrayRangeFull, nil
+	}
+	return GrayRangeUndeclared, nil
+}
+
+// isLimitedGray reports whether an input (path, its video as probed, nil when it could not be) holds
+// gray pictures in limited range: known is their range when the caller has read it, read otherwise
+// (see ReadGrayRange).
+func isLimitedGray(ctx context.Context, path string, video *FFProbeBinaryStream, known GrayRange, debug func(string)) (bool, error) {
+	if video == nil || !IsGray(video.PixFmt) {
+		return false, nil
+	}
+	if known == "" {
+		var err error
+		if known, err = ReadGrayRange(ctx, path, video, func(ctx context.Context) (FFProbeFrame, error) {
+			return FirstFrameSideData(ctx, FirstFrameSideDataConfig{Path: path, Debug: debug, Reading: "color range"})
+		}); err != nil {
+			return false, err
+		}
+	}
+	return known == GrayRangeLimited, nil
+}
+
+// LimitedGrayToMasterFilter converts limited range gray pictures (see GrayRange) to the YUV of the
+// master: their luma as it is, brought to 10 bits, their chroma neutral, limited range declared.
+//
+// # WHY A FILTER
+//
+// swscale reads every gray picture as a full range one, whatever it declares (it forces the range of
+// gray formats, libswscale/format.c), and converts its levels to limited range. Pictures in limited
+// range already lose contrast there: their black, 64 in 10 bits, comes out at 119, their white, 940, at
+// 869. No score tells, the reference going through the same conversion. So the pictures are:
+//
+//   - declared full range, what swscale takes them for anyway, stated so that the filter does not rest
+//     on it, and converted to full range YUV of their own bit depth, which moves no sample;
+//   - declared limited range, which they are, then brought to 10 bits between limited ranges: an exact
+//     shift up to 10 bits, a rounding above.
+//
+// # WHO APPLIES IT
+//
+// FFV1VideoMaster and VMAFCompute, by themselves. The functions of the encoders do not: given a limited
+// range gray file, they encode it as ffmpeg reads it, as full range pictures, and VMAFCompute then
+// scores the difference. Give them the master of such a file, not the file.
+//
+// # REJECTED
+//
+//   - One conversion, straight to 10 bits: between full ranges, 8-bit codes come out up to 3 too high (a
+//     white of 943). The last scale is what keeps the two apart, ffmpeg merging them without it.
+//   - Naming the range to the scale filter (in_range=tv): without effect on gray pictures.
+//   - zscale, which converts them rightly and is not in every build of ffmpeg.
+//
+// # EDGE CASES
+//
+//   - A gray video declaring no range is not one of these: ffmpeg writes full range gray, and what it
+//     writes in a container holding no range (AVI, NUT) declares none, for most codecs.
+//   - A GPU hands such pictures back as YUV (nv12, p010le) in limited range: the filter leaves their
+//     levels as they are too.
+//   - The matrix is dropped, as ffmpeg drops it from any gray picture it converts: gray looks the same
+//     under every matrix.
+const LimitedGrayToMasterFilter = "setparams=range=pc,scale=out_range=pc," +
+	"format=yuv420p|yuv420p9le|yuv420p10le|yuv420p12le|yuv420p14le|yuv420p16le," +
+	"setparams=range=tv,scale=out_chroma_loc=left,format=" + masterPixelFormat
 
 // IsYUV420 reports whether ffprobe's pixel format (pix_fmt) is a planar YUV 4:2:0 one, the format of
 // the master and of every encode.

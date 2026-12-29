@@ -59,6 +59,9 @@
 //   - The video it reads is the first one that is not a cover (FFProbeStats.VideoTrackSkippingCovers).
 //   - An encoder function writes the video alone. The timestamps start where its input's do, or at 0
 //     with FromZero.
+//   - An encoder function takes a gray file in limited range for a full range one, and its encode comes
+//     out with less contrast: give it the master FFV1VideoMaster writes, which keeps the levels, as
+//     VMAFCompute does (see LimitedGrayToMasterFilter).
 //   - A hardware decoder that does not take the codec of the input is left out for the software one.
 //   - Existing outputs are overwritten.
 //

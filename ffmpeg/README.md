@@ -101,7 +101,7 @@ VideoToolbox refuses some of the colours ffmpeg gives it: its bitstream then dec
 
 - **The colours of the first decoded frame, not of the container.** The two can disagree, and the encoder is given the frames. If the frame can not be read, the encode fails: going on would lose colours in silence.
 - **Only what the frame declares.** The filter leaves the other fields as the encoder wrote them.
-- **No range nor matrix for RGB and gray pictures**, nor for the others that are not YUV: ffmpeg converts them to limited range, whatever they declared.
+- **No range nor matrix for RGB and gray pictures**, nor for the others that are not YUV: ffmpeg converts them to limited range, whatever they declared. Black and white ones come out at 0 and 1023, which limited range shows as black and white too.
 - **The end of `encode` checks the output of every encoder** (`verifyColorMetadata`, `cmd/sptenc`), in the track and in the bitstream. It tells of a bitstream lacking what the track declares, as when an encoder loses a colour, this one included. It warns the same way of a colour the pictures given to the encoder did not declare: an HEVC source with its colours in its container alone, a gray source declaring a matrix. The two are not told apart, and the warning is kept for both: it is true, and the manual says [what it means](../MANUAL.md#output).
 
 Rejected:
@@ -131,7 +131,23 @@ Limit: an output made without these colours and one made with them can be merged
 
 **A 4:4:4 source is subsampled once, sited on the left too** (`FullChromaToMasterFilter`): ffmpeg sites it in the center by default and declares nothing.
 
-A step that reads the source as YUV must apply the same filter, with the matrix of the run. The RGB and 4:4:4 segments of a [pre-split directory](../cmd/sptenc/README.md#pre-split-directories) get masters the same way.
+**A gray source in limited range keeps its levels, by `LimitedGrayToMasterFilter`.** swscale reads every gray picture as a full range one, whatever it declares: black comes out at 119 of 1023 instead of 64, white at 869 instead of 940. A final VMAF reading the source the same way passes ([figures](../BENCHMARKS.md#gray-sources-in-limited-range)). The filter goes through full range YUV of the source's depth, then to 10 bits. A gray source in full range, or declaring none, is left to ffmpeg, which is right for it.
+
+- **Limited range is what the stream and the first decoded frame both declare** (`ReadGrayRange`). Each can be wrong alone: a container can say limited over full range pictures, and the frames of ffmpeg's MagicYUV say limited over full range ones ([measured](../BENCHMARKS.md#the-range-of-the-container-and-of-the-pictures)). Where they disagree, ffmpeg's reading stands. The frame is read only where the stream says limited, once per file.
+- **The encoder functions do not apply the filter**: a program calling one gives it the master, not the file.
+- **No range is read as full range**: ffmpeg's own full range gray declares nothing in several containers, and nothing tells it from limited range.
+
+A step that reads the source as YUV must apply the same filter, with the matrix of the run. The RGB, 4:4:4 and limited range gray segments of a [pre-split directory](../cmd/sptenc/README.md#pre-split-directories) get masters the same way.
+
+Rejected for gray:
+
+- **Refusing it.** The source says what it is, so the right pictures are known.
+- **Following the container alone, or the pictures alone**: full range pictures would come out with too much contrast, of the kinds above. Nor is a codec named: the rule holds for the next one.
+- **The filter in every encoder function.** The master is where the other sources are converted, once, and the hardware encoders have chains of their own.
+- **One conversion straight to 10 bits**: 8-bit codes come out up to 3 too high.
+- **`in_range=tv` on the scale filter**: without effect on gray pictures.
+- **zscale**: right, but not every ffmpeg has it.
+- **Declaring the source's matrix on the master**, to spare the warning at the end of `encode`: gray looks the same under every matrix, and the filter would depend on the source for a line the [manual](../MANUAL.md#output) explains.
 
 Rejected for RGB:
 
@@ -314,8 +330,8 @@ ffmpeg converts one input of libvmaf to the matrix the other declares. Two files
 
 - **`encode` never converts colours.** Nothing in sptenc converts a YUV picture to another matrix, so an encode declaring another one is the same pictures under another label. A colour-managed comparison would score a conversion that never took place. The [`vmaf` command](../cmd/sptenc/README.md#the-vmaf-command), given files from anywhere, does convert.
 - **An RGB input must be given its matrix** (`ReferenceRGBToYUV`, `DistortedRGBToYUV`): after the relabel, ffmpeg would convert it with BT.601's.
-- **The range is left to ffmpeg**, which brings a full range source to the limited range of its encodes, with the same scores.
-- **What a hardware decoder gives is first put back in the pixel format of a software decode**, its range held (`softwarePixelFormat`). Otherwise ffmpeg converts the encode to the format of the source, 8 bits for instance, and the final score is not the one of the search ([figures](../BENCHMARKS.md#hardware-decoded-inputs-of-a-vmaf-pass)).
+- **The range is left to ffmpeg**, which brings a full range source to the limited range of its encodes, with the same scores. Not for a gray input in limited range, the reference or the distorted video: ffmpeg would stretch it, so it goes through [the filter of its master](#sources-that-are-converted).
+- **What a hardware decoder gives is first put back in the pixel format of a software decode**, its range held (`softwarePixelFormat`), but for limited range gray, which its own filter takes as the YUV a GPU gives: brought back to gray, it would be stretched. Otherwise ffmpeg converts the encode to the format of the source, 8 bits for instance, and the final score is not the one of the search ([figures](../BENCHMARKS.md#hardware-decoded-inputs-of-a-vmaf-pass)).
 
 ### Sizes that are refused
 

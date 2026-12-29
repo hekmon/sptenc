@@ -1209,9 +1209,11 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 }
 
 // probePreSplitSegments probes every segment of a pre-split directory and returns their durations,
-// and whether one holds full chroma YUV pictures (see ffmpeg.IsFullChromaYUV), which encode subsamples
-// before the search, as it converts RGB ones (see writeSegmentsMasters). Segments must all hold RGB
-// pictures, or all YUV ones: the kind of the first one is the kind of the directory. Every segment
+// and whether one holds YUV pictures encode converts before the search (converted), as it converts RGB
+// ones (see writeSegmentsMasters): full chroma ones (see ffmpeg.IsFullChromaYUV) or gray ones in
+// limited range (see ffmpeg.LimitedGrayToMasterFilter). gray is the range of gray segments, empty for
+// others (see ffmpeg.ReadGrayRange). Segments must all hold RGB pictures, or all YUV ones: the kind of
+// the first one is the kind of the directory. Every segment
 // must also hold its video stream at the index the first one holds its own at, and declare what the
 // first one declares, as the encode command requires of a pre-split directory: its video codec, its
 // picture size, its pixel format, its color range, matrix, primaries and transfer, its chroma
@@ -1219,7 +1221,7 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // segments (see segmentHDRMetadata), and its frame rate, which the search compares again with the
 // original file's. None of them may hold no video stream at all, or be
 // interlaced. Where the merge of the segments is the reference of the final VMAF (a directory of
-// YUV segments none of which holds full chroma pictures), their video packets must also all have a
+// YUV segments that are not converted), their video packets must also all have a
 // presentation timestamp, but the first segment's before its first keyframe, every segment after the
 // first start its video on a keyframe and decode alone to a frame per video packet, and the first
 // decode alone to what it decodes to stream-copied into Matroska where its MP4 edit list hides
@@ -1230,8 +1232,9 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 //
 // The comparisons are one chain, so that a directory breaking two rules is refused on the first of
 // them: per segment, no video stream, the index of its video stream, the kind of pictures (RGB or
-// YUV), the codec, the picture size, the pixel format, the color range, the matrix, the primaries,
-// the transfer, the chroma location where the pixel format subsamples the chroma, the mastering
+// YUV), the codec, the picture size, the pixel format, the color range (of gray segments, the one
+// ffmpeg.ReadGrayRange gives, a missing one a range of its own, then their containers'), the matrix, the
+// primaries, the transfer, the chroma location where the pixel format subsamples the chroma, the mastering
 // display, the content light level, Dolby Vision and HDR10+ (a directory of PQ segments), and the
 // frame rate, the scan type being read of every segment, the first one included; then, once every
 // segment declares what the first one declares, the video packets of each segment in turn, then the
@@ -1325,10 +1328,10 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // lets ffmpeg bring one into the other's label, at 26.30 dB (range) and 23.99 dB (matrix) against
 // its source where relabelled alike it is 34.26 and 36.54 dB, the order of the other thirds.
 // Equivalent labels are equal, as the rest of the code reads them: unknown and reserved mean "not
-// declared" (see declaredColors), a missing range is limited (see rangeOrLimited), smpte170m and
-// bt470bg are the same matrix (see sameMatrix). For the matrix, the primaries and the transfer "not
-// declared" stays a value of its own: what a decoder assumes for an undeclared matrix is not
-// ffmpeg's rule alone. An interlaced segment lost its flag the same way, and checkProgressive reads
+// declared" (see declaredColors), a missing range is limited (see rangeOrLimited) but for gray
+// segments, which ffmpeg then reads as full range, smpte170m and bt470bg are the same matrix (see
+// sameMatrix). For the matrix, the primaries and the transfer "not declared" stays a value of its
+// own: what a decoder assumes for an undeclared matrix is not ffmpeg's rule alone. An interlaced segment lost its flag the same way, and checkProgressive reads
 // the first segment alone, so an interlaced segment anywhere else went through where a first one is
 // refused. A segment holding no video stream reached the encoder, which failed on it, and in an RGB
 // directory it was refused as holding YUV pictures, naming the wrong reason. Nothing is decoded
@@ -1484,8 +1487,8 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // sptenc's split, every packet of which is a keyframe: none was decoded, and every one of those
 // directories completed).
 //
-// Where masters are written (RGB segments, or a directory holding a full chroma one: see
-// writeSegmentsMasters), the merge takes the masters, each written from its segment decoded alone:
+// Where masters are written (RGB segments, limited range gray ones, or a directory holding a full
+// chroma one: see writeSegmentsMasters), the merge takes the masters, each written from its segment decoded alone:
 // three directories of 4:4:4 segments, open-GOP HEVC with and without -reset_timestamps 1 and H.264
 // cut between keyframes, completed (RGB segments read in the code, not run), their frames lost
 // against the original file said before the search by the comparison with it (see
@@ -1515,7 +1518,7 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 //     timestamps were not 41 or 42 ms, which the frame count of that merge prints as an error line.
 //     The merge is read for its pictures, as with the time bases above.
 func probePreSplitSegments(ctx context.Context, segmentPaths []string, firstFrame func(context.Context) (ffmpeg.FFProbeFrame, error),
-	debug bool) (durations []time.Duration, fullChroma, headersDiffer bool, err error) {
+	debug bool) (durations []time.Duration, converted, headersDiffer bool, gray ffmpeg.GrayRange, err error) {
 	var (
 		stats       ffmpeg.FFProbeStats
 		rgb         bool                        // the kind of the first segment
@@ -1540,6 +1543,9 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, firstFram
 			rgb, first = segmentRGB, video
 			if video != nil {
 				firstColors = declaredColors(video)
+				if gray, err = ffmpeg.ReadGrayRange(ctx, path, video, firstFrame); err != nil {
+					return
+				}
 			}
 		} else {
 			var (
@@ -1550,12 +1556,18 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, firstFram
 				// comparisons before theirs have passed: a segment refused for its pixel format is
 				// not decoded
 				hdr, firstHDRData ffmpeg.HDRSideData
+				segmentGray       ffmpeg.GrayRange // its range when it is gray, read by readGray as hdr is by readHDR
 			)
+			firstFrameOf := readOnce(firstFrameSideData(path, debug))
+			readGray := sync.OnceValue(func() (readErr error) {
+				segmentGray, readErr = ffmpeg.ReadGrayRange(ctx, path, video, firstFrameOf)
+				return
+			})
 			readHDR := sync.OnceValue(func() (readErr error) {
 				if firstHDRData, readErr = firstHDR(); readErr != nil {
 					return
 				}
-				hdr, readErr = segmentHDRMetadata(ctx, path, video, firstFrameSideData(path, debug))
+				hdr, readErr = segmentHDRMetadata(ctx, path, video, firstFrameOf)
 				return
 			})
 			if video != nil && first != nil {
@@ -1599,9 +1611,28 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, firstFram
 			case first.PixFmt != "" && video.PixFmt != first.PixFmt:
 				err = fmt.Errorf("segment %s holds %s pictures where %s holds %s ones: the segments of a directory must all hold the same pixel format",
 					name, video.PixFmt, firstName, first.PixFmt)
-			// the values compared are the ranges the two segments are read in, the message the
-			// ranges they declare: a segment declaring none is not said to declare tv, and how
-			// such a segment is read is told only where one of the two is in that case
+			// gray segments, every one of the first one's pixel format by now, by the ranges of their
+			// pictures: one declaring none is read as full range, not as limited, and among limited
+			// ones, which are converted as what they are, it would come out with another contrast
+			case gray != "" && readGray() != nil:
+				err = readGray()
+			case gray != "" && segmentGray != gray:
+				read := ""
+				if segmentGray == ffmpeg.GrayRangeUndeclared || gray == ffmpeg.GrayRangeUndeclared {
+					undeclared := video
+					if gray == ffmpeg.GrayRangeUndeclared {
+						undeclared = first
+					}
+					read = ", a gray segment declaring none being read as full range (pc). " + declareGrayRange(undeclared)
+				}
+				err = fmt.Errorf("segment %s declares %s where %s declares %s: the segments of a directory must all declare the same color range%s",
+					name, describeGrayRange(segmentGray), firstName, describeGrayRange(gray), read)
+			// the ranges of the containers, those of gray segments read alike included: their pictures
+			// can declare two ranges as well, a change of range inside the merge, which the final VMAF
+			// refuses once the whole search is done (two AV1 segments of opposite labels). The values
+			// compared are the ranges the two segments are read in, the message the ranges they
+			// declare: a segment declaring none is not said to declare tv, and how such a segment is
+			// read is told only where one of the two is in that case
 			case rangeOrLimited(colors.Range) != rangeOrLimited(firstColors.Range):
 				read := ""
 				if colors.Range == "" || firstColors.Range == "" {
@@ -1648,14 +1679,14 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, firstFram
 				return
 			}
 		}
-		fullChroma = fullChroma || video != nil && ffmpeg.IsFullChromaYUV(video.PixFmt)
+		converted = converted || video != nil && ffmpeg.IsFullChromaYUV(video.PixFmt) || gray == ffmpeg.GrayRangeLimited
 		durations[i] = stats.Format.Duration
 	}
 	// The video packets of the segments, once every segment declares what the first one declares,
-	// where their merge is the reference of the final VMAF: RGB and full chroma segments get masters,
+	// where their merge is the reference of the final VMAF: the segments sptenc converts get masters,
 	// which that merge takes in their place (see writeSegmentsMasters and WHY THE VIDEO PACKETS ARE
 	// READ, WHERE THE SEGMENTS ARE MERGED)
-	if first != nil && !rgb && !fullChroma {
+	if first != nil && !rgb && !converted {
 		if err = segmentsPacketsRefusal(ctx, segmentPaths, first.CodecName, debug); err == nil {
 			// that merge decodes with the first segment's codec headers (see codecHeadersRefusal)
 			headersDiffer, err = codecHeadersRefusal(ctx, segmentPaths, first.CodecName, "segment",
@@ -1663,6 +1694,26 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, firstFram
 		}
 	}
 	return
+}
+
+// describeGrayRange names the range of gray pictures as a sentence says what they declare.
+func describeGrayRange(gray ffmpeg.GrayRange) string {
+	if gray == ffmpeg.GrayRangeUndeclared {
+		return "no color range"
+	}
+	return describeColor("color range", string(gray))
+}
+
+// declareGrayRange tells how to declare the range of the gray pictures of a video declaring none: the
+// limited one, the full one being the value in brackets. From a container other than Matroska, by a copy
+// into Matroska: ffmpeg 9.1 writes no range in an MP4 given -color_range alone. A copy of the video and the
+// audio: Matroska refuses the subtitles of an MP4, and a cover listed first would become the video of the
+// copy. It states the frame rate the video declares: ffmpeg's Matroska muxer writes the average one
+// otherwise, 10000/417 or 25000/1043 for MP4 files of 50 frames at 24000/1001 whose times were rounded to
+// the millisecond, and the copies of a directory are then refused for rates that differ.
+func declareGrayRange(video *ffmpeg.FFProbeBinaryStream) string {
+	return "Declare the range of its pictures in the file declaring none, limited or full: mkvpropedit in.mkv --edit track:v1 --set color-range=1 (2 for full) in Matroska, ffmpeg -i in.mp4 -map 0:V -map \"0:a?\" -c copy -r " +
+		video.RFrameRate + " -color_range tv out.mkv (pc for full) from another container"
 }
 
 // segmentsPacketsRefusal reads the video packets of every segment of a pre-split directory, whose
@@ -2245,7 +2296,7 @@ type chromaExpectation struct {
 // outputChromaLocation returns the chroma location the pictures of the output of encode are sited
 // at, which it must declare, and where it comes from: the left for pictures sptenc subsampled
 // itself (converted: an RGB or full chroma source, or the masters of the segments of a directory
-// holding such pictures, see ffmpeg.FullChromaToMasterFilter); the location a 4:2:0 YUV source (the
+// sptenc converts, see ffmpeg.FullChromaToMasterFilter); the location a 4:2:0 YUV source (the
 // file, or the first segment of a directory) declares, its chroma not resampled on its way (see
 // ffmpeg.EncodeChromaLocation); otherwise the location the first input of the encodes declares
 // (firstInput, probed: the master of a 4:2:2 file, converted to 4:2:0 by ffmpeg, which sites its

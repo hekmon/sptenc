@@ -67,6 +67,8 @@ type AV1LibaomEncodeQPConfig struct {
 // This is a CPU-based software encoder, too slow for the iterative search of sptenc: the CLI does
 // not offer it, each segment being encoded several times there. Its files were not measured against
 // the other AV1 encoders.
+// A gray input in limited range is encoded as full range pictures, wrongly: give its master (see
+// LimitedGrayToMasterFilter, WHO APPLIES IT).
 func AV1LibaomEncodeQP(ctx context.Context, config AV1LibaomEncodeQPConfig) (err error) {
 	// Validate inputs
 	if config.Input == "" {
@@ -249,6 +251,8 @@ type AV1SVTAV1EncodeQPConfig struct {
 // AV1SVTAV1EncodeQP encodes a video file to AV1 using the SVT-AV1 encoder via FFmpeg.
 // This is a CPU-based software encoder, dramatically faster than libaom at comparable
 // compression: recommended for production and per-scene quality loop iteration.
+// A gray input in limited range is encoded as full range pictures, wrongly: give its master (see
+// LimitedGrayToMasterFilter, WHO APPLIES IT).
 func AV1SVTAV1EncodeQP(ctx context.Context, config AV1SVTAV1EncodeQPConfig) (err error) {
 	// Validate inputs
 	if config.Input == "" {
@@ -407,6 +411,8 @@ type AV1NVEncEncodeQPConfig struct {
 }
 
 // AV1NVEncEncodeQP encodes a video file to AV1 using the NVIDIA NVENC hardware encoder via FFmpeg.
+// A gray input in limited range is encoded as full range pictures, wrongly: give its master (see
+// LimitedGrayToMasterFilter, WHO APPLIES IT).
 func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err error) {
 	// Validate inputs
 	if config.Input == "" {
@@ -606,6 +612,8 @@ type AV1VAAPIEncodeQPConfig struct {
 
 // AV1VAAPIEncodeQP encodes a video file to AV1 using the VA-API hardware encoder via FFmpeg.
 // WARNING: currently untested
+// A gray input in limited range is encoded as full range pictures, wrongly: give its master (see
+// LimitedGrayToMasterFilter, WHO APPLIES IT).
 func AV1VAAPIEncodeQP(ctx context.Context, config AV1VAAPIEncodeQPConfig) (err error) {
 	// Validate inputs
 	if config.Input == "" {

@@ -370,7 +370,7 @@ func TestMasterRefusesAMeasureOfOtherFrames(t *testing.T) {
 	if err = os.Mkdir(segments, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	frames, _, err := createMasterSegments(ctx, source, segments, nil, false, ffmpeg.HWDecoderConfig{}, "", "", false, &plan)
+	frames, _, err := createMasterSegments(ctx, source, segments, nil, false, ffmpeg.HWDecoderConfig{}, "", "", "", false, &plan)
 	const want = "the content light level was measured on 24 frames where the source holds 12"
 	if err == nil || err.Error() != want {
 		t.Fatalf("want the error %q, got %v (%d frames, %+v)", want, err, frames, plan.result)

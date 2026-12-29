@@ -191,6 +191,7 @@ func liveFFV1Master(ctx context.Context, inputFilePath, finalFile string, nbFram
 	config := ffmpeg.FFV1VideoMasterConfig{
 		InputFilePath:   inputFilePath,
 		RGBToYUV:        masterConfig.RGBToYUV,
+		GrayRange:       masterConfig.GrayRange,
 		OutputFilePath:  finalFile,
 		SegmentsDir:     masterConfig.SegmentsDir,
 		ScenesFrames:    masterConfig.ScenesFrames,
@@ -226,7 +227,7 @@ func liveFFV1Master(ctx context.Context, inputFilePath, finalFile string, nbFram
 // liveSegmentsMasters writes the master of every segment of a pre-split directory (see
 // writeSegmentsMasters), one after the other, with one bar over their total duration.
 func liveSegmentsMasters(ctx context.Context, segments, masters []string, durations []time.Duration,
-	rgbToYUV ffmpeg.YUVMatrix, debug bool) (err error) {
+	rgbToYUV ffmpeg.YUVMatrix, grayRange ffmpeg.GrayRange, debug bool) (err error) {
 	var total time.Duration
 	for _, duration := range durations {
 		total += duration
@@ -255,6 +256,7 @@ func liveSegmentsMasters(ctx context.Context, segments, masters []string, durati
 		if err = ffmpeg.FFV1VideoMaster(ctx, ffmpeg.FFV1VideoMasterConfig{
 			InputFilePath:  segments[current],
 			RGBToYUV:       rgbToYUV,
+			GrayRange:      grayRange,
 			OutputFilePath: masters[current],
 			Debug: func(s string) {
 				if debug {
@@ -1200,12 +1202,14 @@ func liveConcat(ctx context.Context, workingDir, outputFile string, segments []s
 // pass of its own (see ffmpeg.VMAFCompute), the progress bar running once per pass. It is used by
 // the encode pipeline as the last quality-check step. Both files are decoded by dec when their codec allows
 // it (software decode otherwise). An RGB source is converted to YUV with sourceRGBToYUV, as its
-// master was (see ffmpeg.VMAFComputeConfig.ReferenceRGBToYUV).
+// master was (see ffmpeg.VMAFComputeConfig.ReferenceRGBToYUV), and so is a gray one in limited range,
+// told by grayRange (see ffmpeg.VMAFComputeConfig.ReferenceGrayRange).
 func liveFinalVMAF(ctx context.Context, source, distorted string, videoStream *ffmpeg.FFProbeBinaryStream, totalFrames int,
-	sourceRGBToYUV ffmpeg.YUVMatrix, setup vmafSetup, debug bool, dec ffmpeg.HWDecoderConfig, sourceInSoftware bool) (summary ffmpeg.VMAFSummary, err error) {
+	sourceRGBToYUV ffmpeg.YUVMatrix, grayRange ffmpeg.GrayRange, setup vmafSetup, debug bool, dec ffmpeg.HWDecoderConfig, sourceInSoftware bool) (summary ffmpeg.VMAFSummary, err error) {
 	report, err := liveVMAF(ctx, ffmpeg.VMAFComputeConfig{
 		ReferencePath:       source,
 		ReferenceRGBToYUV:   sourceRGBToYUV,
+		ReferenceGrayRange:  grayRange,
 		DistortedPath:       distorted,
 		InputFrameRate:      videoStream.RFrameRate,
 		NbFrames:            totalFrames,

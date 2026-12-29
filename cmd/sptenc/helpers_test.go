@@ -2517,7 +2517,7 @@ func TestPlanVMAFColors(t *testing.T) {
 				if model == "" {
 					model = ffmpeg.VMAFModelFHD
 				}
-				plan, err = planVMAFColors(cmd, &out, tc.reference, tc.distorted, model, tc.hdrModel, !tc.noBanding)
+				plan, err = planVMAFColors(cmd, &out, tc.reference, tc.distorted, model, tc.hdrModel, !tc.noBanding, grayRanges{})
 				return
 			},
 		}
@@ -2587,8 +2587,8 @@ func TestPlanVMAFColors(t *testing.T) {
 // probeSegments is probePreSplitSegments as encode calls it: the first segment's first frame read
 // once (see readOnce).
 func probeSegments(ctx context.Context, segments []string) ([]time.Duration, bool, error) {
-	durations, fullChroma, _, err := probePreSplitSegments(ctx, segments, readOnce(firstFrameSideData(segments[0], false)), false)
-	return durations, fullChroma, err
+	durations, converted, _, _, err := probePreSplitSegments(ctx, segments, readOnce(firstFrameSideData(segments[0], false)), false)
+	return durations, converted, err
 }
 
 // TestPQFiles checks which pairs of transfers the vmaf command scores as PQ files, with the HDR model
@@ -2678,7 +2678,7 @@ func TestSayBandingNotPQ(t *testing.T) {
 		var plan vmafColors
 		cmd := &cli.Command{Name: "test", Flags: []cli.Flag{rgbMatrixFlag("")},
 			Action: func(ctx context.Context, cmd *cli.Command) (err error) {
-				plan, err = planVMAFColors(cmd, io.Discard, tc.reference, tc.distorted, ffmpeg.VMAFModelHDRFHD, true, false)
+				plan, err = planVMAFColors(cmd, io.Discard, tc.reference, tc.distorted, ffmpeg.VMAFModelHDRFHD, true, false, grayRanges{})
 				return
 			}}
 		if err := cmd.Run(context.Background(), []string{"test"}); err != nil {
@@ -2761,7 +2761,7 @@ func TestWriteSegmentsMasters(t *testing.T) {
 		t.Fatal(err)
 	}
 	masters, err := writeSegmentsMasters(ctx, segments, []time.Duration{500 * time.Millisecond, 500 * time.Millisecond}, out,
-		ffmpeg.YUVMatrixBT709, false)
+		ffmpeg.YUVMatrixBT709, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2785,7 +2785,7 @@ func TestWriteSegmentsMasters(t *testing.T) {
 		t.Fatal(err)
 	}
 	masters, err = writeSegmentsMasters(ctx, []string{testSegment(t, ctx, dir, "upscaled_c.mkv", "yuv444p10le")},
-		[]time.Duration{500 * time.Millisecond}, full, "", false)
+		[]time.Duration{500 * time.Millisecond}, full, "", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}

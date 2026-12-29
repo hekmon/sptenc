@@ -45,7 +45,11 @@ type EncoderAdapter struct {
 	// none, nil to leave the encoders what their input declares. Read by libx265, hevc_nvenc and
 	// libsvtav1, the encoders a PQ source is taken with.
 	ContentLight *ffmpeg.LightLevel
-	VMAFModel    ffmpeg.VMAFModel
+	// SegmentsGrayRange is the range of the segments when they are gray (see ffmpeg.ReadGrayRange), read
+	// once for all of them. Empty, every VMAF pass on a gray segment may read its first frame again. The
+	// encoders do not read it: they take gray pictures as full range ones.
+	SegmentsGrayRange ffmpeg.GrayRange
+	VMAFModel         ffmpeg.VMAFModel
 	// VMAFModelCAMBI tells whether the model feeds on CAMBI (see ffmpeg.VMAFCAMBIProbe), and
 	// VMAFScore which of its scores the thresholds gate (see ffmpeg.VMAFScore): fidelity, which
 	// is the only score of a model without CAMBI.
@@ -223,21 +227,22 @@ func (e *EncoderAdapter) ComputeVMAF(ctx context.Context, reference, distorted s
 		reportPath = distorted + "_banding.json"
 	}
 	report, err := ffmpeg.VMAFCompute(ctx, ffmpeg.VMAFComputeConfig{
-		ReferencePath:     reference,
-		DistortedPath:     distorted,
-		InputFrameRate:    stream.RFrameRate,
-		NbFrames:          stream.NbReadFrames,
-		ReportPath:        reportPath,
-		Model:             e.VMAFModel,
-		ModelCAMBI:        e.VMAFModelCAMBI,
-		Measures:          passMeasures,
-		HDRModel:          e.VMAFHDRModel,
-		BandingPQ:         e.VMAFBandingPQ,
-		Relabel:           e.VMAFRelabel,
-		HWDecoderConfig:   e.HWDecoder,
-		Debug:             debug,
-		RuntimeError:      runtimeError,
-		FFMPEGStatsReport: adaptProgress(progress),
+		ReferencePath:      reference,
+		ReferenceGrayRange: e.SegmentsGrayRange,
+		DistortedPath:      distorted,
+		InputFrameRate:     stream.RFrameRate,
+		NbFrames:           stream.NbReadFrames,
+		ReportPath:         reportPath,
+		Model:              e.VMAFModel,
+		ModelCAMBI:         e.VMAFModelCAMBI,
+		Measures:           passMeasures,
+		HDRModel:           e.VMAFHDRModel,
+		BandingPQ:          e.VMAFBandingPQ,
+		Relabel:            e.VMAFRelabel,
+		HWDecoderConfig:    e.HWDecoder,
+		Debug:              debug,
+		RuntimeError:       runtimeError,
+		FFMPEGStatsReport:  adaptProgress(progress),
 	})
 	if err != nil {
 		return

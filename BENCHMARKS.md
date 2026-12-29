@@ -48,6 +48,7 @@ The measurements behind the quality, banding, search time, file size and disk sp
 44. [An HDR source through the SDR models](#an-hdr-source-through-the-sdr-models)
 45. [Chroma locations](#chroma-locations)
 46. [The colours VideoToolbox writes](#the-colours-videotoolbox-writes)
+47. [Gray sources in limited range](#gray-sources-in-limited-range)
 
 ## Setup
 
@@ -2896,10 +2897,89 @@ One clip per value: `testsrc2`, 320x192, 24 fps, `yuv420p10le`, lossless, declar
 
 ### RGB and gray inputs
 
-A frame of each software pixel format of ffmpeg 9.1, declaring `pc` and `bt709`, through `format=p010le`. 50 of the 253 formats could not be made or converted. Of the 203 others, the 118 YUV ones kept both. The 85 RGB, palette, gray, black and white and XYZ ones came out declaring neither, and the encodes of a full range RGB clip and of a full range gray one declare limited range. So the filter is given neither the range nor the matrix for them.
+A frame of each software pixel format of ffmpeg 9.1, declaring `pc` and `bt709`, through `format=p010le`. 50 of the 253 formats could not be made or converted. Of the 203 others, the 118 YUV ones kept both. The 85 RGB, palette, gray, black and white and XYZ ones came out declaring neither, and the encodes of a full range RGB clip and of a full range gray one declare limited range. The black and white ones (`monob`, `monow`) came out at 0 and 1023, the two ends of the 10 bits, and the others in limited range. So the filter is given neither the range nor the matrix for them.
 
 ### A merge of both kinds
 
 The two outputs of the `fcc` file above, the one with the colours in its bitstream first, merged by ffmpeg's concat demuxer (`-c copy`, 192 frames), decoded by ffmpeg's command line and compared frame by frame with the outputs alone: the 96 frames of the second part differ, ffmpeg reconfiguring its filters and converting them, where the bitstream goes from `fcc` to unspecified. With `-reinit_filter 0`, none differs. In the other order, none differs either way.
 
 **What it does not settle.** One chip, one version of macOS and one of ffmpeg: what VideoToolbox accepts can change with each. Each value was tried with the others at BT.709, on synthetic pictures. Only ffmpeg read the outputs, no other player. `hevc_nvenc`, `av1_nvenc`, the VA-API encoders and `hevc_d3d12va` were not run.
+
+## Gray sources in limited range
+
+On 2026-12-28, on the machine of [The colours VideoToolbox writes](#the-colours-videotoolbox-writes), with the same two builds of ffmpeg: Homebrew's 9.1 and the master build `N-131011-gd65878e7c9`. Every figure below is the same with both. What becomes of a gray source in limited range whose container and pictures declare it, with the conversion ffmpeg picks alone, then with the filter sptenc gives it (`LimitedGrayToMasterFilter`).
+
+### The conversion, every code
+
+Every code of each depth, in a picture declaring limited range (`setparams=range=tv`), converted to `yuv420p10le`. Black and white are the codes 16 and 235 of 8 bits and theirs in the other depths, which must come out at 64 and 940. The error is the largest over all the codes, against the code brought to 10 bits by a division or a multiplication, in codes of 1023.
+
+| Filter | Black, white from 8 bits | Error, 8 bits | 9 bits | 10 bits | 12 bits | 14 bits | 16 bits |
+|---|---|---|---|---|---|---|---|
+| ffmpeg's own: `format=yuv420p10le` | 119, 869 | 83 | 83 | 83 | 83.5 | 83.6 | 83.6 |
+| The range named: `scale=in_range=tv` | 119, 869 | 83 | 83 | 83 | 83.5 | 83.6 | 83.6 |
+| Full range declared, straight to 10 bits | 64, 943 | 3 | 1 | 0 | 1.25 | 1.81 | 1.89 |
+| **The same through YUV of the source's depth: sptenc's** | 64, 940 | 0 | 0 | 0 | 0.75 | 0.94 | 0.98 |
+| `zscale=rin=tv:r=tv`, the master build alone | 64, 940 | 0 | 0 | 0 | no picture | no picture | no picture |
+
+The chroma is 512 everywhere. Homebrew's ffmpeg has no `zscale`, and the command given to the master build failed above 10 bits, which was not looked into.
+
+### Masters and encodes
+
+A clip of 12 frames, 320x192, of five flat bars at the 8-bit codes 16, 70, 124, 178 and 235, in FFV1. Brought to 10 bits, they are 64, 280, 496, 712 and 940. Mean luma of the middle of each bar, sptenc built from commit `1f2b23d`, then with the filter:
+
+| Written by | Without | With |
+|---|---|---|
+| `master`, from `gray`, `gray10le`, `gray12le`, `gray16le` and `ya8` | 119, 304, 489, 674, 869 | 64, 280, 496, 712, 940 |
+| `master`, from the same clip declaring full range, or none | 119, 304, 489, 674, 869 | the same as without |
+| `encode` with `libx265` | 120, 304, 488, 676, 868 | 62, 282, 497, 712, 942 |
+| `encode` with `libsvtav1` | 120.7, 303, 487.4, 672.4, 868 | 64, 279, 495, 711, 939 |
+| `encode` with `hevc_videotoolbox` | 121, 305.8, 490.6, 675.2, 870 | 65.1, 279, 495, 711, 941 |
+
+`encode` was run on the 8-bit file and on a pre-split directory of two copies of it, at the default thresholds: the levels are the same.
+
+### The range of the container and of the pictures
+
+ffprobe's range of the stream and of the first decoded frame. First, for gray pictures ffmpeg writes itself, 0.1 s of `testsrc2` at 64x64 in `gray`, `gray10le` and `ya8`, given as full range ones (`setparams=range=pc`), by codec and container:
+
+| Codec | Matroska: stream, frame | MP4, MOV, AVI, NUT: stream, frame |
+|---|---|---|
+| FFV1, FFVHuff, JPEG 2000, JPEG-LS, raw video | `pc`, `pc` | none, none |
+| HEVC (`libx265`), AV1 (`libaom-av1`, the master build), PNG | `pc`, `pc` | `pc`, `pc` |
+| MagicYUV | `pc`, `tv` | none, `tv` |
+
+A codec is counted in the containers it could be written to. MagicYUV's frames say `tv` whatever the pictures are.
+
+Then the same bars, black at 0 and white at 255 for the full range ones, through `master` of commit `1f2b23d` and through the one that reads both ranges:
+
+| Pictures | Stream, frame | At `1f2b23d` | Now |
+|---|---|---|---|
+| Full range, MagicYUV, Matroska | `pc`, `tv` | 64, 304, 489, 674, 937 | the same pictures |
+| Full range, MagicYUV, AVI | none, `tv` | 64, 304, 489, 674, 937 | the same pictures |
+| Full range, HEVC | `tv`, `pc` | 64, 304, 489, 674, 937 | the same pictures |
+| Limited range, HEVC | `pc`, `tv` | 119, 304, 489, 674, 869 | the same pictures |
+| Limited range, MagicYUV | `tv`, `tv` | 119, 304, 489, 674, 869 | 64, 280, 496, 712, 940 |
+
+- The pictures are compared by the checksum of the decoded master. `encode` with `libx265` gives the same scores too, 93.96 for the first three and 93.23 for the fourth.
+- **Following the frame alone**, the first two came out at 0, 280, 496, 712 and 1020: black and white out of the limited range. Following the stream alone, the third would.
+- The fourth is limited range gray read as full range, its container saying so: the wrong label has to be corrected there.
+
+### What VMAF says of it
+
+Harmonic mean of fidelity. "The right conversion" is the clip converted by the filter, whose levels are those of the source.
+
+| Reference | Distorted video | Without | With |
+|---|---|---|---|
+| The source, as `encode` scores it | the output of `libx265` | 93.23 | 93.65 |
+| | of `libsvtav1` | 99.52 | 99.88 |
+| | of `hevc_videotoolbox` | 93.36 | 95.21 |
+| The right conversion | the output of `libx265` | **68.88** | 93.65 |
+| | of `libsvtav1` | **74.39** | 99.88 |
+| | of `hevc_videotoolbox` | **68.92** | 95.21 |
+| The source | the right conversion | 94.39 | 100 |
+| The right conversion | the source | 75.10 | 100 |
+
+- **Without the filter the score passes on wrong pictures**: the source goes through the conversion of its encode.
+- **A clip declaring limited range against the same one declaring none**, with `vmaf`: 100 without a word before, 75.10 with the first as the reference and 94.39 the other way round now, with a warning. ffmpeg reads the second as full range, so the two do not show the same levels.
+- **A full range gray clip declaring BT.709 against its own conversion declaring `smpte170m`**, with `vmaf`, which converts the matrix of the reference: 89.71 when the filter converting it is told full range, 100 when it is told limited range. ffmpeg has already converted the picture to limited range by then.
+
+**What it does not settle.** Flat synthetic bars, 12 frames, one machine. The pictures a GPU decoder gives for gray were not read: the filter was run on `nv12` and `p010le` pictures made by ffmpeg. `hevc_nvenc`, `av1_nvenc`, the VA-API encoders and `hevc_d3d12va` were not run.

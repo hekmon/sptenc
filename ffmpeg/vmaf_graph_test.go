@@ -77,6 +77,16 @@ var vmafComputeGraphCases = []struct {
 		graph: `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=colorspace=unknown:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,scale=out_color_matrix=bt709:out_range=tv:out_chroma_loc=left,format=yuv420p10le,colorspace=ispace=bt709:irange=tv:iprimaries=bt709:itrc=bt709:space=smpte170m:range=tv:primaries=smpte170m:trc=smpte170m,setparams=colorspace=unknown:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
 	},
 	{
+		// limited range gray inputs decoded by hardware: converted by their filter, and not brought back to
+		// gray first, then the colours of the reference
+		name:      "limited range gray, hardware decode and colour filter",
+		distorted: vmafInput{repack: "format=pix_fmts=gray:color_ranges=tv", limitedGray: true},
+		reference: vmafInput{repack: "format=pix_fmts=gray10le:color_ranges=tv", limitedGray: true,
+			color: "colorspace=ispace=bt709:irange=tv:iprimaries=bt709:itrc=bt709:space=smpte170m:range=tv:primaries=bt709:trc=bt709"},
+		pass:  vmafPass{model: VMAFModelFHD, modelCAMBI: true, measures: VMAFMeasures{Fidelity: true}},
+		graph: `[0:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=range=pc,scale=out_range=pc,format=yuv420p|yuv420p9le|yuv420p10le|yuv420p12le|yuv420p14le|yuv420p16le,setparams=range=tv,scale=out_chroma_loc=left,format=yuv420p10le,setparams=colorspace=unknown:chroma_location=unspecified[distorted];[1:V:0]setpts=PTS-STARTPTS,setparams=colorspace=unknown,setparams=range=pc,scale=out_range=pc,format=yuv420p|yuv420p9le|yuv420p10le|yuv420p12le|yuv420p14le|yuv420p16le,setparams=range=tv,scale=out_chroma_loc=left,format=yuv420p10le,colorspace=ispace=bt709:irange=tv:iprimaries=bt709:itrc=bt709:space=smpte170m:range=tv:primaries=bt709:trc=bt709,setparams=colorspace=unknown:chroma_location=unspecified[reference];[distorted][reference]libvmaf=model=version=vmaf_v1.0.16_3d0h\\:cambi.cambi_max_val=0:log_fmt=json:log_path=/tmp/seg_000001.mkv_vmaf.json:n_threads=8`,
+	},
+	{
 		// a full chroma reference against a 4:2:0 distorted video of 10 bits
 		name:      "chroma filter",
 		reference: vmafInput{chroma: "scale=out_chroma_loc=left:out_range=tv,format=yuv420p10le"},

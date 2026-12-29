@@ -215,7 +215,11 @@ var vmafCommand = &cli.Command{
 		if hdrModel {
 			reference.say(bypass)
 			distorted.say(bypass)
-			if setup, colors, err = setupVMAFHDRModel(ctx, cmd, bypass, reference.video(), distorted.video(), pq); err != nil {
+			var gray grayRanges
+			if gray, err = readGrayRanges(ctx, referencePath, reference.video(), distortedPath, distorted.video(), cmd.Bool(debugFlagName)); err != nil {
+				return err
+			}
+			if setup, colors, err = setupVMAFHDRModel(ctx, cmd, bypass, reference.video(), distorted.video(), pq, gray); err != nil {
 				return err
 			}
 		}
@@ -305,8 +309,12 @@ var vmafCommand = &cli.Command{
 		// RGB inputs are converted to YUV as encode converts an RGB source, and what differs in the
 		// colors both declare is said
 		if !hdrModel {
+			var gray grayRanges
+			if gray, err = readGrayRanges(ctx, referencePath, videoStream, distortedPath, distVideoStream, cmd.Bool(debugFlagName)); err != nil {
+				return err
+			}
 			if colors, err = planVMAFColors(cmd, bypass, videoStream, distVideoStream, setup.model, false,
-				setup.reportBanding && !setup.bandingPQ); err != nil {
+				setup.reportBanding && !setup.bandingPQ, gray); err != nil {
 				return err
 			}
 		}
@@ -323,9 +331,11 @@ var vmafCommand = &cli.Command{
 		report, err := liveVMAF(ctx, ffmpeg.VMAFComputeConfig{
 			ReferencePath:           referencePath,
 			ReferenceRGBToYUV:       colors.referenceRGBToYUV,
+			ReferenceGrayRange:      colors.gray.reference,
 			ReferenceColorFilter:    colors.referenceColorFilter,
 			DistortedPath:           distortedPath,
 			DistortedRGBToYUV:       colors.distortedRGBToYUV,
+			DistortedGrayRange:      colors.gray.distorted,
 			SubsampleChromaLocation: colors.subsampleChromaLocation,
 			InputFrameRate:          videoStream.RFrameRate,
 			NbFrames:                totalFrames,
@@ -492,9 +502,9 @@ func pqFiles(referenceTransfer, distortedTransfer string) bool {
 // checkLibVMAF), and the model of a run whose model is not forced is chosen here. A condition keeping
 // the way out from a forced model guarded a case no run reaches, and no test could hold it.
 func setupVMAFHDRModel(ctx context.Context, cmd *cli.Command, out io.Writer, reference, distorted *ffmpeg.FFProbeBinaryStream,
-	pq bool) (setup vmafSetup, colors vmafColors, err error) {
+	pq bool, gray grayRanges) (setup vmafSetup, colors vmafColors, err error) {
 	model := resolveVMAFModel(cmd, out, reference, pq)
-	if colors, err = planVMAFColors(cmd, out, reference, distorted, model, true, false); err != nil {
+	if colors, err = planVMAFColors(cmd, out, reference, distorted, model, true, false, gray); err != nil {
 		return
 	}
 	if setup, err = setupVMAF(ctx, cmd, out, model, reference, false, vmafPQ{bandingPQ: pq, colors: colors.referenceTags}); err != nil {

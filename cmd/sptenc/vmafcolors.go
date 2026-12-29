@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strings"
@@ -14,6 +15,7 @@ import (
 // them (see planVMAFColors).
 type vmafColors struct {
 	referenceRGBToYUV, distortedRGBToYUV ffmpeg.YUVMatrix
+	gray                                 grayRanges
 	referenceColorFilter                 string   // see ffmpeg.VMAFComputeConfig.ReferenceColorFilter
 	subsampleChromaLocation              string   // see ffmpeg.VMAFComputeConfig.SubsampleChromaLocation, and subsampleChromaLocation
 	lines                                []string // what is said of the colors, before the warnings
@@ -28,6 +30,23 @@ type vmafColors struct {
 	// otherwise: the banding is said there once the run is known to measure it (see
 	// sayBandingNotPQ).
 	hdrPictures int
+}
+
+// grayRanges holds the ranges of the gray inputs of the vmaf command, empty for an input that is not
+// gray (see ffmpeg.ReadGrayRange).
+type grayRanges struct {
+	reference, distorted ffmpeg.GrayRange
+}
+
+// readGrayRanges reads the ranges of the gray inputs of the vmaf command, once for the plan of the
+// colors and for the pass (see ffmpeg.VMAFComputeConfig.ReferenceGrayRange).
+func readGrayRanges(ctx context.Context, referencePath string, reference *ffmpeg.FFProbeBinaryStream,
+	distortedPath string, distorted *ffmpeg.FFProbeBinaryStream, debug bool) (gray grayRanges, err error) {
+	if gray.reference, err = ffmpeg.ReadGrayRange(ctx, referencePath, reference, firstFrameSideData(referencePath, debug)); err != nil {
+		return
+	}
+	gray.distorted, err = ffmpeg.ReadGrayRange(ctx, distortedPath, distorted, firstFrameSideData(distortedPath, debug))
+	return
 }
 
 // planVMAFColors decides how the vmaf command brings its inputs to the same colors before VMAF
@@ -64,6 +83,11 @@ type vmafColors struct {
 //     to the warning of HDR pictures (see below).
 //   - A range alone: ffmpeg converts the range by itself, as it does for the final VMAF of encode,
 //     the very conversion the master of a full range source went through.
+//
+// The range of a gray file is the one its stream and its first frame give (gray, see
+// ffmpeg.ReadGrayRange), and one declaring none is read as full range, where any other is read as limited:
+// two gray files of which one declares the limited range and the other none are warned of as two ranges
+// that differ.
 //
 // # HDR PICTURES
 //
@@ -126,10 +150,13 @@ type vmafColors struct {
 //
 // model is the run's VMAF model, hdrModel whether it is an HDR one (see vmafModelIsHDR), and
 // sdrBanding whether its pass measures banding (see vmafSetup.reportBanding) with the transfer of SDR
-// pictures (see vmafSetup.bandingPQ): the warning of HDR pictures speaks of what the run computes.
+// pictures (see vmafSetup.bandingPQ): the warning of HDR pictures speaks of what the run computes. gray
+// is the ranges of the gray files (see readGrayRanges).
 func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpeg.FFProbeBinaryStream, model ffmpeg.VMAFModel,
-	hdrModel, sdrBanding bool) (plan vmafColors, err error) {
+	hdrModel, sdrBanding bool, gray grayRanges) (plan vmafColors, err error) {
 	ref, dist := declaredColors(reference), declaredColors(distorted)
+	plan.gray = gray
+	ref.Range, dist.Range = declaredRange(ref.Range, gray.reference), declaredRange(dist.Range, gray.distorted)
 	referenceRGB, distortedRGB := ffmpeg.IsRGBPixelFormat(reference.PixFmt), ffmpeg.IsRGBPixelFormat(distorted.PixFmt)
 	forced := ffmpeg.YUVMatrix(cmd.String(rgbMatrixFlagName))
 	if !referenceRGB && !distortedRGB && forced != "" {
@@ -156,7 +183,7 @@ func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpe
 		ref.Matrix, ref.Range = string(plan.referenceRGBToYUV), "tv"
 	}
 	if hdrModel {
-		if err = plan.forHDRModel(model, ref, dist); err == nil {
+		if err = plan.forHDRModel(model, ref, dist, gray, gray.howToDeclare(reference, distorted)); err == nil {
 			plan.chromaLocations(reference, distorted)
 		}
 		return
@@ -247,7 +274,11 @@ func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpe
 			}
 			return value
 		}
-		from := ffmpeg.Colors{Matrix: fromMatrix, Range: rangeOrLimited(ref.Range), Transfer: passed("transfer", fromTransfer),
+		fromRange := rangeOrLimited(ref.Range)
+		if gray.reference != "" { // in limited range by then, whatever it declares, converted by its filter or by ffmpeg
+			fromRange = "tv"
+		}
+		from := ffmpeg.Colors{Matrix: fromMatrix, Range: fromRange, Transfer: passed("transfer", fromTransfer),
 			Primaries: passed("primaries", firstDeclared(ref.Primaries, dist.Primaries))}
 		to := ffmpeg.Colors{Matrix: toMatrix, Range: rangeOrLimited(dist.Range), Transfer: from.Transfer, Primaries: from.Primaries}
 		if convertTransfer {
@@ -261,8 +292,8 @@ func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpe
 			return
 		}
 	}
-	if (rangeOrLimited(ref.Range) == "pc") != (rangeOrLimited(dist.Range) == "pc") {
-		rangeOf := func(name, colorRange string, converted bool) string {
+	if (rangeRead(ref.Range, gray.reference) == "pc") != (rangeRead(dist.Range, gray.distorted) == "pc") {
+		rangeOf := func(name, colorRange string, converted bool, gray ffmpeg.GrayRange) string {
 			switch {
 			case converted:
 				return name + " is converted from RGB to limited range"
@@ -270,12 +301,15 @@ func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpe
 				return name + " declares full range (pc)"
 			case colorRange == "tv":
 				return name + " declares limited range (tv)"
+			case gray != "":
+				return name + " declares no range, which ffmpeg reads as full range for gray pictures"
 			default:
 				return name + " declares no range, which ffmpeg reads as limited"
 			}
 		}
-		plan.warnings = append(plan.warnings, fmt.Sprintf("%s, %s: the reference is converted into the range of the distorted video before VMAF compares them, which is right only if both declare it truly",
-			rangeOf("the reference", ref.Range, referenceRGB), rangeOf("the distorted video", dist.Range, distortedRGB)))
+		plan.warnings = append(plan.warnings, fmt.Sprintf("%s, %s: the reference is converted into the range of the distorted video before VMAF compares them, which is right only if both declare it truly%s",
+			rangeOf("the reference", ref.Range, referenceRGB, gray.reference), rangeOf("the distorted video", dist.Range, distortedRGB, gray.distorted),
+			gray.howToDeclare(reference, distorted)))
 	}
 	// What one declares and the other does not
 	for _, pair := range [][2]struct {
@@ -342,8 +376,8 @@ func (plan *vmafColors) chromaLocations(reference, distorted *ffmpeg.FFProbeBina
 // forHDRModel plans the colors of a run scoring with an HDR model (see WITH AN HDR MODEL in
 // planVMAFColors), given the colors each input declares (an RGB input's matrix and range those of
 // its conversion): the relabel and the probe colors of each, the line saying libvmaf converts them,
-// and the warnings.
-func (plan *vmafColors) forHDRModel(model ffmpeg.VMAFModel, ref, dist ffmpeg.Colors) error {
+// and the warnings, the one of two ranges ending with howToDeclare (see grayRanges.howToDeclare).
+func (plan *vmafColors) forHDRModel(model ffmpeg.VMAFModel, ref, dist ffmpeg.Colors, gray grayRanges, howToDeclare string) error {
 	// a model made for PQ pictures given others: said first
 	transfer := func(value string) string {
 		if value == "" {
@@ -412,24 +446,30 @@ func (plan *vmafColors) forHDRModel(model ffmpeg.VMAFModel, ref, dist ffmpeg.Col
 		{"matrix", !sameMatrix(ref.Matrix, dist.Matrix)},
 		{"primaries", ref.Primaries != dist.Primaries},
 		{"transfer", !sameTransfer(ref.Transfer, dist.Transfer)},
-		{"color range", rangeOrLimited(ref.Range) != rangeOrLimited(dist.Range)},
+		{"color range", rangeRead(ref.Range, gray.reference) != rangeRead(dist.Range, gray.distorted)},
 	} {
 		if !property.differs {
 			continue
 		}
-		value := func(colors ffmpeg.Colors) string {
-			if property.name == "color range" {
-				return rangeOrLimited(colors.Range)
+		value := func(colors ffmpeg.Colors, gray ffmpeg.GrayRange) string {
+			switch {
+			case property.name == "color range" && gray == ffmpeg.GrayRangeUndeclared:
+				return "no color range, which ffmpeg reads as full range for gray pictures"
+			case property.name == "color range":
+				return describeColor(property.name, rangeOrLimited(colors.Range))
 			}
-			return colorOf(colors, property.name)
+			return describeColor(property.name, colorOf(colors, property.name))
 		}
 		// the primaries are plural
-		pronoun := "it"
+		pronoun, howTo := "it", ""
 		if property.name == "primaries" {
 			pronoun = "them"
 		}
-		plan.warnings = append(plan.warnings, fmt.Sprintf("the reference declares %s, the distorted video %s: libvmaf converts each file from the %s it declares before the HDR model compares them, which is right if both declare %s truly (a mislabelled file is scored as players show it, in other colors)",
-			describeColor(property.name, value(ref)), describeColor(property.name, value(dist)), property.name, pronoun))
+		if property.name == "color range" {
+			howTo = howToDeclare
+		}
+		plan.warnings = append(plan.warnings, fmt.Sprintf("the reference declares %s, the distorted video %s: libvmaf converts each file from the %s it declares before the HDR model compares them, which is right if both declare %s truly (a mislabelled file is scored as players show it, in other colors)%s",
+			value(ref, gray.reference), value(dist, gray.distorted), property.name, pronoun, howTo))
 	}
 	plan.lines = append(plan.lines, fmt.Sprintf("Colors: libvmaf converts each file from the range, primaries, transfer and matrix it declares, for the HDR model %s (see MANUAL.md, HDR sources)", model))
 	plan.referenceRelabel = ffmpeg.VMAFRelabel{Primaries: ref.Primaries, Transfer: ref.Transfer, Matrix: ref.Matrix}
@@ -652,8 +692,41 @@ func firstDeclared(values ...string) string {
 	return ""
 }
 
+// declaredRange returns the range a file declares, given its stream's (empty: none) and, for gray
+// pictures, theirs (gray), which the stream alone does not tell.
+func declaredRange(stream string, gray ffmpeg.GrayRange) string {
+	switch gray {
+	case "":
+		return stream
+	case ffmpeg.GrayRangeUndeclared:
+		return ""
+	}
+	return string(gray)
+}
+
+// rangeRead returns the range ffmpeg reads the pictures of a file in, given the range it declares
+// (empty: none): a missing one is the full range for gray pictures (gray, empty for others), the limited
+// one otherwise.
+func rangeRead(colorRange string, gray ffmpeg.GrayRange) string {
+	if colorRange == "" && gray != "" {
+		return "pc"
+	}
+	return rangeOrLimited(colorRange)
+}
+
+// howToDeclare returns what a warning of two ranges that differ adds where a gray file declares none.
+func (gray grayRanges) howToDeclare(reference, distorted *ffmpeg.FFProbeBinaryStream) string {
+	switch ffmpeg.GrayRangeUndeclared {
+	case gray.reference:
+		return ". " + declareGrayRange(reference)
+	case gray.distorted:
+		return ". " + declareGrayRange(distorted)
+	}
+	return ""
+}
+
 // rangeOrLimited returns the range a stream declares, limited when it declares none: ffmpeg reads a
-// missing range as limited.
+// missing range as limited, but for gray pictures (see rangeRead).
 func rangeOrLimited(colorRange string) string {
 	if colorRange == "" {
 		return "tv"

@@ -369,6 +369,7 @@ var encodeCommand = &cli.Command{
 			sourceTotalFrames int
 			sourceFrameRate   string           // see core.QPSearchConfig.SourceFrameRate
 			sourceRGBToYUV    ffmpeg.YUVMatrix // see sourceYUVMatrix: the file's, converted by the final VMAF too
+			grayRange         ffmpeg.GrayRange // of a gray file or of gray segments, read once, see ffmpeg.ReadGrayRange
 			segmentsDurations []time.Duration  // the segments of a directory
 			segmentsRGBToYUV  ffmpeg.YUVMatrix // the RGB segments of a directory, see writeSegmentsMasters
 			segmentsMasters   bool             // the segments of a directory get masters, see writeSegmentsMasters
@@ -402,14 +403,18 @@ var encodeCommand = &cli.Command{
 			// What is done with an HDR source, before anything is written: a PQ one is scored with
 			// the HDR models, an HLG one and what they can not gate are refused (see checkHDRSource)
 			sourceName := "the source " + shellescape.Quote(filepath.Base(inputPath))
+			sourceFirstFrame := readOnce(firstFrameSideData(inputPath, cmd.Bool(debugFlagName)))
 			if hdr, err = checkHDRSource(ctx, videoStream, sourceName, ffmpeg.Encoder(cmd.String(encoderFlagName)),
-				ffmpeg.VMAFModel(cmd.String(vmafModelFlagName)), firstFrameSideData(inputPath, cmd.Bool(debugFlagName))); err != nil {
+				ffmpeg.VMAFModel(cmd.String(vmafModelFlagName)), sourceFirstFrame); err != nil {
 				return
 			}
 			if err = checkContentLightOption(ctx, hdr.light); err != nil {
 				return
 			}
 			if sourceRGBToYUV, err = sourceYUVMatrix(cmd, bypass, videoStream); err != nil {
+				return
+			}
+			if grayRange, err = ffmpeg.ReadGrayRange(ctx, inputPath, videoStream, sourceFirstFrame); err != nil {
 				return
 			}
 			sourceFrameRate = videoStream.RFrameRate
@@ -457,7 +462,7 @@ var encodeCommand = &cli.Command{
 			// The master, written cut into its segments: see createMasterSegments
 			var counted *ffmpeg.FFProbeBinaryStream
 			if sourceTotalFrames, counted, err = createMasterSegments(ctx, inputPath, workingDir, scenes,
-				cmd.Bool(debugFlagName), decoderCfg, sourceRGBToYUV, "", hdr.dolbyVisionKept() || hdr.hdr10PlusKept(), &hdr.light); err != nil {
+				cmd.Bool(debugFlagName), decoderCfg, sourceRGBToYUV, grayRange, "", hdr.dolbyVisionKept() || hdr.hdr10PlusKept(), &hdr.light); err != nil {
 				return fmt.Errorf("failed to create the master segments: %w", err)
 			}
 			// the RPUs and the HDR10+ metadata put on the frames of the master, one per frame, before
@@ -530,9 +535,9 @@ var encodeCommand = &cli.Command{
 			// video packets that merge would not decode to what the segment decodes to alone, or
 			// holding other codec headers (see probePreSplitSegments)
 			fmt.Fprintln(bypass, "Calculating total duration of segments...")
-			var fullChroma, headersDiffer bool
+			var converted, headersDiffer bool
 			firstSegmentFrame = readOnce(firstFrameSideData(segmentsPaths[0], cmd.Bool(debugFlagName)))
-			if segmentsDurations, fullChroma, headersDiffer, err = probePreSplitSegments(ctx, segmentsPaths, firstSegmentFrame, cmd.Bool(debugFlagName)); err != nil {
+			if segmentsDurations, converted, headersDiffer, grayRange, err = probePreSplitSegments(ctx, segmentsPaths, firstSegmentFrame, cmd.Bool(debugFlagName)); err != nil {
 				return
 			}
 			for _, duration := range segmentsDurations {
@@ -550,7 +555,7 @@ var encodeCommand = &cli.Command{
 					return
 				}
 			}
-			segmentsMasters = segmentsRGBToYUV != "" || fullChroma
+			segmentsMasters = segmentsRGBToYUV != "" || converted
 		}
 		// Validate the video stream (both kinds of input end up here: the first segment stands
 		// for the others with a directory)
@@ -635,14 +640,17 @@ var encodeCommand = &cli.Command{
 				return
 			}
 		}
-		// The RGB or full chroma segments of a directory get the master a source gets (see
+		// The segments of a directory sptenc converts get the master a source gets (see
 		// writeSegmentsMasters): the search and the final VMAF work on those
 		if segmentsMasters {
 			if segmentsPaths, err = writeSegmentsMasters(ctx, segmentsPaths, segmentsDurations, workingDir,
-				segmentsRGBToYUV, cmd.Bool(debugFlagName)); err != nil {
+				segmentsRGBToYUV, grayRange, cmd.Bool(debugFlagName)); err != nil {
 				return
 			}
 		}
+
+		// The range of gray segments the encoders are given as they are: the masters are not gray
+		encoderAdapter.SegmentsGrayRange = grayRange
 
 		// The light level measured on a PQ source, declared by every encode (see planLightLevel)
 		encoderAdapter.ContentLight = hdr.light.contentLight()
@@ -750,7 +758,7 @@ var encodeCommand = &cli.Command{
 		fmt.Fprintln(bypass, "Computing final VMAF...")
 		start = time.Now()
 		finalVMAFStats, err := liveFinalVMAF(ctx, vmafSource, encodedSegmentsMerged, sourceStats.VideoTrackSkippingCovers(),
-			results.TotalSegmentsFrames, sourceRGBToYUV, setup, cmd.Bool(debugFlagName), hwDecoder, hwDecoder.Enabled() && !sourceDecoder.Enabled(),
+			results.TotalSegmentsFrames, sourceRGBToYUV, grayRange, setup, cmd.Bool(debugFlagName), hwDecoder, hwDecoder.Enabled() && !sourceDecoder.Enabled(),
 		)
 		if err != nil {
 			err = fmt.Errorf("failed to compute final vmaf: %w", err)

@@ -1413,6 +1413,11 @@ type VMAFComputeConfig struct {
 	// BT.601's.
 	ReferenceRGBToYUV YUVMatrix
 	DistortedRGBToYUV YUVMatrix
+	// ReferenceGrayRange and DistortedGrayRange are the ranges of the gray inputs the caller has read
+	// (see ReadGrayRange): empty, that of a gray input is read here, once for the computation. A caller
+	// scoring the same reference again and again gives it.
+	ReferenceGrayRange GrayRange
+	DistortedGrayRange GrayRange
 	// SubsampleChromaLocation is the chroma location an input sptenc subsamples itself is sited at:
 	// an RGB input converted to YUV (ReferenceRGBToYUV, DistortedRGBToYUV) and a full chroma
 	// reference brought to a 4:2:0 distorted video, the left when empty, where the master of such a
@@ -1470,6 +1475,8 @@ type VMAFComputeConfig struct {
 // VMAFCompute runs FFmpeg with libvmaf to compare a distorted video against its
 // reference and returns the parsed VMAF report. The context can be used to cancel
 // the long-running ffmpeg process.
+// A gray input in limited range is scored with its own levels (see LimitedGrayToMasterFilter), which an
+// encoder function given such a file does not keep: the encode of its master is what scores against it.
 //
 // # WHY THE REFERENCE IS DECODED IN SOFTWARE WHERE THE CODEC HEADERS DIFFER
 //
@@ -1660,6 +1667,16 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 			}
 		}
 	}
+	// Gray pictures in limited range, which ffmpeg would convert as full range ones on their way to
+	// libvmaf (see LimitedGrayToMasterFilter), the source as the distorted video
+	distortedGray, err := isLimitedGray(ctx, config.DistortedPath, distortedVideo, config.DistortedGrayRange, config.Debug)
+	if err != nil {
+		return
+	}
+	referenceGray, err := isLimitedGray(ctx, config.ReferencePath, referenceVideo, config.ReferenceGrayRange, config.Debug)
+	if err != nil {
+		return
+	}
 	// Hardware-accelerated decoding, when requested and when the codec allows it, the pictures handed
 	// back in the pixel format of a software decode (see softwarePixelFormat)
 	distortedHW := HWDecoderConfig{}
@@ -1685,7 +1702,7 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 	// format of the distorted video before the chroma location is relabelled, as its encodes were
 	// (see vmafSameChromaLocation)
 	var referenceChroma string
-	if config.ReferenceRGBToYUV == "" && referenceVideo != nil && distortedVideo != nil && IsYUV420(distortedVideo.PixFmt) {
+	if config.ReferenceRGBToYUV == "" && !referenceGray && referenceVideo != nil && distortedVideo != nil && IsYUV420(distortedVideo.PixFmt) {
 		switch {
 		case IsFullChromaYUV(referenceVideo.PixFmt):
 			referenceChroma = fmt.Sprintf("%s:out_range=%s,format=%s", fullChromaSubsampleFilter(config.SubsampleChromaLocation),
@@ -1694,8 +1711,8 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 			referenceChroma = "format=" + distortedVideo.PixFmt
 		}
 	}
-	distorted := vmafInput{repack: distortedFormat, rgbToYUV: config.DistortedRGBToYUV, rgbChromaLocation: config.SubsampleChromaLocation}
-	reference := vmafInput{repack: referenceFormat, rgbToYUV: config.ReferenceRGBToYUV, rgbChromaLocation: config.SubsampleChromaLocation,
+	distorted := vmafInput{repack: distortedFormat, limitedGray: distortedGray, rgbToYUV: config.DistortedRGBToYUV, rgbChromaLocation: config.SubsampleChromaLocation}
+	reference := vmafInput{repack: referenceFormat, limitedGray: referenceGray, rgbToYUV: config.ReferenceRGBToYUV, rgbChromaLocation: config.SubsampleChromaLocation,
 		color: config.ReferenceColorFilter, chroma: referenceChroma}
 	if distortedRelabel != (VMAFRelabel{}) {
 		distorted.relabel = vmafRelabel(distortedRelabel, distortedVideo, distorted)
@@ -1759,8 +1776,8 @@ func mergeVMAFReports(scores, banding VMAFReport) (merged VMAFReport, err error)
 // VMAFComputeConfig.Relabel): the primaries, transfer and matrix of relabel, the input keeping the
 // range it declares, declared limited when it declares none (video, nil when it could not be probed:
 // left as it is), unless a filter of the input brings its pictures to a range of its own, which it
-// declares (the conversion of RGB pictures, of the colours, of a full chroma reference: see
-// vmafInput).
+// declares (the conversion of RGB pictures, of limited range gray ones, of the colours, of a full chroma
+// reference: see vmafInput).
 //
 // # WHY THE RANGE OF AN INPUT DECLARING NONE
 //
@@ -1771,7 +1788,7 @@ func mergeVMAFReports(scores, banding VMAFReport) (merged VMAFReport, err error)
 func vmafRelabel(relabel VMAFRelabel, video *FFProbeBinaryStream, input vmafInput) VMAFColors {
 	colors := relabel.colors()
 	if video != nil && video.ColorRange != "tv" && video.ColorRange != "pc" &&
-		input.rgbToYUV == "" && input.color == "" && input.chroma == "" {
+		input.rgbToYUV == "" && !input.limitedGray && input.color == "" && input.chroma == "" {
 		colors.Range = "tv"
 	}
 	return colors
@@ -1889,8 +1906,12 @@ func runVMAFCompute(ctx context.Context, config VMAFComputeConfig, distortedHW, 
 // besides the relabelling of its matrix (see vmafInputFilters): each step is empty when the input
 // needs none.
 type vmafInput struct {
-	repack   string    // the repack of a hardware decoded input (see softwarePixelFormat)
-	rgbToYUV YUVMatrix // the matrix an RGB input is converted with (see VMAFComputeConfig.ReferenceRGBToYUV)
+	repack string // the repack of a hardware decoded input (see softwarePixelFormat)
+	// limitedGray tells that the input holds gray pictures in limited range, converted to YUV by a filter
+	// of their own (see LimitedGrayToMasterFilter). Decoded by hardware, they are not repacked: brought
+	// back to gray first, swscale would stretch the levels of the YUV a GPU gives.
+	limitedGray bool
+	rgbToYUV    YUVMatrix // the matrix an RGB input is converted with (see VMAFComputeConfig.ReferenceRGBToYUV)
 	// rgbChromaLocation is where that conversion sites the chroma, the left when empty (see
 	// VMAFComputeConfig.SubsampleChromaLocation)
 	rgbChromaLocation string
@@ -1903,15 +1924,17 @@ type vmafInput struct {
 
 // vmafInputFilters returns the filters of one input of a VMAFCompute pass, in their order: its
 // timestamps from 0, its matrix relabelled before any conversion (see WHY ONE FILTER GRAPH FOR EVERY
-// FRAME in VMAFCompute), the repack of a hardware decode, the conversion of RGB pictures to YUV, the
-// conversion of the colors, the subsampling of the chroma, then the matrix relabelled again for
+// FRAME in VMAFCompute), the repack of a hardware decode or the conversion of limited range gray pictures
+// to YUV, the conversion of RGB ones, the conversion of the colors, the subsampling of the chroma, then the matrix relabelled again for
 // libvmaf (see vmafSameMatrix), or the colours of its relabel when it is given one (see
 // vmafRelabel): the relabel before any conversion stays the unspecified matrix, which an RGB
 // conversion reads its matrix past.
 func vmafInputFilters(input vmafInput) string {
 	// relabelled before any conversion: see WHY ONE FILTER GRAPH FOR EVERY FRAME in VMAFCompute
 	filters := "setpts=PTS-STARTPTS," + vmafSameMatrix
-	if input.repack != "" {
+	if input.limitedGray {
+		filters += "," + LimitedGrayToMasterFilter
+	} else if input.repack != "" {
 		filters += "," + input.repack
 	}
 	if input.rgbToYUV != "" {

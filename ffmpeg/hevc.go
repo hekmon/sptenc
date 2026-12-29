@@ -88,6 +88,8 @@ type HEVCLibx265EncodeQPConfig struct {
 // are at the same VMAF depends on the GPU encoder and on the content: 3% smaller than hevc_nvenc,
 // 17% smaller than hevc_vaapi and 23% smaller than hevc_videotoolbox on the one content measured
 // (see MANUAL.md, Encoders).
+// A gray input in limited range is encoded as full range pictures, wrongly: give its master (see
+// LimitedGrayToMasterFilter, WHO APPLIES IT).
 //
 // # WHY THE VIDEO ALONE
 //
@@ -278,6 +280,8 @@ type HEVCNVEncEncodeQPConfig struct {
 }
 
 // HEVCNVEncEncodeQP encodes a video file to HEVC/H.265 using the NVIDIA NVENC hardware encoder via FFmpeg.
+// A gray input in limited range is encoded as full range pictures, wrongly: give its master (see
+// LimitedGrayToMasterFilter, WHO APPLIES IT).
 func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err error) {
 	// Validate inputs
 	if config.Input == "" {
@@ -555,6 +559,8 @@ type HEVCVAAPIEncodeQPConfig struct {
 }
 
 // HEVCVAAPIEncodeQP encodes a video file to HEVC/H.265 using the VA-API hardware encoder via FFmpeg.
+// A gray input in limited range is encoded as full range pictures, wrongly: give its master (see
+// LimitedGrayToMasterFilter, WHO APPLIES IT).
 func HEVCVAAPIEncodeQP(ctx context.Context, config HEVCVAAPIEncodeQPConfig) (err error) {
 	// Validate inputs
 	if config.Input == "" {
@@ -724,6 +730,8 @@ type HEVCD3D12VAEncodeQPConfig struct {
 // The encoder only accepts hardware frames ("Supported pixel formats: d3d12"), so hwupload is
 // mandatory on the software decode path. 4:2:2 and 4:4:4 chroma subsampling are not supported.
 // WARNING: currently untested
+// A gray input in limited range is encoded as full range pictures, wrongly: give its master (see
+// LimitedGrayToMasterFilter, WHO APPLIES IT).
 func HEVCD3D12VAEncodeQP(ctx context.Context, config HEVCD3D12VAEncodeQPConfig) (err error) {
 	// Validate inputs
 	if config.Input == "" {
@@ -901,6 +909,8 @@ type HEVCVideoToolboxEncodeQPConfig struct {
 }
 
 // HEVCVideoToolboxEncodeQP encodes a video file to HEVC/H.265 using the VideoToolbox hardware encoder via FFmpeg.
+// A gray input in limited range is encoded as full range pictures, wrongly: give its master (see
+// LimitedGrayToMasterFilter, WHO APPLIES IT).
 func HEVCVideoToolboxEncodeQP(ctx context.Context, config HEVCVideoToolboxEncodeQPConfig) (err error) {
 	// Validate inputs
 	if config.Input == "" {
