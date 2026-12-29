@@ -24,7 +24,7 @@ func TestVerdict(t *testing.T) {
 		{"VideoToolbox not disturbed", ffmpeg.HEVCEncoderVideoToolbox,
 			[]encodeResult{lone, lone}, []encodeResult{lone, lone}, true, "does not need"},
 		{"NVENC not disturbed, as assumed", ffmpeg.HEVCEncoderNVEnc,
-			[]encodeResult{lone, lone}, []encodeResult{lone, lone}, false, "only changes the time taken"},
+			[]encodeResult{lone, lone}, []encodeResult{lone, lone}, false, "no encode depends on -C"},
 		{"NVENC disturbed", ffmpeg.HEVCEncoderNVEnc,
 			[]encodeResult{lone, lone}, []encodeResult{extra, lone}, true, "does not expect"},
 		{"lone encodes differing", ffmpeg.HEVCEncoderLibx265,

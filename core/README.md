@@ -49,11 +49,15 @@ That is not enough to change a dial every encoder shares. Reopening it takes rea
 Fidelity, the score gated, never rose with the QP on the 20 real segments measured. Two exceptions are known:
 
 - the model's original score, on a source that is banded already ([figures](../BENCHMARKS.md#sources-against-themselves));
-- fidelity itself, on smooth synthetic gradients costing a few hundred bytes per frame ([figures](../BENCHMARKS.md#the-cambi-gate-on-smooth-gradients)).
+- fidelity itself, on synthetic pictures costing little: smooth gradients of a few hundred bytes per frame ([figures](../BENCHMARKS.md#the-cambi-gate-on-smooth-gradients)), flat color bars ([figures](../BENCHMARKS.md#a-score-that-does-not-fall-as-the-qp-rises)).
 
 ## Segments searched at once
 
-One segment at a time by default, more with `QPSearchConfig.NbConcurrentSegments` (`-C`), with every encoder. **The results are the same whatever the value**: only the time taken changes ([checked](../BENCHMARKS.md#concurrent-segments-with-a-cpu-encoder) down to the checksum of the video, the [VMAF scores](../BENCHMARKS.md#vmaf-scores-from-one-run-to-the-next) too). An encoder whose encodes disturb each other keeps them apart itself: VideoToolbox's does, with a lock in [its function](../ffmpeg/README.md#videotoolbox). `av1_vaapi` and `hevc_d3d12va` were not checked; `cmd/concurrency-check` does it on any machine.
+One segment at a time by default, more with `QPSearchConfig.NbConcurrentSegments` (`-C`), with every encoder. **The results are the same whatever the value, wherever the score falls as the QP rises**: only the time taken changes ([checked](../BENCHMARKS.md#concurrent-segments-with-a-cpu-encoder) down to the checksum of the video, the [VMAF scores](../BENCHMARKS.md#vmaf-scores-from-one-run-to-the-next) too). An encoder whose encodes disturb each other keeps them apart itself: VideoToolbox's does, with a lock in [its function](../ffmpeg/README.md#videotoolbox). `av1_vaapi` and `hevc_d3d12va` were not checked; `cmd/concurrency-check` does it on any machine.
+
+**Where the score does not fall as the QP rises, the QP kept can differ** ([measured](../BENCHMARKS.md#a-score-that-does-not-fall-as-the-qp-rises)). The first QP tried on a segment comes from the segments finished before it and from the runs before (the history on disk), so `-C` can change it, and so can a second run of the same command. From there on the search follows one path between a QP that passes and one that fails. Where several QPs pass right below one that fails, the path decides which of them is found. The one kept was encoded and measured in every case: it passes the gates, or the segment is a best effort, said to be one, which another start could have spared.
+
+Do not add to this: nothing else a search returns may depend on what runs beside it. Starting every segment from the middle of the QP range would remove the difference, and with it what the segments learn from each other ([the caches](#the-caches)), for synthetic pictures: real segments [fell](#qp-not-crf) as the QP rose.
 
 - **The default stays 1.** The right value depends on the sessions the GPU allows, the cores and the memory: it is the user's to choose. A goroutine per segment would run into those limits at once.
 - **A CPU encoder gains too.** One `libx265` encode starts a thread per logical CPU and still does not fill a machine of many cores. Holding it to the physical cores was measured and rejected: the same output, 10% slower ([figures](../BENCHMARKS.md#concurrent-segments-with-a-cpu-encoder)).

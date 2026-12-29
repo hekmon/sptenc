@@ -1998,6 +1998,28 @@ The video stream had the same checksum (MD5) in every run. The search's wall clo
 
 **x265's threads:** x265 makes one thread per logical CPU, 32 on this machine. Given the 16 physical cores instead (`pools=16`), it wrote the same output, bit for bit, 10% slower (on which encode is not recorded).
 
+### A score that does not fall as the QP rises
+
+On 2026-12-29, on the first machine of [Setup](#setup), ffmpeg's master build `N-130592-g2f9b44c128-20261223`: `encode` of a pre-split directory of three segments of 48 frames, 640x360 at 24 fps, 8-bit H.264 (`libx264 -preset fast -crf 12`): `testsrc2`, `smptehdbars` (flat, still color bars) and `mandelbrot`. The default thresholds, an empty cache for each run, two runs of each, whose streams were the same (MD5). The QPs tried on the bars, in their order:
+
+| Encoder | `-C` | QPs kept, by segment | Tried on the bars |
+|---|---|---|---|
+| `hevc_nvenc` | 1 | 35, **29**, 25 | 30, 17, 25, 26, 29 |
+| | 3 | 35, **34**, 25 | 26, 39, 33, 36, 34, 35 |
+| `libx265` | 1 | 38, 34, 29 | 32, 45, 33, 35, 34 |
+| | 3 | 38, 34, 29 | 26, 39, 34, 37, 36, 35 |
+
+At `-C 1` the bars start at QP 30, from what the first segment ended on; at `-C 3` the three start together, at 26. Run again at `-C 1` with the cache the first run left, `hevc_nvenc` started them at 32 and kept 34. On Windows, on the same machine, with other encodes of the same three pictures, `libx265` kept 38 and 34 on the bars, `hevc_d3d12va` 31 and 40, at `-C 1` and `-C 3`.
+
+Fidelity of the bars at each QP, harmonic mean, the commands of `encode` run one QP at a time:
+
+| QP | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `hevc_nvenc` | 98.29 | 93.82 | 96.52 | 95.93 | 95.93 | **94.01** | 90.83 | 93.83 | 95.27 | 95.27 | **93.56** | 90.36 | 90.52 | 91.24 | 91.24 |
+| `libx265` | 94.06 | 98.52 | 97.97 | 98.79 | 95.21 | 97.64 | 98.48 | 96.07 | 93.14 | 93.36 | **96.18** | 89.39 | 87.74 | 92.76 | 91.86 |
+
+With `hevc_nvenc`, 29 and 34 both pass 93 right below a QP that fails, and each search ended on one of them. The segment takes 3,840 bytes at the first and 3,650 at the second. On the 20 real segments measured, fidelity [never rose with the QP](core/README.md#qp-not-crf).
+
 ## VMAF scores from one run to the next
 
 **v1 on the CPU**, on 2026-09-25 on the first machine (ffmpeg n9.0.2, libvmaf f85a8536), with a build of `e4420b3`, which moved sptenc to the v1 models: the same pair of files got the same scores, bit for bit, in repeated runs, with libvmaf on 1, 16 and 32 threads, and with 4 runs at once; `encode` at `-C 1` and `-C 2` kept the same QPs and wrote video streams of the same checksum (MD5). The files, the encoder and the number of runs are not recorded.
@@ -2637,7 +2659,7 @@ So the pipe carries about 195 frames of this size a second (4.8 GB/s), more than
 
 ### Excerpts of real content
 
-Excerpts cut by a stream copy, 2160p, PQ, BT.2020's primaries and matrix, encoded with the default profile (fidelity harmonic mean 93, the CAMBI gate at a mean of 1), `-C 4` (the outputs do not depend on it: see [Concurrent segments with a CPU encoder](#concurrent-segments-with-a-cpu-encoder)), empty cache and temporary directories, sptenc at commit `92807e2` (its libvmaf reporting `159f2da`):
+Excerpts cut by a stream copy, 2160p, PQ, BT.2020's primaries and matrix, encoded with the default profile (fidelity harmonic mean 93, the CAMBI gate at a mean of 1), `-C 4` (on which an output depends only where the score does not fall as the QP rises: see [Concurrent segments with a CPU encoder](#concurrent-segments-with-a-cpu-encoder)), empty cache and temporary directories, sptenc at commit `92807e2` (its libvmaf reporting `159f2da`):
 - **The HDR10 remux:** 30 s from 30 min in, 749 frames of HEVC Main 10, its first frame declaring a mastering display and a light level.
 - **The Dolby Vision remux:** 736 frames from 30 min in, its stream's configuration record declaring profile 7, compatibility 6, an RPU, an enhancement layer and a base layer, the enhancement layer in the same HEVC stream (its NAL units of type 63, about 130 bytes a frame, beside the RPUs' of type 62), its first frame a mastering display and a light level.
 - **A ProRes studio master of a 4K native animated short:** 10 s, 240 frames of ProRes 4444 XQ, 12-bit 4:4:4, declaring no mastering display nor light level.

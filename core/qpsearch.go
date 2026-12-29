@@ -14,7 +14,8 @@
 //   - A segment no QP passes is kept at the lowest QP, reported through the callbacks and counted in
 //     the results (best efforts), never dropped nor passed over in silence.
 //   - The results do not depend on the number of segments searched at once, as long as the encodes
-//     of the SegmentEncoder do not depend on what runs beside them.
+//     of the SegmentEncoder do not depend on what runs beside them and the VMAF of a segment falls as
+//     its QP rises. Where it does not, the QP kept can differ: see NbConcurrentSegments.
 //   - Every call of the SegmentEncoder gets the caller's context: once it is cancelled the search
 //     returns an error. The encodes made until then are the caller's to remove from the working
 //     directory, as they are after a failure.
@@ -150,10 +151,14 @@ type QPSearchConfig struct {
 	// Can be omitted: 0 or negative values will be set to 1.
 	// The results are the same whatever the value, only the time taken changes (an encoder whose
 	// encodes disturb each other when run at once keeps them apart itself, as VideoToolbox's does
-	// through its ffmpeg function). GPU encoders have
-	// hard session limits which must not be exceeded. CPU encoders do gain from a few concurrent
-	// encodes on many-core machines (a single encode does not keep them fully busy), at the
-	// cost of memory.
+	// through its ffmpeg function). One exception: the VMAF of a segment that does not fall as the QP
+	// rises, as on flat synthetic pictures. Several QPs can then pass right below one that fails, and
+	// which of them a search ends on follows from the first QP it tries, taken from the segments done
+	// before it and from StatsCache, which a second run changes too. The one kept was measured all the
+	// same.
+	// GPU encoders have hard session limits which must not be exceeded. CPU encoders do gain from a
+	// few concurrent encodes on many-core machines (a single encode does not keep them fully busy),
+	// at the cost of memory.
 	NbConcurrentSegments int
 	// SourceFrameRate is the frame rate of the file the segments were cut from (through its
 	// master), as ffprobe writes it, when known. Empty, the rate the segments declare is used.

@@ -41,7 +41,7 @@ Before changing the search, the thresholds, the cuts or the caches, read `cmd/sp
 
 - **Never measure less to go faster**: no sampled frames, no probe standing in for the output, no cap on the attempts. Speed is gained around the measurement (GPU encoders, hardware decoding, segments searched at once): sptenc's users accept to spend time for quality.
 - **Everything is refused or said, never guessed in silence.** Input that would give a wrong output is refused before the first long step, and no option bypasses such a refusal ([why](ffmpeg/README.md#sizes-that-are-refused)). What can not be kept (dynamic metadata, a stream Matroska can not hold) is dropped with a line naming it.
-- **The results do not depend on `-C`**: the same output whatever the number of segments searched at once, only the time changes ([why](core/README.md#segments-searched-at-once)).
+- **Do not make the results depend on `-C`**: only the time does, but for a segment whose score does not fall as the QP rises, whose QP, measured all the same, can differ ([why](core/README.md#segments-searched-at-once)).
 
 ### The search and its caches
 

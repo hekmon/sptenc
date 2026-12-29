@@ -1,10 +1,10 @@
 // Command concurrency-check tells whether an encoder gives the same output when two of its encodes
 // run at the same time as when it encodes alone, with the encoder arguments of sptenc.
 //
-// sptenc searches several segments at once (-C) on the premise that it changes the time taken and
-// nothing else. hevc_videotoolbox broke it on an Apple M4 Max: two encodes at once changed each
-// other's keyframes, and sptenc runs its encodes one at a time since (BENCHMARKS.md, Two encodes at
-// once). This check is for whoever wants to see what their own machine does, and to report when it
+// sptenc searches several segments at once (-C) on the premise that no encode depends on what runs
+// beside it. hevc_videotoolbox broke it on an Apple M4 Max: two encodes at once changed each other's
+// keyframes, and sptenc runs its encodes one at a time since (BENCHMARKS.md, Two encodes at once).
+// This check is for whoever wants to see what their own machine does, and to report when it
 // contradicts what sptenc assumes, at https://github.com/hekmon/sptenc/issues:
 //
 //	go run ./cmd/concurrency-check -encoder hevc_videotoolbox
@@ -260,7 +260,7 @@ func verdict(encoder ffmpeg.Encoder, alone, together []encodeResult) (summary st
 		return fmt.Sprintf("Every encode made two at a time is the lone one: sptenc runs the encodes of %s one at a time, which this machine does not need.",
 			encoder), true
 	default:
-		return fmt.Sprintf("Every encode made two at a time is the lone one, as sptenc assumes of %s: -C only changes the time taken.", encoder), false
+		return fmt.Sprintf("Every encode made two at a time is the lone one, as sptenc assumes of %s: no encode depends on -C.", encoder), false
 	}
 }
 

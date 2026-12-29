@@ -120,7 +120,9 @@ var encodeCommand = &cli.Command{
 		"Run 'sptenc check' to see the encoders and filters available in your ffmpeg build.\n\n" +
 		"CONCURRENT ENCODING\n" +
 		"The --" + concurrentSegmentsFlagName + " flag controls how many segments are searched in parallel (default: 1).\n" +
-		"The output is the same whatever the value, only the time it takes changes.\n" +
+		"The output is the same whatever the value, only the time it takes changes. One exception: a\n" +
+		"segment whose score does not fall as the QP rises, as a flat test pattern, can be kept at\n" +
+		"another QP, as it can by a second run, which starts from the stats cache of the first.\n" +
 		"  * GPU encoders: the encoding engines of the card are not the limit, the CPU decoding the FFV1\n" +
 		"    intermediate for them and computing VMAF is. Raise it until the CPU is saturated; the\n" +
 		"    driver's encode session limit is the hard stop.\n" +
