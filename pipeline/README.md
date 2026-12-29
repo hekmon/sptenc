@@ -33,7 +33,7 @@ It joins the encoders a PQ source is taken with (`hdrStaticEncoders`, `cmd/spten
 - **Scenes are detected on the source, never on a master made from it.** The master of a full range source does not hold its pictures, and scores otherwise.
 - **Frame N fed is frame N of the master**: every frame of the source is fed once, and a cut is an index, not a time (the comment of `DetectScenesTransNetV2`).
 - **The threshold is compared with the score as printed**, rounded to 4 decimals, so that a score of `split --list-scenes` can be given back as a threshold.
-- **The conversion of the frames to RGB stays ffmpeg's default**, each frame read as it declares, an RGB one not converted at all. It is not exact, and it is what the network was validated on. Another one needs the detection measured again, and the maintainer's agreement (the comment of `ffmpeg.FeedFrames`).
+- **The conversion of the frames to RGB stays ffmpeg's default**, each frame read as it declares, an RGB one not converted at all. Gray in limited range alone goes through a filter first: ffmpeg would read it as full range, and the cuts would depend on the decoder, a GPU giving YUV ([scores](../BENCHMARKS.md#what-the-scene-detection-reads)). The conversion is not exact, and it is what the network was validated on. Another one needs the detection measured again, and the maintainer's agreement (the comment of `ffmpeg.FeedFrames`).
 - **The network is run by the function the caller gives** (`RunNetwork`), refused when nil: in `sptenc`, a child process at the idle priority ([why](../cmd/sptenc/README.md#the-detections-child-process)).
 
 ### How to judge a change

@@ -3041,6 +3041,22 @@ Then the same bars, black at 0 and white at 255 for the full range ones, through
 - **Following the frame alone**, the first two came out at 0, 280, 496, 712 and 1020: black and white out of the limited range. Following the stream alone, the third would.
 - The fourth is limited range gray read as full range, its container saying so: the wrong label has to be corrected there.
 
+### What the scene detection reads
+
+On 2026-12-29, on the first machine of [Setup](#setup), ffmpeg's master build `N-130592-g2f9b44c128-20261223`: a clip of 10 s, 640x360 at 24 fps, five shots of 2 s in limited range gray (`testsrc2`, `mandelbrot`, `gradients`, `life`, a still sine), and the same luma with a neutral chroma in 4:2:0. `split --list-scenes`, with the pictures read as ffmpeg reads gray, then through the first half of the filter. Scores of the four cuts:
+
+| Clip | Decoded | Without | With |
+|---|---|---|---|
+| 4:2:0, FFV1 | in software | 0.9765, 0.9866, 0.4749, 0.9570 | the same |
+| Gray, FFV1 | in software | 0.9725, 0.9820, 0.5296, 0.9418 | 0.9765, 0.9866, 0.4749, 0.9570 |
+| Gray, HEVC (`libx265`, CRF 12) | in software | 0.9725, 0.9821, 0.5300, 0.9423 | 0.9765, 0.9866, 0.4702, 0.9574 |
+| Gray, AV1 (`libaom-av1`, CRF 10) | in software | 0.9725, 0.9820, 0.5283, 0.9418 | 0.9765, 0.9865, 0.4752, 0.9570 |
+| | by NVDEC | 0.9765, 0.9865, 0.4752, 0.9570 | the same |
+
+- **On ordinary pictures the scores move little, and no cut appears or goes** at the default threshold, 0.3.
+- **On dim ones a cut can.** Two shots of 2 s in AV1, sine patterns around 110 of 255, one across, one down: with an amplitude of 26, 0.8604 in software and 0.8989 by NVDEC; with 12, none in software and 0.3490 by NVDEC. With the filter, 0.8989 and 0.3490 either way.
+- A full range gray clip gives the scores it gave, 0.9755, 0.9866, 0.4840 and 0.9559.
+
 ### What VMAF says of it
 
 Harmonic mean of fidelity. "The right conversion" is the clip converted by the filter, whose levels are those of the source.
@@ -3060,4 +3076,4 @@ Harmonic mean of fidelity. "The right conversion" is the clip converted by the f
 - **A clip declaring limited range against the same one declaring none**, with `vmaf`: 100 without a word before, 75.10 with the first as the reference and 94.39 the other way round now, with a warning. ffmpeg reads the second as full range, so the two do not show the same levels.
 - **A full range gray clip declaring BT.709 against its own conversion declaring `smpte170m`**, with `vmaf`, which converts the matrix of the reference: 89.71 when the filter converting it is told full range, 100 when it is told limited range. ffmpeg has already converted the picture to limited range by then.
 
-**What it does not settle.** Flat synthetic bars, 12 frames, one machine. The pictures a GPU decoder gives for gray were not read: the filter was run on `nv12` and `p010le` pictures made by ffmpeg. `hevc_nvenc`, `av1_nvenc`, the VA-API encoders and `hevc_d3d12va` were not run.
+**What it does not settle.** Flat synthetic bars, 12 frames, one machine. For the pictures a GPU decoder gives for gray, NVDEC's alone were read, from AV1 ([above](#what-the-nvenc-functions-upload)); the filter was run here on `nv12` and `p010le` pictures made by ffmpeg. The VA-API encoders and `hevc_d3d12va` were not run.

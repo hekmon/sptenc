@@ -446,7 +446,7 @@ var encodeCommand = &cli.Command{
 			)
 			start := time.Now()
 			if scenes, frames, err = liveDetectScenes(ctx, inputPath, threshold, totalDuration,
-				videoStream.RFrameRate, cmd.Bool(debugFlagName), decoderCfg); err != nil {
+				videoStream.RFrameRate, cmd.Bool(debugFlagName), decoderCfg, grayRange); err != nil {
 				return fmt.Errorf("failed to detect scenes: %w", err)
 			}
 			// of the video, as its segments, which hold it alone, are added up by the search; the

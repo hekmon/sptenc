@@ -32,6 +32,10 @@ type FeedFramesConfig struct {
 	D3D12Dec        bool   // use D3D12VA for hardware-accelerated decoding
 	D3D12Device     int    // Direct3D 12 adapter index, see D3D12VADefaultDevice
 	VideoToolboxDec bool   // use VideoToolbox for hardware-accelerated decoding
+	// GrayRange is the range of a gray video when the caller has read it (see ReadGrayRange), which
+	// decides how its pictures are read: see WHY LIMITED RANGE GRAY IS CONVERTED FIRST. Empty, it is
+	// read here when the video is gray.
+	GrayRange GrayRange
 	// Reporting
 	Debug        func(msg string)
 	RuntimeError func(err error) // non fatal errors
@@ -106,6 +110,16 @@ type FeedFramesConfig struct {
 // which is what the pictures look like and what the detector was validated on. Relabelled, the
 // bytes of a tagged source change: on the 72 first frames of a 1280x720 BT.709 H.264 clip, 268,803
 // bytes of 279,936, up to 34 codes off.
+//
+// # WHY LIMITED RANGE GRAY IS CONVERTED FIRST
+//
+// swscale reads every gray picture as a full range one, whatever it declares, so gray in limited range
+// (see ReadGrayRange) would be fed with its black gray and its white dull. A GPU hands the same pictures
+// over as limited range YUV (nv12, from monochrome AV1), read as they are: the frames fed, and with them
+// the cuts, depended on the decoder. On a dim clip a cut scored 0.35 decoded by NVDEC and was missed
+// (under 0.3) in software. Such pictures go through limitedGrayToYUVFilter first: the frames are those of
+// the same film in 4:2:0, from any decoder, what a player shows, and what the master and the VMAF passes
+// hold. Any other video gets no filter.
 //
 // # WHY FFMPEG'S DEFAULT CONVERSION TO RGB
 //
@@ -206,9 +220,23 @@ func FeedFrames(ctx context.Context, config FeedFramesConfig) (frames int, err e
 		err = errors.New("output writer cannot be nil")
 		return
 	}
+	filters := ""
+	if config.GrayRange == "" {
+		var limited bool
+		if limited, err = isLimitedGray(ctx, config.Path, probeVideoStream(ctx, config.Path), "", config.Debug); err != nil {
+			return
+		}
+		if limited {
+			config.GrayRange = GrayRangeLimited
+		}
+	}
+	if config.GrayRange == GrayRangeLimited {
+		filters = "," + limitedGrayToYUVFilter // see WHY LIMITED RANGE GRAY IS CONVERTED FIRST
+	}
 	return feed(ctx, feedConfig{
 		path:            config.Path,
 		output:          config.Output,
+		filters:         filters,
 		frameSize:       config.Width * config.Height * 3,
 		outputArgs:      []string{"-pix_fmt", "rgb24", "-s", strconv.Itoa(config.Width) + "x" + strconv.Itoa(config.Height)},
 		nvDec:           config.NVDec,
@@ -231,6 +259,7 @@ func FeedFrames(ctx context.Context, config FeedFramesConfig) (frames int, err e
 type feedConfig struct {
 	path            string
 	output          io.Writer
+	filters         string // after the numbering of the frames, a comma first; empty for none
 	frameSize       int
 	outputArgs      []string
 	rawPipe         bool
@@ -293,9 +322,9 @@ func feed(ctx context.Context, config feedConfig) (frames int, err error) {
 		"-reinit_filter", "0", // the changes must be logged: see WHY ONE FILTER GRAPH FOR EVERY FRAME
 		"-i", config.path,
 		"-map", "0:V:0", // the video the master is made of, and nothing else: see WHY THE FIRST VIDEO STREAM ALONE
-		"-vf", frameIndexTimestamps, // the frames numbered by their index, nothing else: see WHY THE FRAMES ARE NUMBERED BY THEIR INDEX
+		"-vf", frameIndexTimestamps+config.filters, // the frames numbered by their index: see WHY THE FRAMES ARE NUMBERED BY THEIR INDEX
 		"-fps_mode", "passthrough", // each frame written once: see WHY -fps_mode passthrough
-		// no filter converting the frames, which are converted as they declare: see WHY NO RELABELLING
+		// the frames are converted as they declare: see WHY NO RELABELLING
 		"-f", "rawvideo",
 	)
 	args = append(args, config.outputArgs...)

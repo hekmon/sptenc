@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"al.essio.dev/pkg/shellescape"
 )
 
 // The size TransNetV2 reads its frames at.
@@ -584,6 +586,82 @@ func TestFeedFramesReport(t *testing.T) {
 	if limit := int(elapsed/StatsPeriod) + 2; len(reports) > limit {
 		t.Errorf("%d reports in %v, more than one per %v (%d at most)", len(reports), elapsed, StatsPeriod, limit)
 	}
+}
+
+// TestFeedFramesLimitedGray feeds for real gray pictures in limited range, 8 and 10 bits, FFV1 and HEVC:
+// their frames are, byte for byte, those of the same pictures in 4:2:0 with a neutral chroma, whether
+// the caller gives their range or not. Read as ffmpeg reads them, as full range ones, their black came
+// out dark gray, and the scene detection saw another film than the one a GPU decodes. Monochrome AV1
+// gives the same frames decoded by NVDEC, where there is one. Gray in full range, or declaring no range,
+// and 4:2:0 get no filter.
+func TestFeedFramesLimitedGray(t *testing.T) {
+	run := feedFramesTestTools(t)
+	hevcColorsEncoders(t, t.Context(), HEVCEncoderLibx265)
+	dir := t.TempDir()
+	clip := func(name, pixFmt, filter string, encode ...string) string {
+		path := filepath.Join(dir, name+".mkv")
+		run(append(append([]string{"-f", "lavfi", "-i", "testsrc2=size=320x192:rate=24", "-frames:v", "6", "-vf", "format=" + pixFmt + ",setparams=range=tv," + filter}, encode...), path)...)
+		return path
+	}
+	feed := func(path string, gray GrayRange, nvdec bool) (raw []byte, command string) {
+		t.Helper()
+		w := &feedFramesWriter{t: t}
+		if _, err := FeedFrames(t.Context(), FeedFramesConfig{Path: path, Width: feedFramesTestWidth, Height: feedFramesTestHeight, Output: w,
+			GrayRange: gray, NVDec: nvdec, Debug: func(msg string) {
+				if strings.HasPrefix(msg, "Feed frames with: ") {
+					command = msg
+				}
+			}}); err != nil {
+			t.Fatalf("%s: %s", filepath.Base(path), err)
+		}
+		return w.frames.Bytes(), command
+	}
+	ffv1, lossless := []string{"-c:v", "ffv1"}, []string{"-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "lossless=1:log-level=none"}
+	neutral, neutral10 := "lutyuv=u=128:v=128", "lutyuv=u=512:v=512"
+	yuv, yuv10 := clip("yuv", "yuv420p", neutral, ffv1...), clip("yuv10", "yuv420p10le", neutral10, ffv1...)
+	for _, tc := range []struct {
+		name, gray, yuv string
+	}{
+		{"8-bit FFV1", clip("gray", "yuv420p", "extractplanes=y", ffv1...), yuv},
+		{"10-bit FFV1", clip("gray10", "yuv420p10le", "extractplanes=y", ffv1...), yuv10},
+		{"8-bit HEVC", clip("gray_hevc", "yuv420p", "extractplanes=y", lossless...), yuv},
+	} {
+		if video := probeVideo(t, t.Context(), tc.gray); !IsGray(video.PixFmt) || video.ColorRange != "tv" {
+			t.Fatalf("%s: the clip holds %s pictures declaring %q, want gray and tv", tc.name, video.PixFmt, video.ColorRange)
+		}
+		want, _ := feed(tc.yuv, "", false)
+		for _, known := range []GrayRange{"", GrayRangeLimited} {
+			if got, _ := feed(tc.gray, known, false); len(want) != 6*feedFramesTestSize || !bytes.Equal(got, want) {
+				t.Errorf("%s, its range given as %q: the frames are not those of the same pictures in 4:2:0", tc.name, known)
+			}
+		}
+	}
+	full, undeclared := filepath.Join(dir, "full.mkv"), filepath.Join(dir, "undeclared.nut")
+	run("-f", "lavfi", "-i", "testsrc2=size=320x192:rate=24,format=gray", "-frames:v", "2", "-c:v", "ffv1", full)
+	run("-f", "lavfi", "-i", "testsrc2=size=320x192:rate=24,format=gray", "-frames:v", "2", "-c:v", "ffv1", undeclared)
+	for _, path := range []string{yuv, full, undeclared} {
+		if _, command := feed(path, "", false); !strings.Contains(command, shellescape.QuoteCommand([]string{"-vf", frameIndexTimestamps, "-fps_mode"})) {
+			t.Errorf("%s: want the numbering of the frames as the only filter, got\n%s", filepath.Base(path), command)
+		}
+	}
+	t.Run("NVDEC", func(t *testing.T) {
+		hevcColorsEncoders(t, t.Context(), AV1EncoderLibaom)
+		for _, pixFmt := range []string{"yuv420p", "yuv420p10le"} {
+			mono := clip("mono_"+pixFmt, pixFmt, "extractplanes=y", "-c:v", "libaom-av1", "-cpu-used", "8", "-crf", "10")
+			if output, err := exec.CommandContext(t.Context(), FFMPEGBinary, "-loglevel", "error", "-nostdin", "-hwaccel", "cuda",
+				"-hwaccel_output_format", "cuda", "-i", mono, "-f", "null", "-").CombinedOutput(); err != nil {
+				t.Skipf("NVDEC does not decode the clip here: %s\n%s", err, output)
+			}
+			want, _ := feed(mono, "", false)
+			got, command := feed(mono, "", true)
+			if !strings.Contains(command, "-hwaccel cuda") {
+				t.Fatalf("the clip was not given to NVDEC:\n%s", command)
+			}
+			if !bytes.Equal(got, want) {
+				t.Errorf("%s: NVDEC's frames are not those of the software decode", pixFmt)
+			}
+		}
+	})
 }
 
 // TestFeedFramesVideoToolbox feeds for real an 8-bit H.264 clip decoded by VideoToolbox: the bytes

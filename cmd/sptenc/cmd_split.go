@@ -215,7 +215,7 @@ var splitCommand = &cli.Command{
 		fmt.Fprintf(bypass, "Detecting scenes with threshold at %s...\n", pipeline.FormatSceneThreshold(threshold))
 		start := time.Now()
 		scenes, frames, err := liveDetectScenes(ctx, inputFilePath, threshold, stats.Format.Duration, videoStream.RFrameRate, cmd.Bool(debugFlagName),
-			decoderCfg)
+			decoderCfg, "") // the range of a gray input is read by the detection
 		if err != nil {
 			return fmt.Errorf("failed to detect scenes: %w", err)
 		}

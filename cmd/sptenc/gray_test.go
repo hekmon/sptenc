@@ -113,12 +113,25 @@ func firstFrameReads(log, path string) (reads int) {
 	return
 }
 
+// detectionReadsLimitedGray tells whether the scene detection of a log (--debug) read its frames through
+// the filter of limited range gray (see ffmpeg.FeedFrames).
+func detectionReadsLimitedGray(t *testing.T, log string) bool {
+	t.Helper()
+	for line := range strings.Lines(log) {
+		if strings.HasPrefix(line, "DEBUG: Feed frames with: ") {
+			return strings.Contains(line, "setparams=range=pc,scale=out_range=pc")
+		}
+	}
+	t.Fatalf("no command feeding the scene detection in\n%s", log)
+	return false
+}
+
 // TestEncodeLimitedGray runs encode for real on limited range gray pictures, a file and a pre-split
 // directory of two segments, with libx265 and with hevc_videotoolbox (skipped without it): the bars of
 // the output are the source's, brought to 10 bits, where ffmpeg, converting them as full range ones,
 // writes the black at 119 and the white at 869. The check of the output warns of nothing, but of the
-// matrix, which no conversion of gray pictures keeps, when the source declares one. The first frame of each file is read
-// once, however many QPs are tried.
+// matrix, which no conversion of gray pictures keeps, when the source declares one. The first frame of
+// each file is read once, however many QPs are tried, and the levels it told reach the scene detection.
 func TestEncodeLimitedGray(t *testing.T) {
 	encodeTools(t)
 	ctx := context.Background()
@@ -161,6 +174,9 @@ func TestEncodeLimitedGray(t *testing.T) {
 					checkGrayBars(t, ctx, output, frames, grayBarsLimited, 10)
 					if got := logWarnings(log, "output "); !slices.Equal(got, warnings) {
 						t.Errorf("want the warnings %q, got %q", warnings, got)
+					}
+					if !directory && !detectionReadsLimitedGray(t, log) {
+						t.Errorf("the scene detection read the pictures as full range ones:\n%s", log)
 					}
 					for _, input := range inputs {
 						if reads := firstFrameReads(log, input); reads != 1 {
@@ -235,6 +251,9 @@ func TestEncodeMagicYUVGray(t *testing.T) {
 			}
 			if got := logWarnings(log, "output "); len(got) > 0 {
 				t.Errorf("want no warning of the output, got %q", got)
+			}
+			if !tc.directory && detectionReadsLimitedGray(t, log) {
+				t.Errorf("the scene detection read the pictures as limited range ones:\n%s", log)
 			}
 		})
 	}

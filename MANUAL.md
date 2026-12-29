@@ -33,7 +33,7 @@ The conversion is ffmpeg's own, which every build has. Its 16-bit white is sligh
 
 ### Gray sources
 **A gray source keeps its levels when it says it is in limited range.** The container and the pictures can disagree, so sptenc reads both, the pictures on the first decoded frame:
-- **limited range** (both say `tv`, as `x265` and `aomenc` write gray from an ordinary film): the levels are kept as they are, brought to 10 bits, when the master is written. The segments of a pre-split directory get a master each for it, as RGB ones do. ffmpeg alone reads every gray picture as full range, whatever it declares: black would come out dark gray and white dull, under a VMAF score that passes (see [BENCHMARKS](BENCHMARKS.md#gray-sources-in-limited-range));
+- **limited range** (both say `tv`, as `x265` and `aomenc` write gray from an ordinary film): the levels are kept as they are, brought to 10 bits, when the master is written. The segments of a pre-split directory get a master each for it, as RGB ones do. The scene detection and VMAF read those levels too. ffmpeg alone reads every gray picture as full range, whatever it declares: black would come out dark gray and white dull, under a VMAF score that passes (see [BENCHMARKS](BENCHMARKS.md#gray-sources-in-limited-range));
 - **full range** (one of them says `pc`): converted to limited range, as any full range source;
 - **no range declared** (all other cases): read as full range. ffmpeg's own gray files are full range, and most codecs declare nothing in AVI, MP4, MOV or NUT. Its MagicYUV files are full range too, though their pictures say `tv`.
 

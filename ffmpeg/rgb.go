@@ -292,7 +292,8 @@ func isLimitedGray(ctx context.Context, path string, video *FFProbeBinaryStream,
 //
 // # WHO APPLIES IT
 //
-// FFV1VideoMaster and VMAFCompute, by themselves. The functions of the encoders do not: given a limited
+// FFV1VideoMaster and VMAFCompute, by themselves, and FeedFrames its first half. The functions of the
+// encoders do not: given a limited
 // range gray file, they encode it as ffmpeg reads it, as full range pictures, and VMAFCompute then
 // scores the difference. Give them the master of such a file, not the file.
 //
@@ -311,9 +312,13 @@ func isLimitedGray(ctx context.Context, path string, video *FFProbeBinaryStream,
 //     levels as they are too.
 //   - The matrix is dropped, as ffmpeg drops it from any gray picture it converts: gray looks the same
 //     under every matrix.
-const LimitedGrayToMasterFilter = "setparams=range=pc,scale=out_range=pc," +
+const LimitedGrayToMasterFilter = limitedGrayToYUVFilter + ",scale=out_chroma_loc=left,format=" + masterPixelFormat
+
+// limitedGrayToYUVFilter is the first half of LimitedGrayToMasterFilter: the same pictures in limited range
+// YUV of their own bit depth. It is what the scene detection reads them through (see FeedFrames).
+const limitedGrayToYUVFilter = "setparams=range=pc,scale=out_range=pc," +
 	"format=yuv420p|yuv420p9le|yuv420p10le|yuv420p12le|yuv420p14le|yuv420p16le," +
-	"setparams=range=tv,scale=out_chroma_loc=left,format=" + masterPixelFormat
+	"setparams=range=tv"
 
 // IsYUV420 reports whether ffprobe's pixel format (pix_fmt) is a planar YUV 4:2:0 one, the format of
 // the master and of every encode.

@@ -150,7 +150,7 @@ Limit: H.264 that turns to 4:0:0 past its start is not seen, and comes out wrong
 - **The encoder functions do not apply the filter**: a program calling one gives it the master, not the file.
 - **No range is read as full range**: ffmpeg's own full range gray declares nothing in several containers, and nothing tells it from limited range.
 
-A step that reads the source as YUV must apply the same filter, with the matrix of the run. The RGB, 4:4:4 and limited range gray segments of a [pre-split directory](../cmd/sptenc/README.md#pre-split-directories) get masters the same way.
+A step that reads the source as YUV must apply the same filter, with the matrix of the run. The scene detection applies its first half, up to YUV of the source's depth (`limitedGrayToYUVFilter`). The RGB, 4:4:4 and limited range gray segments of a [pre-split directory](../cmd/sptenc/README.md#pre-split-directories) get masters the same way.
 
 Rejected for gray:
 
@@ -428,7 +428,7 @@ What a file declares of HDR can be in its container, in its bitstream, or in bot
 
 Two readers take decoded frames through a pipe, one whole frame per write.
 
-**The scene detection** (`FeedFrames`): 48x27 pixels in RGB24, converted and scaled by ffmpeg's default settings. That conversion is not exact, and it is the one the network was validated on, so it stays ([measured](../BENCHMARKS.md#transnetv2s-input-frames)). Scaling on the other side of the pipe was rejected: a 1080p frame is 6,220,800 bytes there, a scaled one 3,888, and the pipe would set the pace.
+**The scene detection** (`FeedFrames`): 48x27 pixels in RGB24, converted and scaled by ffmpeg's default settings, gray in limited range first put [in YUV](#sources-that-are-converted). That conversion is not exact, and it is the one the network was validated on, so it stays ([measured](../BENCHMARKS.md#transnetv2s-input-frames)). Scaling on the other side of the pipe was rejected: a 1080p frame is 6,220,800 bytes there, a scaled one 3,888, and the pipe would set the pace.
 
 The detection is the first pass over a source, so it also refuses the changes in the middle of a stream that the final VMAF would refuse, hours later (`pictureChange`).
 

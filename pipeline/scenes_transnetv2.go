@@ -24,6 +24,9 @@ type TransNetV2ScenesConfig struct {
 	// HWDecoder decodes the frames fed to the network (the decoders incompatible with the codec
 	// of the input are ignored by ffmpeg.FeedFrames: software decode).
 	HWDecoder ffmpeg.HWDecoderConfig
+	// GrayRange is the range of a gray video when the caller has read it, empty otherwise (see
+	// ffmpeg.FeedFramesConfig.GrayRange).
+	GrayRange ffmpeg.GrayRange
 	// RunNetwork runs the network on the frames of the feed it is given and returns their
 	// probabilities, as transnetv2.Detect does: sptenc gives it the function running the network
 	// in a child process of its own (cmd/sptenc), tests transnetv2.Detect itself with a scorer of
@@ -101,6 +104,7 @@ func DetectScenesTransNetV2(ctx context.Context, config TransNetV2ScenesConfig) 
 			D3D12Dec:        config.HWDecoder.D3D12Dec,
 			D3D12Device:     config.HWDecoder.D3D12Device,
 			VideoToolboxDec: config.HWDecoder.VideoToolboxDec,
+			GrayRange:       config.GrayRange,
 			Debug:           config.Debug,
 			RuntimeError:    config.RuntimeError,
 			FramesReport:    config.FramesFedReport,

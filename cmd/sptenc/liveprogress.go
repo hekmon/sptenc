@@ -361,6 +361,9 @@ var sceneScorer transnetv2.Scorer
 // the container's, being only good for the progress bar: a subtitle or an audio stream can end long
 // after the video.
 //
+// grayRange is the range of a gray video when the caller has read it, empty otherwise: the detection
+// then reads it (see ffmpeg.FeedFramesConfig.GrayRange).
+//
 // The network runs in a child process, this executable started again (os.Executable, not a
 // lookup in the PATH) as probabilitiesCommand, at the idle priority (see runNetworkInChild): there
 // is no other way, a failure to start it fails the detection.
@@ -375,7 +378,7 @@ var sceneScorer transnetv2.Scorer
 // frames waiting in the relay, the pipes and the child (see runNetworkInChild), so the two differ
 // during the run and meet at its end.
 func liveDetectScenes(ctx context.Context, path string, threshold float64, totalDuration time.Duration,
-	frameRate string, debug bool, decoder ffmpeg.HWDecoderConfig) (scenes []ffmpeg.Scene, frames int, err error) {
+	frameRate string, debug bool, decoder ffmpeg.HWDecoderConfig, grayRange ffmpeg.GrayRange) (scenes []ffmpeg.Scene, frames int, err error) {
 	// which code computes the network, before it starts: where there is no assembly kernel, what
 	// makes the detection slow
 	fmt.Fprintf(liveprogress.Bypass(), "\t%s\n", kernelSentence(transnetv2.Kernel()))
@@ -424,6 +427,7 @@ func liveDetectScenes(ctx context.Context, path string, threshold float64, total
 		Threshold: threshold,
 		FrameRate: frameRate,
 		HWDecoder: decoder,
+		GrayRange: grayRange,
 		RunNetwork: func(ctx context.Context, config transnetv2.DetectConfig) (probabilities []float32, err error) {
 			probabilities, err = runNetwork(ctx, config)
 			frames = len(probabilities)
