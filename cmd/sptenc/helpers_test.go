@@ -2584,6 +2584,91 @@ func TestPlanVMAFColors(t *testing.T) {
 	}
 }
 
+// TestPlanVMAFColorsDeclareTheRate: each message saying how to declare the colors a file does not, with an
+// SDR model as with an HDR one, states the frame rate that file declares, which can be another rounding of
+// the other's; both, where neither declares them.
+func TestPlanVMAFColorsDeclareTheRate(t *testing.T) {
+	stream := func(matrix, frameRate string) *ffmpeg.FFProbeBinaryStream {
+		return &ffmpeg.FFProbeBinaryStream{PixFmt: "yuv420p10le", ColorSpace: matrix, ColorRange: "tv", ColorPrimaries: "bt2020", ColorTransfer: "bt709", RFrameRate: frameRate}
+	}
+	const options = "(ffmpeg's -colorspace, -color_primaries and -color_trc, with -map 0:V -map \"0:a?\" -c copy -r "
+	for _, tc := range []struct {
+		name                 string
+		reference, distorted *ffmpeg.FFProbeBinaryStream
+		model                ffmpeg.VMAFModel
+		says                 string
+	}{
+		{"distorted video, SDR model", stream("bt2020nc", "19001/317"), stream("", "60000/1001"), ffmpeg.VMAFModelFHD, "declare them in its file " + options + "60000/1001 into Matroska) and run again"},
+		{"reference, SDR model", stream("", "19001/317"), stream("bt2020nc", "60000/1001"), ffmpeg.VMAFModelFHD, "declare them in its file " + options + "19001/317 into Matroska) and run again"},
+		{"distorted video, HDR model", stream("bt2020nc", "19001/317"), stream("", "60000/1001"), ffmpeg.VMAFModelHDRFHD, "declare them in its file " + options + "60000/1001 into Matroska) and run again"},
+		{"reference, HDR model", stream("", "19001/317"), stream("bt2020nc", "60000/1001"), ffmpeg.VMAFModelHDRFHD, "declare them in its file " + options + "19001/317 into Matroska) and run again"},
+		{"neither, HDR model", stream("", "19001/317"), stream("", "60000/1001"), ffmpeg.VMAFModelHDRFHD,
+			"Declare them in the files " + options + "19001/317 into Matroska for the reference, -r 60000/1001 for the distorted video) and run again"},
+	} {
+		var plan vmafColors
+		cmd := &cli.Command{Name: "test", Flags: []cli.Flag{rgbMatrixFlag("")},
+			Action: func(ctx context.Context, cmd *cli.Command) (err error) {
+				plan, err = planVMAFColors(cmd, io.Discard, tc.reference, tc.distorted, tc.model, tc.model == ffmpeg.VMAFModelHDRFHD, false, grayRanges{})
+				return
+			}}
+		var said []string
+		if err := cmd.Run(t.Context(), []string{"test"}); err != nil {
+			said = []string{err.Error()}
+		} else {
+			said = plan.warnings
+		}
+		if n := strings.Count(strings.Join(said, "\n"), tc.says); n != 1 {
+			t.Errorf("%s: want %q once, got it %d times in %q", tc.name, tc.says, n, said)
+		}
+	}
+}
+
+// TestVMAFColorsDeclaredByACopy runs vmaf for real on a file declaring its colors and an MP4 one of the same
+// pictures declaring none, its times rounded to the millisecond, as a copy from Matroska leaves them: the
+// warning gives the options of ffmpeg declaring them, run as printed, and vmaf scores the copy with nothing left
+// to warn of, in either order. Without the rate, the copy declared its average one, 25000/1043 for 24000/1001,
+// and was refused for it. The MP4 file has subtitles, which ffmpeg does not copy into Matroska.
+func TestVMAFColorsDeclaredByACopy(t *testing.T) {
+	encodeTools(t)
+	ctx, dir := t.Context(), t.TempDir()
+	const pictures = "testsrc2=size=320x192:rate=24000/1001,format=yuv420p,setparams="
+	declaring := testSegmentDeclaring(t, ctx, dir, "declaring.mkv", pictures+"range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709", "-frames:v", "50", "-c:v", "ffv1")
+	none := testSegmentDeclaring(t, ctx, dir, "none.mkv", pictures+"range=tv:colorspace=unknown:color_primaries=unknown:color_trc=unknown", "-frames:v", "50", "-c:v", "ffv1")
+	source := filepath.Join(dir, "none.mp4")
+	subtitles := filepath.Join(dir, "subtitles.srt")
+	if err := os.WriteFile(subtitles, []byte("1\n00:00:00,000 --> 00:00:01,000\nsubtitle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	concatCutEncode(t, ctx, "copy", "-i", none, "-i", subtitles, "-c", "copy", "-c:s", "mov_text", source)
+	vmaf := func(reference, distorted string) (string, error) {
+		return runSptenc(t, nil, "vmaf", "--"+tmpDirFlagName, t.TempDir(), reference, distorted)
+	}
+	for _, order := range []struct {
+		name string
+		run  func(path string) (string, error)
+	}{
+		{"distorted video", func(path string) (string, error) { return vmaf(declaring, path) }},
+		{"reference", func(path string) (string, error) { return vmaf(path, declaring) }},
+	} {
+		log, err := order.run(source)
+		if err != nil {
+			t.Fatalf("%s: %s\n%s", order.name, err, log)
+		}
+		_, printed, _ := strings.Cut(log, "(ffmpeg's -colorspace, -color_primaries and -color_trc, with ")
+		options, _, found := strings.Cut(printed, " into Matroska) and run again")
+		if !found {
+			t.Fatalf("%s: want the options declaring the colors, got\n%s", order.name, log)
+		}
+		copied := filepath.Join(t.TempDir(), "copy.mkv")
+		args := append([]string{"-i", source, "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"},
+			strings.Fields(strings.ReplaceAll(options, `"`, ""))...)
+		concatCutEncode(t, ctx, "copy", append(args, copied)...)
+		if log, err := order.run(copied); err != nil || strings.Contains(log, "WARNING: ") {
+			t.Errorf("%s: want the copy scored without a warning, got %v\n%s", order.name, err, log)
+		}
+	}
+}
+
 // probeSegments is probePreSplitSegments as encode calls it: the first segment's first frame read
 // once (see readOnce).
 func probeSegments(ctx context.Context, segments []string) ([]time.Duration, bool, error) {

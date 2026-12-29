@@ -183,7 +183,7 @@ func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpe
 		ref.Matrix, ref.Range = string(plan.referenceRGBToYUV), "tv"
 	}
 	if hdrModel {
-		if err = plan.forHDRModel(model, ref, dist, gray, gray.howToDeclare(reference, distorted)); err == nil {
+		if err = plan.forHDRModel(model, reference, distorted, ref, dist, gray); err == nil {
 			plan.chromaLocations(reference, distorted)
 		}
 		return
@@ -314,8 +314,9 @@ func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpe
 	// What one declares and the other does not
 	for _, pair := range [][2]struct {
 		name   string
+		video  *ffmpeg.FFProbeBinaryStream
 		colors ffmpeg.Colors
-	}{{{"the distorted video", dist}, {"the reference", ref}}, {{"the reference", ref}, {"the distorted video", dist}}} {
+	}{{{"the distorted video", distorted, dist}, {"the reference", reference, ref}}, {{"the reference", reference, ref}, {"the distorted video", distorted, dist}}} {
 		lacking, other := pair[0], pair[1]
 		var names, values []string
 		for _, property := range []string{"matrix", "primaries", "transfer"} {
@@ -324,8 +325,8 @@ func planVMAFColors(cmd *cli.Command, out io.Writer, reference, distorted *ffmpe
 			}
 		}
 		if len(names) > 0 {
-			plan.warnings = append(plan.warnings, fmt.Sprintf("%s declares no %s, where %s declares %s: VMAF compares the pictures as they are, as if it declared the same. If it does not, declare them in its file (ffmpeg's -colorspace, -color_primaries and -color_trc, with -c copy) and run again",
-				lacking.name, joinWords(names, "or"), other.name, joinWords(values, "and")))
+			plan.warnings = append(plan.warnings, fmt.Sprintf("%s declares no %s, where %s declares %s: VMAF compares the pictures as they are, as if it declared the same. If it does not, declare them in its file (%s) and run again",
+				lacking.name, joinWords(names, "or"), other.name, joinWords(values, "and"), declareColors(lacking.video.RFrameRate)))
 		}
 	}
 	plan.chromaLocations(reference, distorted)
@@ -374,10 +375,11 @@ func (plan *vmafColors) chromaLocations(reference, distorted *ffmpeg.FFProbeBina
 }
 
 // forHDRModel plans the colors of a run scoring with an HDR model (see WITH AN HDR MODEL in
-// planVMAFColors), given the colors each input declares (an RGB input's matrix and range those of
-// its conversion): the relabel and the probe colors of each, the line saying libvmaf converts them,
-// and the warnings, the one of two ranges ending with howToDeclare (see grayRanges.howToDeclare).
-func (plan *vmafColors) forHDRModel(model ffmpeg.VMAFModel, ref, dist ffmpeg.Colors, gray grayRanges, howToDeclare string) error {
+// planVMAFColors), given the inputs and the colors each declares (an RGB input's matrix and range those
+// of its conversion): the relabel and the probe colors of each, the line saying libvmaf converts them,
+// and the warnings.
+func (plan *vmafColors) forHDRModel(model ffmpeg.VMAFModel, reference, distorted *ffmpeg.FFProbeBinaryStream, ref, dist ffmpeg.Colors,
+	gray grayRanges) error {
 	// a model made for PQ pictures given others: said first
 	transfer := func(value string) string {
 		if value == "" {
@@ -412,8 +414,9 @@ func (plan *vmafColors) forHDRModel(model ffmpeg.VMAFModel, ref, dist ffmpeg.Col
 	var missing []string
 	for _, pair := range [][2]struct {
 		name   string
+		video  *ffmpeg.FFProbeBinaryStream
 		colors *ffmpeg.Colors
-	}{{{"the distorted video", &dist}, {"the reference", &ref}}, {{"the reference", &ref}, {"the distorted video", &dist}}} {
+	}{{{"the distorted video", distorted, &dist}, {"the reference", reference, &ref}}, {{"the reference", reference, &ref}, {"the distorted video", distorted, &dist}}} {
 		lacking, other := pair[0], pair[1]
 		var names, values []string
 		for _, property := range []string{"matrix", "primaries", "transfer"} {
@@ -425,8 +428,8 @@ func (plan *vmafColors) forHDRModel(model ffmpeg.VMAFModel, ref, dist ffmpeg.Col
 			setColor(lacking.colors, property, value)
 		}
 		if len(names) > 0 {
-			plan.warnings = append(plan.warnings, fmt.Sprintf("%s declares no %s, where %s declares %s: libvmaf is told it declares the same, converting each file from the colors it declares. If it does not, declare them in its file (ffmpeg's -colorspace, -color_primaries and -color_trc, with -c copy) and run again",
-				lacking.name, joinWords(names, "or"), other.name, joinWords(values, "and")))
+			plan.warnings = append(plan.warnings, fmt.Sprintf("%s declares no %s, where %s declares %s: libvmaf is told it declares the same, converting each file from the colors it declares. If it does not, declare them in its file (%s) and run again",
+				lacking.name, joinWords(names, "or"), other.name, joinWords(values, "and"), declareColors(lacking.video.RFrameRate)))
 		}
 	}
 	for _, property := range []string{"matrix", "primaries", "transfer"} {
@@ -435,8 +438,8 @@ func (plan *vmafColors) forHDRModel(model ffmpeg.VMAFModel, ref, dist ffmpeg.Col
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("neither the reference nor the distorted video declares %s: the HDR model %s has libvmaf convert each file from the colors it declares, and libvmaf refuses pictures declaring none. Declare them in the files (ffmpeg's -colorspace, -color_primaries and -color_trc, with -c copy) and run again",
-			joinWords(missing, "or"), model)
+		return fmt.Errorf("neither the reference nor the distorted video declares %s: the HDR model %s has libvmaf convert each file from the colors it declares, and libvmaf refuses pictures declaring none. Declare them in the files (%s for the reference, -r %s for the distorted video) and run again",
+			joinWords(missing, "or"), model, declareColors(reference.RFrameRate), distorted.RFrameRate)
 	}
 	// what differs: converted by libvmaf, each file from what it declares
 	for _, property := range []struct {
@@ -466,7 +469,7 @@ func (plan *vmafColors) forHDRModel(model ffmpeg.VMAFModel, ref, dist ffmpeg.Col
 			pronoun = "them"
 		}
 		if property.name == "color range" {
-			howTo = howToDeclare
+			howTo = gray.howToDeclare(reference, distorted)
 		}
 		plan.warnings = append(plan.warnings, fmt.Sprintf("the reference declares %s, the distorted video %s: libvmaf converts each file from the %s it declares before the HDR model compares them, which is right if both declare %s truly (a mislabelled file is scored as players show it, in other colors)%s",
 			value(ref, gray.reference), value(dist, gray.distorted), property.name, pronoun, howTo))
@@ -712,6 +715,15 @@ func rangeRead(colorRange string, gray ffmpeg.GrayRange) string {
 		return "pc"
 	}
 	return rangeOrLimited(colorRange)
+}
+
+// declareColors tells which options of ffmpeg declare the colors of a file by a copy of its video and audio
+// into Matroska (see declareGrayRange), frameRate being the one the file declares: the Matroska muxer writes
+// the average one otherwise, and the vmaf command refuses the copy for a frame rate mismatch. Into Matroska
+// alone: an MP4 file takes its clock from that rate, and a Matroska one at 59.94 fps, declaring 19001/317,
+// copied so was refused as of a variable frame rate.
+func declareColors(frameRate string) string {
+	return "ffmpeg's -colorspace, -color_primaries and -color_trc, with -map 0:V -map \"0:a?\" -c copy -r " + frameRate + " into Matroska"
 }
 
 // howToDeclare returns what a warning of two ranges that differ adds where a gray file declares none.
