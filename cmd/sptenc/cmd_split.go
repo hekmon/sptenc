@@ -110,6 +110,14 @@ var splitCommand = &cli.Command{
 		if !fileInfos.Mode().IsRegular() {
 			return ctx, errors.New("input file must be a regular file")
 		}
+		// Before the output directory is created: a refusal leaves none
+		requestedDecoder, err := hwDecodeFlags(cmd)
+		if err != nil {
+			return ctx, err
+		}
+		if err = checkD3D12VAGPUIndex(ctx, cmd, requestedDecoder); err != nil {
+			return ctx, err
+		}
 		// Validate or create output directory
 		if !cmd.Bool(listScenesFlagName) {
 			fileInfos, err = os.Stat(outputDir)
@@ -124,9 +132,6 @@ var splitCommand = &cli.Command{
 			} else {
 				return ctx, fmt.Errorf("failed to access output directory: %w", err)
 			}
-		}
-		if _, err = hwDecodeFlags(cmd); err != nil {
-			return ctx, err
 		}
 		return ctx, nil
 	},

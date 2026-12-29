@@ -714,8 +714,8 @@ func HEVCVAAPIEncodeQP(ctx context.Context, config HEVCVAAPIEncodeQPConfig) (err
  * Windows only, Direct3D 12 hardware acceleration.
  * ffmpeg -h encoder=hevc_d3d12va
  * Windows only, vendor-agnostic (Intel/AMD/NVIDIA).
- * No GPU scaling filter exists for D3D12 (scale_d3d12 does not exist in FFmpeg),
- * so 8-bit sources require a CPU round-trip (hwdownload,format=p010le,hwupload).
+ * Needs ffmpeg 9.1: before it, the encoder gives no parameter sets to the container, and
+ * ffmpeg writes no Matroska file of it ("Could not write header", 9.0.1 and 8.0.1).
  */
 
 const (
@@ -729,6 +729,10 @@ const (
 	// HEVCD3D12VAQPMax is the maximum QP value accepted by hevc_d3d12va.
 	HEVCD3D12VAQPMax = 52
 
+	// hevcD3D12VABFrameCount is the most B-frames in a row HEVCD3D12VAEncodeQP asks for: ffmpeg's default
+	// for this encoder.
+	hevcD3D12VABFrameCount = 2
+
 	// D3D12VADefaultDevice is the default Direct3D 12 adapter index (first GPU).
 	D3D12VADefaultDevice = 0
 )
@@ -738,6 +742,9 @@ type HEVCD3D12VAEncodeQPConfig struct {
 	// Input
 	Input  string
 	Device int // Direct3D 12 adapter index, see D3D12VADefaultDevice
+	// NoBFrames encodes without B-frames, for a GPU whose driver fails on them, which
+	// HEVCD3D12VABFramesProbe tells. The same QP gives other pictures and another size without them.
+	NoBFrames bool
 	// Output
 	Quantization int    // HEVCLossless is not supported by hevc_d3d12va and will return an error
 	Output       string // .mkv (Matroska) file recommended: the most permissive container for stream copy
@@ -745,6 +752,8 @@ type HEVCD3D12VAEncodeQPConfig struct {
 	// first one rounds to (frameIndexTimestamps): the encode starts at 0 wherever its input's video
 	// starts. sptenc's pipeline sets it.
 	FromZero bool
+	// ownPriority leaves ffmpeg at the priority of this process, for the short encodes of HEVCD3D12VABFramesProbe.
+	ownPriority bool
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // stderr error output, stats output will be send in FFMPEGStatsReport
@@ -752,9 +761,11 @@ type HEVCD3D12VAEncodeQPConfig struct {
 }
 
 // HEVCD3D12VAEncodeQP encodes a video file to HEVC/H.265 using the D3D12VA hardware encoder via FFmpeg.
-// The encoder only accepts hardware frames ("Supported pixel formats: d3d12"), so hwupload is
-// mandatory on the software decode path. 4:2:2 and 4:4:4 chroma subsampling are not supported.
-// WARNING: currently untested
+// The encoder only accepts hardware frames ("Supported pixel formats: d3d12"): hwupload gives them,
+// whichever decoder the pictures come from. 4:2:2 and 4:4:4 chroma subsampling are not supported.
+// Ask HEVCD3D12VABFramesProbe first whether the GPU takes B-frames: on an NVIDIA one, every encode with
+// them fails.
+// Run on an NVIDIA GPU alone (RTX 5090, ffmpeg 9.1), no Intel nor AMD one.
 // A gray input in limited range is encoded as full range pictures, wrongly: give its master (see
 // LimitedGrayToMasterFilter, WHO APPLIES IT).
 func HEVCD3D12VAEncodeQP(ctx context.Context, config HEVCD3D12VAEncodeQPConfig) (err error) {
@@ -790,7 +801,6 @@ func HEVCD3D12VAEncodeQP(ctx context.Context, config HEVCD3D12VAEncodeQPConfig) 
 	if strings.Contains(pixFmt, "422") || strings.Contains(pixFmt, "444") {
 		return errors.New("d3d12va does not support 4:2:2 or 4:4:4 chroma subsampling")
 	}
-	is10Bit := strings.Contains(pixFmt, "p10") || strings.Contains(pixFmt, "10le")
 	// Prepare
 	args := []string{
 		"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
@@ -803,27 +813,18 @@ func HEVCD3D12VAEncodeQP(ctx context.Context, config HEVCD3D12VAEncodeQPConfig) 
 	if d3d12dec {
 		args = append(args,
 			"-hwaccel", "d3d12va",
-			"-hwaccel_output_format", "d3d12",
 			"-hwaccel_device", "d12", // reuse the named device
 		)
 	}
 	args = append(args, "-i", config.Input)
-	//// filter chain: stay on GPU or convert to p010le when necessary
-	if d3d12dec {
-		if !is10Bit {
-			// 8-bit source: round-trip through CPU for 10-bit conversion (no scale_d3d12 filter exists)
-			args = append(args, "-vf", encodeTimestamps(config.FromZero)+",hwdownload,format=p010le,hwupload")
-		} else {
-			// 10-bit source: d3d12 frames pass straight through, given their timestamps alone
-			args = append(args, "-vf", encodeTimestamps(config.FromZero))
-		}
-	} else {
-		if is10Bit {
-			args = append(args, "-vf", encodeTimestamps(config.FromZero)+",hwupload") // 10-bit software frames → d3d12
-		} else {
-			args = append(args, "-vf", encodeTimestamps(config.FromZero)+",format=p010le,hwupload") // 8-bit → 10-bit conversion, then upload
-		}
-	}
+	//// filter chain: every picture in memory, in 10 bits, then uploaded
+	// Without -hwaccel_output_format, ffmpeg brings what the GPU decodes back to memory before the
+	// filters, and gives in memory too the pictures its decoder leaves to the CPU (H.264 in 10 bits, HEVC
+	// in 12 bits): one chain takes them all. Kept on the GPU instead, the pictures of a decoder
+	// fail the encoder where the stream codes them larger than it shows them ("Encode failed", a
+	// 1080p file of hevc_nvenc, ffmpeg 9.1 on an RTX 5090), and scale_d3d12, the filter that would convert the
+	// 8-bit ones there, changes their colours (a luma PSNR of 29.6 dB against its input, 58.3 dB for this chain).
+	args = append(args, "-vf", encodeTimestamps(config.FromZero)+",format=p010le,hwupload")
 	//// flux selection
 	args = append(args,
 		"-map", "0:V:0", // the video alone: see HEVCLibx265EncodeQP
@@ -832,6 +833,16 @@ func HEVCD3D12VAEncodeQP(ctx context.Context, config HEVCD3D12VAEncodeQPConfig) 
 	args = append(args,
 		"-c:v", "hevc_d3d12va",
 		"-profile:v", "main10",
+	)
+	//// B-frames, or none: always written out
+	// NVIDIA's drivers fail every encode at the first one ffmpeg sends (see HEVCD3D12VABFramesProbe): DO NOT
+	// leave them on without having asked the GPU, nor turn them off for all.
+	bFrames := hevcD3D12VABFrameCount
+	if config.NoBFrames {
+		bFrames = 0
+	}
+	args = append(args,
+		"-bf", strconv.Itoa(bFrames),
 	)
 	//// quality
 	args = append(args,
@@ -881,8 +892,10 @@ func HEVCD3D12VAEncodeQP(ctx context.Context, config HEVCD3D12VAEncodeQPConfig) 
 		stderrForwarder(stderrPipe, config.RuntimeError)
 		close(stderrDone)
 	}()
-	if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
-		config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+	if !config.ownPriority {
+		if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
+			config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+		}
 	}
 	<-progressDone
 	<-stderrDone

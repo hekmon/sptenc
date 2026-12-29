@@ -251,6 +251,131 @@ func TestHEVCVideoToolboxFilterChain(t *testing.T) {
 	}
 }
 
+// TestHEVCD3D12VACommand reads the command line of HEVCD3D12VAEncodeQP, given to its Debug callback before
+// an ffmpeg that does not exist fails to start, for an input the GPU decodes and one it does not: the
+// frames in memory (no -hwaccel_output_format), in 10 bits whatever they are, then uploaded, and the number
+// of B-frames written out, 2 or none, whichever is asked. An input that can not be probed is taken for one the CPU decodes. The test needs no GPU.
+// Skipped without ffmpeg or ffprobe, and a case without the encoder of its clip.
+func TestHEVCD3D12VACommand(t *testing.T) {
+	ctx := context.Background()
+	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	encoders, err := GetEncoders(ctx)
+	if err != nil {
+		t.Fatalf("list ffmpeg's encoders: %s", err)
+	}
+	filters := shellescape.QuoteCommand([]string{"-vf", encodeTimestamps(true) + ",format=p010le,hwupload", "-map"})
+	for _, tc := range []struct {
+		encoder, pixFmt string
+		hardware        bool
+	}{
+		{"libx264", "yuv420p", true},
+		{"libx265", "yuv420p10le", true},
+		{"ffv1", "yuv420p10le", false},
+		{"ffv1", "gray10le", false},
+	} {
+		t.Run(tc.encoder+" "+tc.pixFmt, func(t *testing.T) {
+			if !encoders.Has(tc.encoder) {
+				t.Skipf("ffmpeg has no %s encoder", tc.encoder)
+			}
+			dir := t.TempDir()
+			input := filepath.Join(dir, "input.mkv")
+			if output, err := exec.CommandContext(ctx, FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i",
+				"testsrc2=size=320x192:rate=24", "-frames:v", "2", "-pix_fmt", tc.pixFmt, "-c:v", tc.encoder, input).CombinedOutput(); err != nil {
+				t.Fatalf("failed to write %s: %s\n%s", input, err, output)
+			}
+			ffmpegBinary := FFMPEGBinary
+			t.Cleanup(func() { FFMPEGBinary = ffmpegBinary })
+			FFMPEGBinary = filepath.Join(dir, "no-ffmpeg")
+			for _, noBFrames := range []bool{false, true} {
+				var command string
+				if err := HEVCD3D12VAEncodeQP(ctx, HEVCD3D12VAEncodeQPConfig{Input: input, NoBFrames: noBFrames, Quantization: 27, FromZero: true,
+					Output: filepath.Join(dir, "encode.mkv"), Debug: func(msg string) { command = msg }}); err == nil {
+					t.Errorf("want the start of %s failing, got no error", FFMPEGBinary)
+				}
+				bFrames := " -bf 2 "
+				if noBFrames {
+					bFrames = " -bf 0 "
+				}
+				for _, want := range []string{filters, bFrames} {
+					if !strings.Contains(command, want) {
+						t.Errorf("want %s in\n%s", want, command)
+					}
+				}
+				if strings.Contains(command, "-hwaccel_output_format") {
+					t.Errorf("want the frames decoded brought back to memory in\n%s", command)
+				}
+				if got := strings.Contains(command, " -hwaccel d3d12va "); got != tc.hardware {
+					t.Errorf("want the input decoded by the GPU: %t, got %t in\n%s", tc.hardware, got, command)
+				}
+			}
+		})
+	}
+}
+
+// TestHEVCD3D12VAEncodeQP encodes, for real, 24 frames of each kind of input: decoded by the GPU or by
+// the CPU, in 8, 10 and 12 bits, gray, with an alpha channel, and coded larger than shown (the pictures of
+// 320x180 of libx264 are coded on 192 lines), which the encoder refuses when they stay on the GPU. The
+// probe says whether they go with B-frames, and is right: a wrong answer fails every encode on an NVIDIA
+// GPU. Each encode must hold its input's frames at its input's times, in 10 bits, the gray ones with the
+// luma of their input within the loss of an encode and a neutral chroma. Skipped where the encoder does
+// not work (d3d12vaBFramesHere).
+func TestHEVCD3D12VAEncodeQP(t *testing.T) {
+	ctx := context.Background()
+	noBFrames := d3d12vaBFramesHere(t)
+	encoders, err := GetEncoders(ctx)
+	if err != nil {
+		t.Fatalf("list ffmpeg's encoders: %s", err)
+	}
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name, encoder, pixFmt, size string
+	}{
+		{"8-bit H.264", "libx264", "yuv420p", "320x192"},
+		{"8-bit H.264 coded larger than shown", "libx264", "yuv420p", "320x180"},
+		{"10-bit H.264", "libx264", "yuv420p10le", "320x180"},
+		{"8-bit HEVC", "libx265", "yuv420p", "320x180"},
+		{"10-bit HEVC", "libx265", "yuv420p10le", "320x180"},
+		{"10-bit HEVC coded larger than shown", "hevc_nvenc", "p010le", "320x180"},
+		{"12-bit HEVC", "libx265", "yuv420p12le", "320x192"},
+		{"10-bit FFV1", "ffv1", "yuv420p10le", "320x180"},
+		{"10-bit FFV1 with alpha", "ffv1", "yuva420p10le", "320x192"},
+		{"10-bit gray HEVC", "libx265", "gray10le", "320x192"},
+		{"10-bit gray FFV1", "ffv1", "gray10le", "320x192"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !encoders.Has(tc.encoder) {
+				t.Skipf("ffmpeg has no %s encoder", tc.encoder)
+			}
+			input := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "_")+".mkv")
+			if output, err := exec.CommandContext(ctx, FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i",
+				"testsrc2=size="+tc.size+":rate=24", "-frames:v", "24", "-pix_fmt", tc.pixFmt, "-c:v", tc.encoder, input).CombinedOutput(); err != nil {
+				if tc.encoder == string(HEVCEncoderNVEnc) {
+					t.Skipf("%s does not encode on this machine: %s\n%s", tc.encoder, err, output)
+				}
+				t.Fatalf("failed to write %s: %s\n%s", input, err, output)
+			}
+			encode := filepath.Join(dir, "encode_"+filepath.Base(input))
+			if err := HEVCD3D12VAEncodeQP(ctx, HEVCD3D12VAEncodeQPConfig{Input: input, NoBFrames: noBFrames, Quantization: 20, Output: encode, FromZero: true,
+				RuntimeError: func(err error) { t.Errorf("ffmpeg said: %s", err) }}); err != nil {
+				t.Fatal(err)
+			}
+			if want, got := videoTimes(t, input), videoTimes(t, encode); len(want) != 24 || !slices.Equal(got, want) {
+				t.Errorf("the encode holds %d frames at %v, its input %d at %v", len(got), got, len(want), want)
+			}
+			if got := probeVideo(t, ctx, encode).PixFmt; got != "yuv420p10le" {
+				t.Errorf("the encode holds %s pictures, want yuv420p10le", got)
+			}
+			if tc.pixFmt == "gray10le" {
+				checkGrayEncode(t, ctx, input, encode)
+			}
+		})
+	}
+}
+
 // TestNVEncLookahead checks the command lines of the NVENC encode functions, read from their Debug
 // callback (see HEVCNVEncEncodeQP): -rc-lookahead 32 for an input that is not PQ, at a QP and in
 // lossless, and no lookahead for a PQ input, with hevc_nvenc and av1_nvenc, the input's PQ said by

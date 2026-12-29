@@ -36,6 +36,10 @@ type EncoderAdapter struct {
 	NVIDIAGPUIndex    int
 	VAAPIRendererPath string
 	D3D12VAGPUIndex   int
+	// D3D12VANoBFrames makes hevc_d3d12va encode without B-frames, for a GPU whose driver fails on
+	// them: the answer of ffmpeg.HEVCD3D12VABFramesProbe on D3D12VAGPUIndex, to be set before Name is read.
+	// Read by that encoder alone.
+	D3D12VANoBFrames bool
 	// SourcePQ tells that the source is coded with the PQ transfer (the first segment of a
 	// pre-split directory standing for every one): the NVENC encoders then run without a lookahead
 	// (see ffmpeg.HEVCNVEncEncodeQP). Read by them alone.
@@ -68,8 +72,21 @@ type EncoderAdapter struct {
 	HWDecoder ffmpeg.HWDecoderConfig
 }
 
-// Name returns the encoder identifier.
+// noBFramesMarker follows the name of hevc_d3d12va encoding without B-frames, see Name.
+const noBFramesMarker = "~bf0"
+
+// Name returns the encoder identifier, which the QP statistics are kept under: the encoder's name, with a
+// mark for hevc_d3d12va without B-frames.
+//
+// # WHY A MARK WITHOUT B-FRAMES, NONE WITH THEM
+//
+// The same thresholds are met at other QPs with B-frames and without: the statistics of one can not
+// seed the other. sptenc v0.2.0 left ffmpeg's default, B-frames, so the files it wrote are those of the
+// encodes with them, and keep their name. Those of every other encoder do too.
 func (e *EncoderAdapter) Name() string {
+	if e.Encoder == ffmpeg.HEVCEncoderD3D12VA && e.D3D12VANoBFrames {
+		return string(e.Encoder) + noBFramesMarker
+	}
 	return string(e.Encoder)
 }
 
@@ -128,6 +145,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 		err = ffmpeg.HEVCD3D12VAEncodeQP(ctx, ffmpeg.HEVCD3D12VAEncodeQPConfig{
 			Input:             input,
 			Device:            e.D3D12VAGPUIndex,
+			NoBFrames:         e.D3D12VANoBFrames,
 			Quantization:      qp,
 			Output:            output,
 			FromZero:          true,

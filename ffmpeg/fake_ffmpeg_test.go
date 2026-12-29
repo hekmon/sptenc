@@ -103,6 +103,8 @@ const (
 	// fakeFFprobePriority stands in for ffprobe: it waits as fakeFFmpegPriority does, and prints the
 	// level its process is at as the name of the format of a report.
 	fakeFFprobePriority = "ffprobe-priority"
+	// fakeFFmpegD3D12VA stands in for the ffmpeg and the ffprobe of the hevc_d3d12va probe (runFakeD3D12VA).
+	fakeFFmpegD3D12VA = "d3d12va"
 )
 
 // The files of fakeFFmpegPasses in its directory, and the frames it reports.
@@ -136,6 +138,8 @@ var vmafPathUnescaper = strings.NewReplacer(
 // and returns its exit status.
 func runFakeFFmpeg(fake, path string, args []string) int {
 	switch fake {
+	case fakeFFmpegD3D12VA:
+		return runFakeD3D12VA(path, args)
 	case fakeFFmpegMark:
 		if err := os.WriteFile(path, nil, 0o644); err != nil {
 			fmt.Fprintln(os.Stderr, err)

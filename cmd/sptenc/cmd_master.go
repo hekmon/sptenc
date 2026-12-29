@@ -90,7 +90,11 @@ var masterCommand = &cli.Command{
 		if inputFilePath == outputFilePath {
 			return ctx, errors.New("input file and output file must be different paths")
 		}
-		if _, err := hwDecodeFlags(cmd); err != nil {
+		requestedDecoder, err := hwDecodeFlags(cmd)
+		if err != nil {
+			return ctx, err
+		}
+		if err = checkD3D12VAGPUIndex(ctx, cmd, requestedDecoder); err != nil {
 			return ctx, err
 		}
 		return ctx, nil

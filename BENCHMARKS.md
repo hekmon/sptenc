@@ -49,6 +49,7 @@ The measurements behind the quality, banding, search time, file size and disk sp
 45. [Chroma locations](#chroma-locations)
 46. [The colours VideoToolbox writes](#the-colours-videotoolbox-writes)
 47. [Gray sources in limited range](#gray-sources-in-limited-range)
+48. [`hevc_d3d12va` on an NVIDIA GPU](#hevc_d3d12va-on-an-nvidia-gpu)
 
 ## Setup
 
@@ -3005,7 +3006,7 @@ A frame of each software pixel format of ffmpeg 9.1, declaring `pc` and `bt709`,
 
 The two outputs of the `fcc` file above, the one with the colours in its bitstream first, merged by ffmpeg's concat demuxer (`-c copy`, 192 frames), decoded by ffmpeg's command line and compared frame by frame with the outputs alone: the 96 frames of the second part differ, ffmpeg reconfiguring its filters and converting them, where the bitstream goes from `fcc` to unspecified. With `-reinit_filter 0`, none differs. In the other order, none differs either way.
 
-**What it does not settle.** One chip, one version of macOS and one of ffmpeg: what VideoToolbox accepts can change with each. Each value was tried with the others at BT.709, on synthetic pictures. Only ffmpeg read the outputs, no other player. `hevc_nvenc`, `av1_nvenc`, the VA-API encoders and `hevc_d3d12va` were not run.
+**What it does not settle.** One chip, one version of macOS and one of ffmpeg: what VideoToolbox accepts can change with each. Each value was tried with the others at BT.709, on synthetic pictures. Only ffmpeg read the outputs, no other player. The VA-API encoders were not run; the NVENC ones and `hevc_d3d12va` were, [on another machine](#hevc_d3d12va-on-an-nvidia-gpu).
 
 ## Gray sources in limited range
 
@@ -3100,4 +3101,89 @@ Harmonic mean of fidelity. "The right conversion" is the clip converted by the f
 - **A clip declaring limited range against the same one declaring none**, with `vmaf`: 100 without a word before, 75.10 with the first as the reference and 94.39 the other way round now, with a warning. ffmpeg reads the second as full range, so the two do not show the same levels.
 - **A full range gray clip declaring BT.709 against its own conversion declaring `smpte170m`**, with `vmaf`, which converts the matrix of the reference: 89.71 when the filter converting it is told full range, 100 when it is told limited range. ffmpeg has already converted the picture to limited range by then.
 
-**What it does not settle.** Flat synthetic bars, 12 frames, one machine. For the pictures a GPU decoder gives for gray, NVDEC's alone were read, from AV1 ([above](#what-the-nvenc-functions-upload)); the filter was run here on `nv12` and `p010le` pictures made by ffmpeg. The VA-API encoders and `hevc_d3d12va` were not run.
+**What it does not settle.** Flat synthetic bars, 12 frames, one machine. For the pictures a GPU decoder gives for gray, NVDEC's alone were read, from AV1 ([above](#what-the-nvenc-functions-upload)); the filter was run here on `nv12` and `p010le` pictures made by ffmpeg. The VA-API encoders were not run; `hevc_d3d12va` was, apart ([its bars](#d3d12va-encodes-of-sptenc)).
+
+## `hevc_d3d12va` on an NVIDIA GPU
+
+On 2026-12-29, on Windows 11 with a Ryzen 9 9950X3D and an RTX 5090 (driver 32.0.16.2147), the only GPU of the machine that encodes. ffmpeg 9.1, 9.0.1 and 8.0.1, the full builds of gyan.dev. Synthetic clips of ffmpeg, 12 to 48 frames unless said otherwise, at QP 27.
+
+### B-frames
+
+| `-bf` | ffmpeg 9.1, Matroska | 9.0.1 and 8.0.1, Matroska | 9.0.1 and 8.0.1, raw HEVC, MPEG-TS, MP4 and NUT |
+|---|---|---|---|
+| none given (2), 1, 2, 3, 7 | fails at the first B-frame | `Could not write header` | fails at the first B-frame (2 alone was tried) |
+| 0 | every frame encoded | `Could not write header` | every frame encoded |
+
+- The failure is `Encode failed: Unknown error occurred`, or an upload of a frame that fails because the encoder has. ffmpeg's debug log shows the I and the P frames sent, then the error at the first B-frame.
+- With B-frames, none of these changed it on 9.1: one or two references, `-b_depth` 2 and 3, `-async_depth 1`, `-g 250`, the level, the motion estimation, 8-bit pictures, no QP given, nor a picture of 1280x704, 1024x576, 1920x1080, 1920x1088 or 3840x2160. `h264_d3d12va` does the same, with B-frames and without.
+- Without them, sizes from 160x90 to 7680x4320 were encoded, odd ones among them. 128x128 and 144x144 were refused (`Failed to create encoder heap`), under the smallest picture sptenc takes.
+- No option nor bitstream filter tried made 9.0.1 or 8.0.1 write Matroska: the encoder gives the container no parameter sets.
+
+### Why the driver fails
+
+Two switches were put in the source of ffmpeg 9.0.2, built for this: leave out the reconstructed picture of the pictures that are not references, or flag every picture as a reference. 12 frames of 640x384 in 8 bits, raw HEVC. With the debug layer of Direct3D 12, the device is reported lost with `DXGI_ERROR_DRIVER_INTERNAL_ERROR`.
+
+| ffmpeg | `-bf` | Result |
+|---|---|---|
+| as it is | 2 | device lost at the first B-frame |
+| as it is | 3, `-b_depth 2` | the I, the P and the B-frame the others refer to pass, device lost at the next B-frame |
+| the reconstructed picture left out where the picture is not a reference | 2; 3 with `-b_depth 2` | 12 frames |
+| every picture flagged as a reference | 2 | 12 frames |
+| no picture flagged as a reference | 0 | device lost at the first I frame |
+
+What makes the driver fail is a picture flagged as no reference and given a place for its reconstruction, not the B-frame. With the first change alone, that ffmpeg encoded 48 frames of 640x384, 1280x720, 1920x1080 and 3840x2160 in 10 bits with 0, 1, 2, 3 and 7 B-frames, and with 3 at a depth of 2 and 7 at a depth of 3. The pictures were compared with their input at 640x384, 1920x1080 and 3840x2160, for 0, 2, 3 at a depth of 2 and 7 at a depth of 3: a luma PSNR of 58.3 dB or more on every frame.
+
+### What B-frames save
+
+The size at a harmonic mean of 93, the original score of `vmaf_v1.0.16_3d0h`, against the same encoder without B-frames. Encodes of 96 frames of 1280x720 at six QPs, the size between two of them interpolated. `hevc_d3d12va` with the ffmpeg changed as above, `hevc_nvenc` with 3 B-frames for comparison.
+
+| Content, made by ffmpeg | D3D12VA, 2 | D3D12VA, 3 at a depth of 2 | NVENC, 3 |
+|---|---|---|---|
+| a zoom in a fractal | +3.3% | +2.2% | -1.2% |
+| a pan over a fractal, with grain | -10.8% | -13.7% | -45.9% |
+| a pan over a noise texture | -1.1% | -7.1% | not reached |
+| `testsrc2` | +7.4% | +4.6% | +13.7% |
+
+An order of size, on pictures no film looks like.
+
+### The path of the pictures
+
+| Pictures | Kept on the GPU | Through memory |
+|---|---|---|
+| HEVC 10-bit of `hevc_nvenc`, 1280x720, 1920x1080, 3840x2160 | `Encode failed` | every frame encoded |
+| The same at 1920x1088, 2560x1440, 3840x2176 | every frame encoded | every frame encoded |
+| HEVC 10-bit of `libx265`, the six sizes | every frame encoded | every frame encoded |
+| H.264 8-bit, 1920x1080, converted by `scale_d3d12=format=p010le` | luma PSNR 29.6 dB | 58.3 dB |
+
+- `hevc_nvenc` codes 1280x720 as 1280x736 and 2560x1440 as it is: the pictures that fail are coded larger than they are shown.
+- 240 frames of 3840x2160 took 5.0 s through memory.
+- The D3D12VA decoder of ffmpeg left H.264 10-bit, HEVC 12-bit and gray HEVC to the CPU. It decoded H.264 8-bit, HEVC 10-bit and AV1 10-bit.
+
+### Colours
+
+38 combinations of range, matrix, transfer and primaries, each value in turn with the others at BT.709 (`pc`, 11 matrices, 15 transfers, 10 primaries), given to the encoder on 3 frames and read in the raw stream: `hevc_d3d12va`, `hevc_nvenc` and `av1_nvenc` kept the 38.
+
+### D3D12VA encodes of sptenc
+
+With ffmpeg 9.1 the probe of B-frames, once a run, turned them off in every run below ([its time](#the-probe-of-b-frames)). Then with ffmpeg's master of 2026-09-19, changed [as above](#why-the-driver-fails), making the encodes of `hevc_d3d12va` and 9.1 the rest: the probe passed, and every encode had its B-frames.
+
+- **Two encodes at once** (`cmd/concurrency-check`, a synthetic 1080p clip of 240 frames at QP 26): the 10 encodes alone and the 20 made two at a time have the same size and the same pictures. So have 3 alone and 6 two at a time with B-frames.
+- **`encode`, 144 frames at 24000/1001 in three scenes**, H.264 8-bit and HEVC 10-bit, each as a file and as a directory of three segments: 144 frames in each output, 93 of them B-frames in the second case, BT.709, limited range and chroma on the left declared, no warning but the one on the B-frames.
+- **Limited range gray bars** (64, 280, 500, 720 and 940 in 10 bits), 48 frames: 65, 280, 500, 720 and 940 in the output of a file, 63, 277, 498, 719 and 940 in the one of a directory, the chroma at 512, with B-frames and without.
+
+### The probe of B-frames
+
+Eight black frames written with FFV1, encoded with B-frames, without, then with again, on ffmpeg 9.1, where the B-frames fail. Three runs of each size, the longest given.
+
+| Pictures | The whole probe | The second try with B-frames | The clip on the disk |
+|---|---|---|---|
+| 640x384 | 1.2 s | 0.4 s | 31 kB |
+| 1920x1080 | 1.3 s | 0.4 s | 257 kB |
+| 3840x2160 | 1.9 s | 0.5 s | 1.0 MB |
+| 7680x4320 | 3.8 s | 1.0 s | 4.1 MB |
+
+- **On a busy machine**, 64 threads computing at the normal priority on 32 processors, at 3840x2160: at the idle priority, that of sptenc's long runs, the first encode took 38.3 s and ended with those threads, which ran for 40 s. At the normal priority it took 10.6 s, and the whole probe 22.9 s.
+- **The first words of ffmpeg change with the size.** At 3840x2160 and 7680x4320, the upload of a next frame often fails before the encoder says that it has (`Could not create the texture`, `Failed to upload frame`). `Encode failed: Unknown error occurred` was among the lines of the 24 failures read.
+- **A GPU index that does not exist** was found in 0.5 to 0.9 s with 9.1. Given such an index, 8.0.1, 9.0.1 and 9.1 work without naming a GPU, where they name the one of the index 0 and of the index 1.
+
+**What it does not settle.** One GPU and one driver: no Intel nor AMD GPU was run, where B-frames are reported to work. Synthetic clips say nothing of its files against those of `hevc_nvenc`.

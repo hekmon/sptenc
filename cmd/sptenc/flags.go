@@ -67,7 +67,9 @@ func hardwareAccelFlags(scope hwAccelScope) (flags []cli.Flag) {
 			Usage:    "GPU device index for D3D12VA hardware acceleration",
 			Value:    ffmpeg.D3D12VADefaultDevice,
 			OnlyOnce: true,
-			Category: hardwareAccelerationCategoryName,
+			// one Windows does not have is refused by checkD3D12VAGPUIndex
+			Validator: validateD3D12VAGPUIndex,
+			Category:  hardwareAccelerationCategoryName,
 		},
 	}
 	flags = append(flags,
@@ -149,6 +151,13 @@ func encodeHWDecoder(cmd *cli.Command, encoder ffmpeg.Encoder) (dec ffmpeg.HWDec
 		return
 	}
 	return ffmpeg.ResolveHWDecoder(encoder, requested)
+}
+
+func validateD3D12VAGPUIndex(v int) error {
+	if v < 0 {
+		return fmt.Errorf("must be 0 (the first GPU) or more")
+	}
+	return nil
 }
 
 func validateConcurrentSegments(v int) error {

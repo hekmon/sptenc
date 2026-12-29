@@ -32,7 +32,7 @@ var (
 	// the machine stays responsive. The reads of ffprobe that can go through a whole file ask for it too
 	// (GetStreamsInfosConfig.WholeFile, the first packet of a stream, the lists of packets). The short
 	// calls ask for nothing and run at sptenc's own level: ffprobe's other reports of the streams, the
-	// version checks, the listings of the encoders and filters, the preflight probes of VMAF. A
+	// version checks, the listings of the encoders and filters, the preflight probes of VMAF and of hevc_d3d12va. A
 	// process at that level asking for a higher one is refused without privileges: sptenc run under
 	// nice 19 would see every call fail if it asked for nice 5, where asking for 19 is no rise.
 	ProcessPriority = processpriority.Idle

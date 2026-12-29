@@ -134,7 +134,7 @@ func TestEncoderAdapter_EncodeVideoAlone(t *testing.T) {
 		ffmpeg.AV1EncoderLibaom, ffmpeg.AV1EncoderSVTAV1, ffmpeg.AV1EncoderNVEnc, ffmpeg.AV1EncoderVAAPI,
 	} {
 		t.Run(string(encoder), func(t *testing.T) {
-			adapter := &EncoderAdapter{Encoder: encoder, VAAPIRendererPath: ffmpeg.VAAPIDefaultDevice}
+			adapter := &EncoderAdapter{Encoder: encoder, VAAPIRendererPath: ffmpeg.VAAPIDefaultDevice, D3D12VANoBFrames: d3d12vaNoBFramesHere(t, encoder)}
 			qpMin, qpMax, found := adapter.QPRange()
 			if !found {
 				t.Fatalf("no QP range for %s", encoder)
@@ -195,7 +195,7 @@ func TestEncoderAdapter_EncodeQPRangeEnds(t *testing.T) {
 		ffmpeg.AV1EncoderLibaom, ffmpeg.AV1EncoderSVTAV1, ffmpeg.AV1EncoderNVEnc, ffmpeg.AV1EncoderVAAPI,
 	} {
 		t.Run(string(encoder), func(t *testing.T) {
-			adapter := &EncoderAdapter{Encoder: encoder, VAAPIRendererPath: ffmpeg.VAAPIDefaultDevice}
+			adapter := &EncoderAdapter{Encoder: encoder, VAAPIRendererPath: ffmpeg.VAAPIDefaultDevice, D3D12VANoBFrames: d3d12vaNoBFramesHere(t, encoder)}
 			qpMin, qpMax, found := adapter.QPRange()
 			if !found {
 				t.Fatalf("no QP range for %s", encoder)
@@ -232,6 +232,80 @@ func TestEncoderAdapter_EncodeQPRangeEnds(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// d3d12vaNoBFramesHere asks the GPU, for hevc_d3d12va alone, whether its encodes must go without B-frames,
+// as sptenc does before a run: with them, every encode fails on an NVIDIA GPU, and the test would be skipped
+// where the encoder works. It skips the test where it does not.
+func d3d12vaNoBFramesHere(t *testing.T, encoder ffmpeg.Encoder) bool {
+	t.Helper()
+	if encoder != ffmpeg.HEVCEncoderD3D12VA {
+		return false
+	}
+	answer, err := ffmpeg.HEVCD3D12VABFramesProbe(t.Context(), ffmpeg.HEVCD3D12VABFramesProbeConfig{Dir: t.TempDir()})
+	if err != nil {
+		t.Skip(err)
+	}
+	return answer.Off
+}
+
+// TestEncoderAdapter_D3D12VANoBFrames: the adapter gives hevc_d3d12va its B-frames, 2 unless they are off,
+// read in the command line from the debug callback. ffmpeg and ffprobe are paths that do not exist: the
+// command line is given before ffmpeg starts.
+func TestEncoderAdapter_D3D12VANoBFrames(t *testing.T) {
+	ffmpegBinary, ffprobeBinary := ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary
+	t.Cleanup(func() { ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary = ffmpegBinary, ffprobeBinary })
+	dir := t.TempDir()
+	ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary = filepath.Join(dir, "no-ffmpeg"), filepath.Join(dir, "no-ffprobe")
+	for noBFrames, want := range map[bool]string{false: " -bf 2 ", true: " -bf 0 "} {
+		var command string
+		adapter := &EncoderAdapter{Encoder: ffmpeg.HEVCEncoderD3D12VA, D3D12VAGPUIndex: 3, D3D12VANoBFrames: noBFrames}
+		if err := adapter.Encode(t.Context(), filepath.Join(dir, "segment.mkv"), filepath.Join(dir, "encode.mkv"), 26,
+			core.VideoStream{}, nil, func(msg string) { command = msg }, nil); err == nil {
+			t.Error("want the start of ffmpeg failing, got no error")
+		}
+		for _, want := range []string{want, "d3d12va=d12:3"} {
+			if !strings.Contains(command, want) {
+				t.Errorf("without B-frames %t: want %q in\n%s", noBFrames, want, command)
+			}
+		}
+	}
+}
+
+// TestEncoderAdapter_CacheNames pins the name of the QP statistics of every encoder: its own, that of the
+// files sptenc v0.2.0 wrote, hevc_d3d12va with B-frames included, which that version encoded with. Without
+// B-frames, hevc_d3d12va gets files of its own, read back as such, and no other encoder's name moves.
+func TestEncoderAdapter_CacheNames(t *testing.T) {
+	off := float64(core.VMAFOffValue)
+	profile, err := core.NewVMAFChecker(off, off, off, off, off, off, 93, off)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, encoder := range []string{"libx265", "hevc_nvenc", "hevc_vaapi", "hevc_d3d12va", "hevc_videotoolbox",
+		"libaom-av1", "libsvtav1", "av1_nvenc", "av1_vaapi"} {
+		for _, noBFrames := range []bool{false, true} {
+			want := encoder
+			if encoder == "hevc_d3d12va" && noBFrames {
+				want = "hevc_d3d12va~bf0"
+			}
+			adapter := &EncoderAdapter{Encoder: ffmpeg.Encoder(encoder), D3D12VANoBFrames: noBFrames}
+			qpMin, qpMax, found := adapter.QPRange()
+			if !found {
+				t.Fatalf("no QP range for %s", encoder)
+			}
+			cache, err := core.NewStatsCacheHistory(t.TempDir(), adapter.Name(), qpMin, qpMax, "vmaf_v1.0.16_3d0h", false, profile, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := filepath.Base(cache.GetPath())
+			if file := "qphistory_" + want + ".model~vmaf_v1.0.16_3d0h_vmaf-LTF8LTF8LTF8LTF8LTF8LTF8OTN8LTE.json"; name != file {
+				t.Errorf("%s, without B-frames %t: want %s, got %s", encoder, noBFrames, file, name)
+			}
+			if identity, ok := core.ParseCacheFilename(name); !ok || identity.Encoder != want || identity.VMAFModel != "vmaf_v1.0.16_3d0h" || identity.OriginalScore {
+				t.Errorf("%s read back as %+v (%t)", name, identity, ok)
+			}
+		}
 	}
 }
 

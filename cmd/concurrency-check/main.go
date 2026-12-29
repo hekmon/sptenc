@@ -59,6 +59,8 @@ const (
 	reportURL = "https://github.com/hekmon/sptenc/issues"
 	// childFlag makes the program encode its input, alone, and exit (see WHY A PROCESS PER ENCODE)
 	childFlag = "child-encode"
+	// noBFramesFlag gives an encode the answer of the probe of hevc_d3d12va, made once
+	noBFramesFlag = "child-d3d12va-no-b-frames"
 )
 
 func main() {
@@ -83,6 +85,7 @@ func check() int {
 		ffmpegPath  = flag.String("ffmpeg-path", ffmpeg.FFMPEGBinary, "ffmpeg binary path")
 		ffprobePath = flag.String("ffprobe-path", ffmpeg.FFProbeBinary, "ffprobe binary path")
 		keep        = flag.Bool("keep", false, "keep the working directory, its encodes included")
+		noBFrames   = flag.Bool(noBFramesFlag, false, "internal: encode without B-frames, for D3D12VA (this program asks the GPU, as sptenc does)")
 		childOutput = flag.String(childFlag, "", "internal: encode -input to this file and exit")
 	)
 	flag.Parse()
@@ -92,6 +95,7 @@ func check() int {
 		NVIDIAGPUIndex:    *nvidia,
 		VAAPIRendererPath: *vaapi,
 		D3D12VAGPUIndex:   *d3d12,
+		D3D12VANoBFrames:  *noBFrames,
 	}
 	ctx := context.Background()
 	if *childOutput != "" {
@@ -112,6 +116,11 @@ func check() int {
 		*qp = (qpMin + qpMax) / 2
 	case *qp < qpMin || *qp > qpMax:
 		return failure(fmt.Errorf("-qp must be within the range of %s, %d to %d, got %d", *encoder, qpMin, qpMax, *qp))
+	}
+	if adapter.Encoder == ffmpeg.HEVCEncoderD3D12VA {
+		if err := ffmpeg.CheckD3D12VADevice(ctx, *d3d12, nil); err != nil {
+			return failure(fmt.Errorf("-d3d12va-gpu-index %d: %w", *d3d12, err))
+		}
 	}
 	workingDir, err := os.MkdirTemp("", "sptenc-concurrency-check-")
 	if err != nil {
@@ -137,11 +146,31 @@ func check() int {
 	if err != nil {
 		return failure(err)
 	}
+	// hevc_d3d12va encodes with B-frames where the GPU takes them, as it does in sptenc
+	if adapter.Encoder == ffmpeg.HEVCEncoderD3D12VA {
+		stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: *input})
+		if err != nil {
+			return failure(err)
+		}
+		video := stats.VideoTrackSkippingCovers()
+		if video == nil {
+			return failure(fmt.Errorf("no video in %s", *input))
+		}
+		fmt.Printf("Asking the GPU of index %d whether %s encodes on it, and with B-frames...\n", *d3d12, *encoder)
+		answer, err := ffmpeg.HEVCD3D12VABFramesProbe(ctx, ffmpeg.HEVCD3D12VABFramesProbeConfig{Device: *d3d12,
+			Width: video.Width, Height: video.Height, Dir: workingDir})
+		if err != nil {
+			return failure(err)
+		}
+		if *noBFrames = answer.Off; answer.Off {
+			fmt.Printf("%s failed twice with B-frames on this GPU (%s) and passed without: encoding without them, as sptenc does.\n", *encoder, answer.Cause)
+		}
+	}
 	encode := func(output string) error {
 		return run(self, "-encoder", *encoder, "-qp", strconv.Itoa(*qp), "-input", *input,
 			"-nvidia-gpu-index", strconv.Itoa(*nvidia), "-vaapi-renderer-path", *vaapi,
 			"-d3d12va-gpu-index", strconv.Itoa(*d3d12), "-ffmpeg-path", *ffmpegPath, "-ffprobe-path", *ffprobePath,
-			"-"+childFlag, output)
+			"-"+noBFramesFlag+"="+strconv.FormatBool(*noBFrames), "-"+childFlag, output)
 	}
 	version, _ := ffmpeg.GetFFMPEGVersion(ctx)
 	fmt.Printf("%s at QP %d on %s, ffmpeg %s, %s/%s\n", *encoder, *qp, *input, version.Version, runtime.GOOS, runtime.GOARCH)

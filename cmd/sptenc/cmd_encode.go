@@ -212,7 +212,11 @@ var encodeCommand = &cli.Command{
 			return ctx, fmt.Errorf("requested encoder %q is not available in this ffmpeg build; run 'sptenc check' to see available encoders", requestedEncoder)
 		}
 		// Check the decode flags against the encoder
-		if _, err = encodeHWDecoder(cmd, ffmpeg.Encoder(requestedEncoder)); err != nil {
+		hwDecoder, err := encodeHWDecoder(cmd, ffmpeg.Encoder(requestedEncoder))
+		if err != nil {
+			return ctx, err
+		}
+		if err = checkD3D12VAGPUIndex(ctx, cmd, hwDecoder); err != nil {
 			return ctx, err
 		}
 		// libvmaf must know the model: better now than once the master is done (and the action is
@@ -439,6 +443,10 @@ var encodeCommand = &cli.Command{
 			if err = warnAudioRefused(ctx, bypass, inputPath, sourceStats, cmd.Bool(debugFlagName)); err != nil {
 				return
 			}
+			// Whether hevc_d3d12va encodes here, and with B-frames, before the first long step
+			if err = probeD3D12VABFrames(ctx, bypass, encoderAdapter, videoStream, workingDir, cmd.Bool(debugFlagName)); err != nil {
+				return
+			}
 			// Detect scenes on the original file to take advantage of hw decoding
 			threshold := cmd.Float64(thresholdFlagName)
 			fmt.Fprintf(bypass, "Detecting scenes with threshold at %s...\n", pipeline.FormatSceneThreshold(threshold))
@@ -608,6 +616,13 @@ var encodeCommand = &cli.Command{
 			if warning := hdr.originalDynamicMetadataWarning("the original file " +
 				shellescape.Quote(filepath.Base(cmd.String(originalFileFlagName)))); warning != "" {
 				fmt.Fprintln(bypass, warning)
+			}
+		}
+		if inputInfos.IsDir() {
+			// Whether hevc_d3d12va encodes here, and with B-frames, before the segments are decoded (a file
+			// had it asked before its scenes were detected)
+			if err = probeD3D12VABFrames(ctx, bypass, encoderAdapter, videoStream, workingDir, cmd.Bool(debugFlagName)); err != nil {
+				return
 			}
 		}
 		encoderAdapter.SourcePQ = hdr.pq // the NVENC encoders go without a lookahead (see ffmpeg.HEVCNVEncEncodeQP)

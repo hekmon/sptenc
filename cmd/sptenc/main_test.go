@@ -273,7 +273,8 @@ func failingFFmpeg(spec string) {
 // of a detection (runChild), a fake ffmpeg holding still (fakeFFmpegHoldEnv), a fake ffmpeg
 // renaming VMAF models or a fake ffprobe beside it (fakeFFmpegAliasesEnv, a copy of the test binary
 // started under the name of either, the variable alone not enough: the test binary run as sptenc
-// inherits it), the child
+// inherits it), a fake ffmpeg encoding with hevc_d3d12va (fakeD3D12VAEnv, for the runs not given
+// --ffmpeg-path, for the same reason), the child
 // holding its threads (sptencHoldThreadsEnv), sptenc itself (sptencMainEnv), the start-up of a
 // command (sptencBeforeEnv), the parent of a process acting as sptenc (sptencParentEnv), or the
 // tests. The child comes first, whatever the environment: a detection run by a test starts the test
@@ -287,7 +288,7 @@ func failingFFmpeg(spec string) {
 // sptenc runs main, which sets itself up, and a set-up here would hide the one main makes from the
 // test of it (TestChildrenEndWithSptenc); the child runs main too, which sets up nothing for it,
 // sptenc's job holding it already (setsUpProcess); the fake ffmpeg holding still starts no
-// process, and the ones of fakeFFmpegAliasesEnv start the real program through childprocess, all in the job
+// process, and the ones of fakeFFmpegAliasesEnv and fakeD3D12VAEnv start the real program through childprocess, all in the job
 // of the tests or of the sptenc that start them already, as ffmpeg is in sptenc's.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == probabilitiesCommandName {
@@ -303,6 +304,9 @@ func TestMain(m *testing.M) {
 	}
 	if spec := os.Getenv(fakeFFmpegCountFailsEnv); spec != "" {
 		failingFFmpeg(spec)
+	}
+	if spec := os.Getenv(fakeD3D12VAEnv); spec != "" && !slices.Contains(os.Args[1:], "--"+ffmpegPathFlagName) {
+		d3d12vaFFmpeg(spec)
 	}
 	if value := os.Getenv(sptencHoldThreadsEnv); value != "" {
 		holdThreads(value)

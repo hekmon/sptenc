@@ -118,7 +118,11 @@ var vmafCommand = &cli.Command{
 			return ctx, errors.New("distorted file must be a regular file")
 		}
 		// Only one decode flag at a time
-		if _, err := hwDecodeFlags(cmd); err != nil {
+		requestedDecoder, err := hwDecodeFlags(cmd)
+		if err != nil {
+			return ctx, err
+		}
+		if err = checkD3D12VAGPUIndex(ctx, cmd, requestedDecoder); err != nil {
 			return ctx, err
 		}
 		// libvmaf must know the model before anything is decoded

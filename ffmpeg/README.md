@@ -5,15 +5,16 @@ Why `ffmpeg` runs ffmpeg the way it does: what was chosen, what was rejected, wh
 1. [One explicit function per encoder](#one-explicit-function-per-encoder)
 2. [NVENC](#nvenc)
 3. [VideoToolbox](#videotoolbox)
-4. [The master](#the-master)
-5. [Frames numbered by their index](#frames-numbered-by-their-index)
-6. [The streams a command reads](#the-streams-a-command-reads)
-7. [Putting segments back together](#putting-segments-back-together)
-8. [The remux](#the-remux)
-9. [VMAF](#vmaf)
-10. [Chroma locations](#chroma-locations)
-11. [Reading HDR side data and packets](#reading-hdr-side-data-and-packets)
-12. [Raw frames](#raw-frames)
+4. [D3D12VA](#d3d12va)
+5. [The master](#the-master)
+6. [Frames numbered by their index](#frames-numbered-by-their-index)
+7. [The streams a command reads](#the-streams-a-command-reads)
+8. [Putting segments back together](#putting-segments-back-together)
+9. [The remux](#the-remux)
+10. [VMAF](#vmaf)
+11. [Chroma locations](#chroma-locations)
+12. [Reading HDR side data and packets](#reading-hdr-side-data-and-packets)
+13. [Raw frames](#raw-frames)
 
 The reasons are kept next to the code they explain, with the measurements behind them. This file gives the decisions and names the function to read.
 
@@ -27,7 +28,7 @@ The same constant QP is asked in a different way from each:
 |---|---|---|
 | `libx265` | `-qp X` | x265 turns its adaptive quantization and cu-tree off by itself |
 | `hevc_nvenc`, `av1_nvenc` | `-rc constqp -qp X` | see [NVENC](#nvenc); `av1_nvenc` starts at 1, 0 being its lossless mode, which the driver refused |
-| `hevc_vaapi`, `hevc_d3d12va` | `-rc_mode CQP -qp X` | |
+| `hevc_vaapi`, `hevc_d3d12va` | `-rc_mode CQP -qp X` | see [D3D12VA](#d3d12va) |
 | `hevc_videotoolbox` | `-q:v 101-X` | see [VideoToolbox](#videotoolbox) |
 | `libsvtav1` | `-qp X` | ffmpeg sets `aq-mode` to 0 with it: no adaptive quantization |
 | `av1_vaapi` | `-rc_mode CQP -global_quality X` | it has no `-qp` |
@@ -115,12 +116,48 @@ VideoToolbox refuses some of the colours ffmpeg gives it: its bitstream then dec
 
 Rejected:
 
-- **The same filter in every encoder function.** `libx265`, `libsvtav1` and `libaom-av1` keep every colour they accept, and VA-API, D3D12VA and NVENC were not measured for each value. A filter would hide what they do, for no known loss. The check tells of one.
+- **The same filter in every encoder function.** `libx265`, `libsvtav1` and `libaom-av1` keep every colour they accept, so did NVENC and D3D12VA ([measured](../BENCHMARKS.md#hevc_d3d12va-on-an-nvidia-gpu)), and VA-API was not measured for each value. A filter would hide what they do, for no known loss. The check tells of one.
 - **The check alone, without the filter.** It would warn, at the end of each such encode, of a bitstream the user can not correct with sptenc.
 - **The filter alone, without the check.** The next encoder to lose a colour would do it unseen.
 - **Following the container.** Where it disagrees with the frames, the output declares colours that are not those of its pictures ([the difference](../BENCHMARKS.md#the-inputs-container-against-its-frames)).
 
 Limit: an output made without these colours and one made with them can be merged by `concat`, and their bitstreams then declare different colours in one file. ffmpeg's command line converts the pictures of the second to the colours of the first when it decodes such a file, unless given `-reinit_filter 0` ([measured](../BENCHMARKS.md#a-merge-of-both-kinds)). Other players were not tried.
+
+## D3D12VA
+
+`HEVCD3D12VAEncodeQP` was run on an NVIDIA GPU alone: the runs are in [BENCHMARKS.md](../BENCHMARKS.md#hevc_d3d12va-on-an-nvidia-gpu).
+
+- **B-frames are asked of the GPU, by an encode** (`HEVCD3D12VABFramesProbe`): eight black frames of the source's size through the encoder's own function, with B-frames, then without if that fails, then with them once more. `-bf` is always written out, 2 or 0. Do not turn them off for all, nor leave them on unasked. See [the driver](#b-frames-and-the-driver).
+- **Every picture goes through memory**, in 10 bits, then `hwupload`, whichever decoder gave it. Kept on the GPU, the pictures of a decoder fail the encoder at the sizes their stream codes larger than it shows, 1080p from `hevc_nvenc` among them. `scale_d3d12`, which would convert the 8-bit ones there, changes their colours.
+- **ffmpeg 9.1 at least**: an older one can not write a segment into Matroska and says `Could not write header`. The probe writes one, so it tells of it before a master is made.
+
+### The index of the GPU
+
+**An index Windows has no GPU for is refused by sptenc** (`CheckD3D12VADevice`), for the encoder and for the decoder of every command. ffmpeg opens Windows' default GPU instead, and says nothing: the run would work, on another GPU than the one asked. CUDA and VA-API fail on theirs.
+
+ffmpeg's log names the GPU an index gave it (`Using device`), and names none when it fell back. So the check opens the index with ffmpeg and looks for that line. It refuses only if the first GPU has the line: with an ffmpeg that changes its words the check finds nothing, and refuses nobody. The index 0 is not checked.
+
+Rejected: listing the GPUs through Windows' own interface, a second reading of what ffmpeg reads, which could disagree with it.
+
+### B-frames and the driver
+
+**An NVIDIA driver fails on the B-frames ffmpeg sends, and ffmpeg can not be told to send others.** Direct3D 12 takes with each picture a place to write its reconstruction, and a flag telling that later pictures refer to it. For a picture no other refers to, its specification lets the place be missing. ffmpeg gives one all the same, and the driver loses the device: at the first B-frame that is not a reference, which every group of them ends with, whatever their number and depth. Clear the flag of an I frame and it fails the same; give no place, or set the flag on every picture, and B-frames encode ([the proof](../BENCHMARKS.md#why-the-driver-fails)). One of ffmpeg's developers holds it for a defect of the driver ([issue 25216](https://code.ffmpeg.org/FFmpeg/FFmpeg/issues/25216)), and a report there says that B-frames work on an Intel and an AMD GPU.
+
+**Two B-frames, ffmpeg's default**, not three with a reference among them. Three gave files 1% to 6% smaller than two on four generated clips, on one NVIDIA GPU, with an ffmpeg corrected for the measurement ([figures](../BENCHMARKS.md#what-b-frames-save)). That is not the GPUs which get them: on Intel and AMD, two is what was reported to work, and references among B-frames are one more thing for a driver to fail on.
+
+Rejected:
+
+- **`-bf 0` for all.** It takes B-frames from the GPUs this encoder is for, for the defect of one vendor.
+- **The vendor, or a list of drivers.** It would be wrong the day a driver or ffmpeg is corrected, and says nothing of a GPU that is not on it.
+- **A flag.** The user would learn that it is needed from a failed encode, and would have to think of removing it once a driver works.
+- **Waiting for a driver or an ffmpeg that works.** The encoder would fail until then for whoever has the present ones.
+- **ffmpeg's own arguments.** None of those tried avoids it.
+
+Limits:
+
+- Only an NVIDIA GPU was run. The case where B-frames pass was run there with an ffmpeg built for it.
+- B-frames that fail at both tries for another reason than the driver, as a lack of memory that lasts, are turned off for the run all the same. The run says what was seen, and names NVIDIA's drivers for their error alone.
+- ffmpeg leaves the B-frames out by itself on a driver that announces no reference for them (`ff_hw_base_init_gop_structure`), and says it in its verbose log only: the probe passes, and the output has none.
 
 ## The master
 
@@ -262,7 +299,7 @@ The range, the matrix, the transfer and the primaries are **the new video's**, s
 Limits:
 
 - An encoder that declared other values than its input's in its track would have them written. The end of `encode` warns of it for the transfer and the primaries of a file, and for the matrix too when the source is PQ, a file or a directory. It does not for the others: in a pre-split directory of SDR video, nothing tells them from segments that declare those values. A bitstream that says otherwise than the track is always told.
-- `libx265`, `hevc_nvenc`, `libsvtav1` and `av1_nvenc` keep the values of their input, and `hevc_videotoolbox` is [given them](#the-colours-videotoolbox-drops). VA-API and D3D12VA were not checked.
+- `libx265`, `hevc_nvenc`, `libsvtav1` and `av1_nvenc` keep the values of their input, and `hevc_videotoolbox` is [given them](#the-colours-videotoolbox-drops). `hevc_d3d12va` keeps them in its bitstream, its track being read for BT.709 alone. VA-API was not checked.
 - Segments that declare no colours are SDR to sptenc, even if their original is PQ. Their output then declares PQ, taken from the original, and the run says so.
 
 ### The streams it takes
@@ -395,7 +432,7 @@ An input that sptenc subsamples itself, RGB or 4:4:4, is sited on the left in `e
 
 Limits:
 
-- VA-API and D3D12VA were not run: they are given the filter, and what they write without it was not read.
+- VA-API was not run, nor was `hevc_d3d12va` read without the filter: they are given it.
 - Encodes of 4:2:2 segments get no filter. `hevc_nvenc` then declares the location of the segments in the track and none in the bitstream, and `av1_nvenc` declares it unknown.
 - A location that changes in the middle of a stream is not looked for.
 
