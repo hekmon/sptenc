@@ -254,7 +254,7 @@ func TestConcatGrayRange(t *testing.T) {
 	// at another rate, which the command must not give the file declaring none: the ranges are compared first
 	limited25 := testSegmentDeclaring(t, ctx, dir, "limited25.mkv", strings.Replace(grayBars, "rate=24", "rate=25", 1)+",setparams=range=tv", "-c:v", "ffv1")
 	const same = ": the files of a directory must all declare the same color range"
-	const how = ", a gray file declaring none being read as full range (pc). Declare the range of its pictures in the file declaring none, limited or full: mkvpropedit in.mkv --edit track:v1 --set color-range=1 (2 for full) in Matroska, ffmpeg -i in.mp4 -map 0:V -map \"0:a?\" -c copy -r 24/1 -color_range tv out.mkv (pc for full) from another container"
+	how := ", a gray file declaring none being read as full range (pc). Declare the range of its pictures in the file declaring none, limited or full: mkvpropedit in.mkv --edit track:v1 --set color-range=1 (2 for full) in Matroska, ffmpeg -i in.mp4 -map 0:V -map \"0:a?\" -c copy -r 24/1 -color_range tv out.mkv (pc for full) from another container" + mkvPropEditPlace()
 	for _, tc := range []struct {
 		files   []string
 		refusal string
@@ -343,7 +343,7 @@ func TestProbePreSplitSegmentsGrayRange(t *testing.T) {
 	// at another rate, which the command must not give the file declaring none: the ranges are compared first
 	limited25 := testSegmentDeclaring(t, ctx, dir, "seg_07.mkv", strings.Replace(grayBars, "rate=24", "rate=25", 1)+",setparams=range=tv", "-c:v", "ffv1")
 	const same = ": the segments of a directory must all declare the same color range"
-	const how = ", a gray segment declaring none being read as full range (pc). Declare the range of its pictures in the file declaring none, limited or full: mkvpropedit in.mkv --edit track:v1 --set color-range=1 (2 for full) in Matroska, ffmpeg -i in.mp4 -map 0:V -map \"0:a?\" -c copy -r 24/1 -color_range tv out.mkv (pc for full) from another container"
+	how := ", a gray segment declaring none being read as full range (pc). Declare the range of its pictures in the file declaring none, limited or full: mkvpropedit in.mkv --edit track:v1 --set color-range=1 (2 for full) in Matroska, ffmpeg -i in.mp4 -map 0:V -map \"0:a?\" -c copy -r 24/1 -color_range tv out.mkv (pc for full) from another container" + mkvPropEditPlace()
 	for _, tc := range []struct {
 		segments []string
 		refusal  string
@@ -414,6 +414,22 @@ func TestProbePreSplitSegmentsGrayRange(t *testing.T) {
 	}
 	if _, converted, err := probeSegments(ctx, []string{limited, none}); err != nil || !converted {
 		t.Errorf("the range declared by mkvpropedit: want the directory accepted and converted, got %t (%v)", converted, err)
+	}
+}
+
+// TestMKVPropEditPlace holds what follows the command that declares a range: nothing where mkvpropedit is
+// looked up in the PATH, its path where sptenc runs it from one, as on Windows, where its installer adds
+// nothing to the PATH.
+func TestMKVPropEditPlace(t *testing.T) {
+	saved := mkvtoolnix.MKVPropEdit
+	t.Cleanup(func() { mkvtoolnix.MKVPropEdit = saved })
+	installed := filepath.Join(t.TempDir(), "MKVToolNix", "mkvpropedit.exe")
+	for program, want := range map[string]string{"mkvpropedit": "", installed: " (mkvpropedit is " + installed + ")"} {
+		mkvtoolnix.MKVPropEdit = program
+		advice := declareGrayRange(&ffmpeg.FFProbeBinaryStream{RFrameRate: "24/1"})
+		if !strings.HasSuffix(advice, "from another container"+want) {
+			t.Errorf("%s: want the advice ended by %q, got %q", program, want, advice)
+		}
 	}
 }
 

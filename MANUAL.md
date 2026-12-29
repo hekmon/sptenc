@@ -38,7 +38,7 @@ The conversion is ffmpeg's own, which every build has. Its 16-bit white is sligh
 - **no range declared** (all other cases): read as full range. ffmpeg's own gray files are full range, and most codecs declare nothing in AVI, MP4, MOV or NUT. Its MagicYUV files are full range too, though their pictures say `tv`.
 
 If your source is in limited range (its black at 16 of 255, not at 0) and its container does not say so, declare it before the encode:
-- in Matroska: `mkvpropedit in.mkv --edit track:v1 --set color-range=1` (`2` for full range);
+- in Matroska: `mkvpropedit in.mkv --edit track:v1 --set color-range=1` (`2` for full range). On Windows, where MKVToolNix's installer adds nothing to the `PATH`, call it by its path: `& "C:\Program Files\MKVToolNix\mkvpropedit.exe"` in PowerShell, without the `&` in `cmd`;
 - from another container, by a copy of the video and the audio into Matroska: `ffmpeg -i in.mp4 -map 0:V -map "0:a?" -c copy -r 24000/1001 -color_range tv out.mkv` (`pc` for full range), `-r` taking the frame rate of the file, its `r_frame_rate` in `ffprobe`: without it, the copy of an MP4 file can declare one slightly off.
 
 Where the pictures themselves say full range, as PNG's always do, first write their gray again without loss, then declare `ffv1.mkv` as above: `ffmpeg -i in.mkv -map 0:V -map "0:a?" -c:a copy -c:v ffv1 -filter:v extractplanes=y ffv1.mkv`.

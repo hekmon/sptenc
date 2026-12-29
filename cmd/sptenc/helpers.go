@@ -1751,7 +1751,17 @@ func describeGrayRange(gray ffmpeg.GrayRange) string {
 // the millisecond, and the copies of a directory are then refused for rates that differ.
 func declareGrayRange(video *ffmpeg.FFProbeBinaryStream) string {
 	return "Declare the range of its pictures in the file declaring none, limited or full: mkvpropedit in.mkv --edit track:v1 --set color-range=1 (2 for full) in Matroska, ffmpeg -i in.mp4 -map 0:V -map \"0:a?\" -c copy -r " +
-		video.RFrameRate + " -color_range tv out.mkv (pc for full) from another container"
+		video.RFrameRate + " -color_range tv out.mkv (pc for full) from another container" + mkvPropEditPlace()
+}
+
+// mkvPropEditPlace says where mkvpropedit is, after a message giving a command that runs it, when sptenc
+// runs it from a path: its installer adds nothing to the PATH of Windows, where no shell finds the command
+// as it is printed. Empty for the one of the PATH.
+func mkvPropEditPlace() string {
+	if filepath.Base(mkvtoolnix.MKVPropEdit) == mkvtoolnix.MKVPropEdit {
+		return ""
+	}
+	return " (mkvpropedit is " + mkvtoolnix.MKVPropEdit + ")"
 }
 
 // segmentsPacketsRefusal reads the video packets of every segment of a pre-split directory, whose
