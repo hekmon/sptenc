@@ -982,7 +982,19 @@ type concatPlacement struct {
 // such gap (of every file, ffmpeg's master build counting a Matroska file without audio in another time base
 // than one with). The command given takes each file's own time: ffmpeg's STARTPTS is that of the first packet, the
 // keyframe's, and puts the leading pictures of an open GOP below 0, where Matroska gives them no timestamp.
-// Its decode timestamps, a second before 0 and then a tick apart, raise no picture (see ffmpeg.Concat).
+//
+// It states the rate the files are merged at (-r). Without it, ffmpeg's Matroska muxer writes the average
+// rate of a file, which differs from file to file where MP4 times were rounded to the millisecond, by a
+// copy from Matroska: the concat refused such copies, or, where the averages were the same, merged them at
+// that rate, frames up to 3 ms off. -r alone would hand the filter a clock of one tick a frame, hence the
+// microsecond (-time_base), which the times ffprobe lists are written to.
+//
+// Its decode timestamps are the presentation ones 1e12 µs, 11 days, earlier, or a tick after the one before
+// for a picture shown before one decoded ahead of it: they increase and raise no picture (see
+// ffmpeg.Concat) in any file whose timestamps stay under these 11 days, where 10 s were less than 16
+// B-frames last at 1.5 fps. Without B-frames they keep the pictures apart where Matroska holds them in place
+// of the presentation ones, as for MagicYUV or PNG: numbered a tick apart, they gave copies of such files
+// whose pictures were 1 ms apart or at one time, which the concat refuses.
 func concatPlaces(files []concatFileVideo, frameRate string) (placed concatPlacement, err error) {
 	placed.firstFrame = files[0].firstFrame - files[0].fileStart
 	placed.durations = make([]time.Duration, len(files))
@@ -994,8 +1006,8 @@ func concatPlaces(files []concatFileVideo, frameRate string) (placed concatPlace
 			if start = placed.total + placed.firstFrame - gap; start < 0 {
 				if -start > file.slack {
 					name := shellescape.Quote(filepath.Base(file.path))
-					return placed, fmt.Errorf("the concat demuxer places %s by the start of its file, 0 for a file declaring none, and its first frame comes %s ms after it, longer than the frames of the files before it last (%s ms): it would have to start %s ms before the first file. Merge copies of the files instead, each the video alone of its file, brought to 0. Every file of the directory needs its own command: ffmpeg -copyts -i in.mkv -map 0:V:0 -c copy -bsf:v setts=pts=PTS-T/TB:dts=N-1/TB out.mkv, where T is the smallest of the times that ffprobe -v error -select_streams V:0 -show_entries packet=pts_time -of csv=p=0 in.mkv lists for that file",
-						name, concatMilliseconds(gap), concatMilliseconds(placed.total), concatMilliseconds(-start))
+					return placed, fmt.Errorf("the concat demuxer places %s by the start of its file, 0 for a file declaring none, and its first frame comes %s ms after it, longer than the frames of the files before it last (%s ms): it would have to start %s ms before the first file. Merge copies of the files instead, each the video alone of its file, brought to 0. Every file of the directory needs its own command: ffmpeg -copyts -i in.mkv -map 0:V:0 -c copy -r %s -time_base 1/1000000 -bsf:v \"setts=pts=PTS-T/TB:dts='max(PTS-1e12,PREV_OUTDTS+1)'\" out.mkv, where T is the smallest of the times that ffprobe -v error -select_streams V:0 -show_entries packet=pts_time -of csv=p=0 in.mkv lists for that file",
+						name, concatMilliseconds(gap), concatMilliseconds(placed.total), concatMilliseconds(-start), frameRate)
 				}
 				start = 0
 			}

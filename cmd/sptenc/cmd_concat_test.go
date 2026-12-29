@@ -203,6 +203,8 @@ func TestConcatPlaces(t *testing.T) {
 			[]time.Duration{0, 120 * ms, 40 * ms}, 0, ""},
 		{"before the start", []concatFileVideo{{"a", 1, 0, 0, 19 * ms}, {"/d/b.mkv", 2, 0, 59*ms + time.Microsecond, 19 * ms}},
 			nil, 0, "its first frame comes 59.001 ms after it, longer than the frames of the files before it last (40.000 ms): it would have to start 19.001 ms before the first file"},
+		{"before the start, the rate of the merge given", []concatFileVideo{{"a", 1, 0, 0, 19 * ms}, {"b", 2, 0, 80 * ms, 19 * ms}},
+			nil, 0, " -c copy -r 25/1 -time_base "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			placed, err := concatPlaces(tc.files, "25/1")

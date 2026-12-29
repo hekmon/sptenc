@@ -453,35 +453,59 @@ func TestConcatStartsOnLeadingPictures(t *testing.T) {
 	}
 }
 
+// concatAdvised returns the arguments of the two commands the refusal of a file that would come before the
+// first one gives, ffmpeg's, its filter in double quotes, and ffprobe's.
+func concatAdvised(t *testing.T, log string) (copying, listing string) {
+	t.Helper()
+	commands := regexp.MustCompile(`ffmpeg (-\S.* -bsf:v "\S+" out\.mkv), where T is the smallest of the times that ffprobe (.* in\.mkv) lists`).FindStringSubmatch(log)
+	if commands == nil {
+		t.Fatalf("the refusal gives no command:\n%s", log)
+	}
+	return commands[1], commands[2]
+}
+
+// concatEarliest returns the smallest of the times ffprobe listed.
+func concatEarliest(times string) string {
+	return strings.TrimRight(slices.MinFunc(strings.Fields(times), func(a, b string) int {
+		first, _ := strconv.ParseFloat(strings.TrimRight(a, ","), 64)
+		second, _ := strconv.ParseFloat(strings.TrimRight(b, ","), 64)
+		return cmp.Compare(first, second)
+	}), ",")
+}
+
 // concatBroughtTo0 checks that concat refuses a directory for the file named, which would come before the
-// first one, then runs on each of its files the two commands the refusal gives, as it prints them.
+// first one, then runs on each of its files the two commands the refusal gives, as it prints them, the
+// double quotes its filter needs in a shell taken off, and leaves the copies in Matroska in place of the files.
+// ffmpeg must say nothing: it warns of the decoding times it replaces, and of the pictures it moves.
 func concatBroughtTo0(t *testing.T, ctx context.Context, dir, name, refusal string) {
 	t.Helper()
 	concatRefused(t, dir, "the concat demuxer places "+name+" by the start of its file")
 	concatRefused(t, dir, refusal)
 	_, log, _ := concatRun(t, dir)
-	commands := regexp.MustCompile(`ffmpeg (-\S.* out\.mkv), where T is the smallest of the times that ffprobe (.* in\.mkv) lists`).FindStringSubmatch(log)
-	if commands == nil {
-		t.Fatalf("the refusal gives no command:\n%s", log)
-	}
-	files, err := filepath.Glob(filepath.Join(dir, "*.mkv"))
+	copying, listing := concatAdvised(t, log)
+	files, err := filepath.Glob(filepath.Join(dir, "*.m[kp][v4]"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	command := strings.Fields(strings.ReplaceAll(copying, `"`, ""))
 	moved := filepath.Join(t.TempDir(), "out.mkv")
 	for _, file := range files {
-		times, err := exec.CommandContext(ctx, ffmpeg.FFProbeBinary, strings.Fields(strings.Replace(commands[2], "in.mkv", file, 1))...).Output()
+		times, err := exec.CommandContext(ctx, ffmpeg.FFProbeBinary, strings.Fields(strings.Replace(listing, "in.mkv", file, 1))...).Output()
 		if err != nil {
 			t.Fatal(err)
 		}
-		earliest := slices.MinFunc(strings.Fields(string(times)), func(a, b string) int {
-			first, _ := strconv.ParseFloat(strings.TrimRight(a, ","), 64)
-			second, _ := strconv.ParseFloat(strings.TrimRight(b, ","), 64)
-			return cmp.Compare(first, second)
-		})
-		concatCutEncode(t, ctx, "copy", strings.Fields(strings.NewReplacer("in.mkv", file, "out.mkv", moved,
-			"PTS-T/", "PTS-"+strings.TrimRight(earliest, ",")+"/").Replace(commands[1]))...)
-		if err = os.Rename(moved, file); err != nil {
+		earliest := concatEarliest(string(times))
+		args := slices.Clone(command)
+		for i := range args {
+			args[i] = strings.NewReplacer("in.mkv", file, "out.mkv", moved, "PTS-T/", "PTS-"+earliest+"/").Replace(args[i])
+		}
+		if output, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, append([]string{"-v", "warning", "-nostdin", "-y"}, args...)...).CombinedOutput(); err != nil || len(output) > 0 {
+			t.Fatalf("ffmpeg %v: %v\n%s", args, err, output)
+		}
+		if err = os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.Rename(moved, strings.TrimSuffix(file, filepath.Ext(file))+".mkv"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -529,6 +553,179 @@ func TestConcatCopiesOfOpenGOPs(t *testing.T) {
 			concatOnTheGrid(t, ctx, outputPath, "24000/1001", frameSums(t, ctx, source))
 		})
 	}
+}
+
+// TestConcatCodecsWithoutAMatroskaIdentifier merges the segments of 60 frames of codecs ffmpeg's Matroska
+// muxer writes as V_MS/VFW/FOURCC, whose blocks hold the decoding time, and of FFV1, which has an
+// identifier: each frame of the source, on its time rounded once to the millisecond, that of the rate
+// Matroska declares at 60000/1001. With the lead of the decoding times rounded with the frame, the three
+// codecs were refused at every rate but 25, whose 64 frames last whole milliseconds.
+func TestConcatCodecsWithoutAMatroskaIdentifier(t *testing.T) {
+	ctx := t.Context()
+	for _, codec := range []struct{ encoder, pixelFormat string }{{"magicyuv", "yuv420p"}, {"png", "rgb24"}, {"huffyuv", "yuv422p"}, {"ffv1", "yuv420p"}} {
+		for _, rate := range []struct{ source, declared string }{{"24", "24"}, {"24000/1001", "24000/1001"}, {"25", "25"},
+			{"30000/1001", "30000/1001"}, {"60000/1001", "19001/317"}} {
+			t.Run(codec.encoder+" at "+rate.source, func(t *testing.T) {
+				source, segments := filepath.Join(t.TempDir(), "source.mkv"), t.TempDir()
+				concatCutEncode(t, ctx, codec.encoder, "-f", "lavfi", "-i", "testsrc2=size=320x192:rate="+rate.source, "-frames:v", "60",
+					"-c:v", codec.encoder, "-pix_fmt", codec.pixelFormat, source)
+				concatCutEncode(t, ctx, "copy", "-i", source, "-c", "copy", "-f", "segment", "-segment_frames", "13,30",
+					"-reset_timestamps", "1", filepath.Join(segments, "seg_%02d.mkv"))
+				outputPath, log, err := concatRun(t, segments)
+				if err != nil {
+					t.Fatalf("%s\n%s", err, log)
+				}
+				concatOnTheGrid(t, ctx, outputPath, rate.declared, frameSums(t, ctx, source))
+			})
+		}
+	}
+}
+
+// TestConcatCopiesOfLateVideos runs the refusal's command on files whose second one's video starts 3 s
+// after its audio, for codecs Matroska has an identifier for and codecs it has none for, with B-frames
+// and without, in Matroska and MP4: the copies merge into the source, frame for frame. Decoding times a
+// tick apart gave copies of the MagicYUV and PNG files with their pictures 1 ms apart or at one time,
+// refused in their turn.
+func TestConcatCopiesOfLateVideos(t *testing.T) {
+	ctx := t.Context()
+	const rate = "24000/1001"
+	for _, tc := range []struct {
+		name, encoder, container string
+		options                  []string
+	}{
+		{"MagicYUV", "magicyuv", ".mkv", []string{"-pix_fmt", "yuv420p"}},
+		{"PNG", "png", ".mkv", []string{"-pix_fmt", "rgb24"}},
+		{"PNG in MP4", "png", ".mp4", []string{"-pix_fmt", "rgb24"}},
+		{"FFV1", "ffv1", ".mkv", []string{"-pix_fmt", "yuv420p"}},
+		{"H.264 without B-frames", "libx264", ".mkv", []string{"-pix_fmt", "yuv420p", "-bf", "0"}},
+		{"H.264 with B-frames", "libx264", ".mkv", []string{"-pix_fmt", "yuv420p", "-bf", "3"}},
+		{"H.264 with B-frames in MP4", "libx264", ".mp4", []string{"-pix_fmt", "yuv420p", "-bf", "3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, segments := t.TempDir(), t.TempDir()
+			source := filepath.Join(dir, "source"+tc.container)
+			concatCutEncode(t, ctx, tc.encoder, slices.Concat([]string{"-f", "lavfi", "-i", "testsrc2=size=320x192:rate=" + rate, "-frames:v", "72",
+				"-c:v", tc.encoder}, tc.options, []string{"-force_key_frames", "expr:eq(n,24)+eq(n,48)", source})...)
+			concatCutEncode(t, ctx, "copy", "-i", source, "-c", "copy", "-f", "segment", "-segment_frames", "24,48",
+				"-reset_timestamps", "1", filepath.Join(dir, "cut%d"+tc.container))
+			for i, late := range []string{"0", "3", "0"} {
+				concatCutEncode(t, ctx, "copy", "-itsoffset", late, "-i", filepath.Join(dir, fmt.Sprintf("cut%d%s", i, tc.container)),
+					"-f", "lavfi", "-t", "0.5", "-i", "sine=f=440", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "flac",
+					filepath.Join(segments, fmt.Sprintf("s%d%s", i, tc.container)))
+			}
+			concatBroughtTo0(t, ctx, segments, "s1"+tc.container, " ms before the first file. Merge copies of the files instead")
+			outputPath, log, err := concatRun(t, segments)
+			if err != nil {
+				t.Fatalf("%s\n%s", err, log)
+			}
+			concatOnTheGrid(t, ctx, outputPath, rate, frameSums(t, ctx, source))
+		})
+	}
+}
+
+// TestConcatCopiesDeclareTheRate runs the refusal's command on the pieces of a clip, the second one's video
+// starting some 100 s after its audio, and merges the copies into the clip, frame for frame:
+//   - MP4 pieces of a clip copied from Matroska, their times rounded to the millisecond, whose average rates
+//     differ from the one they declare. With no rate in the command the copies declared these averages, all
+//     12500/417 at 30000/1001, merged at that rate, status 0, their pictures up to 2 ms off, or one each at
+//     24 fps, refused.
+//   - The same, starting half a frame off the grid. With the rate and no clock for the filter, which then
+//     counts in frames, two pictures went to one frame.
+//   - 16 B-frames at 1.5 fps, a picture shown 11 s before one decoded ahead of it. With decoding times 10 s
+//     before the presentation ones ffmpeg moved pictures.
+func TestConcatCopiesDeclareTheRate(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name, size, rate, encoder, late string
+		frames, each                    int
+		rounded                         bool
+		options                         []string
+	}{
+		{"H.264, one average rate", "96x64", "30000/1001", "libx264", "100", 300, 50, true, []string{"-bf", "3"}},
+		{"PNG, average rates that differ", "96x64", "24", "png", "100", 300, 50, true, []string{"-pix_fmt", "rgb24"}},
+		{"H.264, half a frame off the grid", "96x64", "24", "libx264", "100.021", 96, 48, true, []string{"-bf", "3"}},
+		{"16 B-frames at 1.5 fps", "192x128", "3/2", "libx264", "100", 60, 20, false, []string{"-pix_fmt", "yuv420p", "-bf", "16", "-b_strategy", "0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, segments := t.TempDir(), t.TempDir()
+			source := filepath.Join(dir, "source.mp4")
+			encoded := source
+			if tc.rounded {
+				encoded = filepath.Join(dir, "source.mkv")
+			}
+			concatCutEncode(t, ctx, tc.encoder, slices.Concat([]string{"-f", "lavfi", "-i", "testsrc2=size=" + tc.size + ":rate=" + tc.rate, "-frames:v", strconv.Itoa(tc.frames),
+				"-c:v", tc.encoder}, tc.options, []string{"-force_key_frames", fmt.Sprintf("expr:not(mod(n,%d))", tc.each), encoded})...)
+			if tc.rounded {
+				concatCutEncode(t, ctx, "copy", "-i", encoded, "-c", "copy", source)
+			}
+			var cuts []string
+			for n := tc.each; n < tc.frames; n += tc.each {
+				cuts = append(cuts, strconv.Itoa(n))
+			}
+			concatCutEncode(t, ctx, "copy", "-i", source, "-c", "copy", "-f", "segment", "-segment_frames", strings.Join(cuts, ","),
+				"-reset_timestamps", "1", filepath.Join(dir, "cut%d.mp4"))
+			for i := range len(cuts) + 1 {
+				late := "0"
+				if i == 1 {
+					late = tc.late
+				}
+				concatCutEncode(t, ctx, "copy", "-itsoffset", late, "-i", filepath.Join(dir, fmt.Sprintf("cut%d.mp4", i)),
+					"-f", "lavfi", "-t", "0.5", "-i", "sine=f=440", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac",
+					filepath.Join(segments, fmt.Sprintf("s%d.mp4", i)))
+			}
+			concatBroughtTo0(t, ctx, segments, "s1.mp4", " ms before the first file. Merge copies of the files instead")
+			outputPath, log, err := concatRun(t, segments)
+			if err != nil {
+				t.Fatalf("%s\n%s", err, log)
+			}
+			concatOnTheGrid(t, ctx, outputPath, tc.rate, frameSums(t, ctx, source))
+		})
+	}
+}
+
+// TestConcatAdviceInAShell gives the two commands of the refusal to sh, as printed but for T, in a directory
+// holding the file as in.mkv: the copies merge into the clip twice. Without its quotes, sh does not read the
+// filter.
+func TestConcatAdviceInAShell(t *testing.T) {
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skipf("sh not found: %s", err)
+	}
+	ctx := t.Context()
+	clip, segments, copies := filepath.Join(t.TempDir(), "clip.mkv"), t.TempDir(), t.TempDir()
+	concatCutEncode(t, ctx, "magicyuv", "-f", "lavfi", "-i", "testsrc2=size=192x128:rate=24", "-frames:v", "24", "-c:v", "magicyuv", "-pix_fmt", "yuv420p", clip)
+	for i, late := range []string{"0", "3.021"} {
+		concatCutEncode(t, ctx, "copy", "-itsoffset", late, "-i", clip, "-f", "lavfi", "-t", "0.5", "-i", "sine=f=440", "-map", "0:v", "-map", "1:a",
+			"-c:v", "copy", "-c:a", "flac", filepath.Join(segments, fmt.Sprintf("s%d.mkv", i)))
+	}
+	_, log, _ := concatRun(t, segments)
+	copying, listing := concatAdvised(t, log)
+	run := func(dir, command string) string {
+		cmd := exec.CommandContext(ctx, shell, "-c", command)
+		cmd.Dir = dir
+		output, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s: %s", command, err)
+		}
+		return string(output)
+	}
+	for i := range 2 {
+		dir := t.TempDir()
+		if err = os.Rename(filepath.Join(segments, fmt.Sprintf("s%d.mkv", i)), filepath.Join(dir, "in.mkv")); err != nil {
+			t.Fatal(err)
+		}
+		earliest := concatEarliest(run(dir, "ffprobe "+listing))
+		run(dir, "ffmpeg "+strings.Replace(copying, "-T/", "-"+earliest+"/", 1))
+		if err = os.Rename(filepath.Join(dir, "out.mkv"), filepath.Join(copies, fmt.Sprintf("s%d.mkv", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outputPath, log, err := concatRun(t, copies)
+	if err != nil {
+		t.Fatalf("%s\n%s", err, log)
+	}
+	pictures := frameSums(t, ctx, clip)
+	concatOnTheGrid(t, ctx, outputPath, "24", append(slices.Clone(pictures), pictures...))
 }
 
 // TestConcatShortVideo runs concat for real on the segments of concatShortSegments with their AAC

@@ -441,18 +441,27 @@ func concatArgs(config ConcatConfig) (args []string, err error) {
 // # WHY THE DECODE TIMESTAMPS ARE PUT BACK
 //
 // With the first frame given, the decode timestamps are written 64 frames earlier (decodeLeadFrames).
-// Matroska stores none: its demuxer derives them, none for the first packets of a file, which the stream
-// copy then estimates from their presentation times and the reordering declared, and its muxer uses them
-// for one thing, raising a packet decoded behind the one before it, its presentation time with it. A
+// Matroska stores none, but for the codecs below: its demuxer derives them, none for the first packets of
+// a file, which the stream copy then estimates from their presentation times and the reordering declared,
+// and its muxer raises a packet decoded behind the one before it, its presentation time with it. A
 // first file starting on the leading pictures of an open GOP has them estimated too late: from an HEVC
 // one, the keyframe at 125 ms had 42, the two pictures shown first, at 42 and 0, were raised to 43 and
 // more, and the first frame of the output came at 43 ms. A file with B-frames after one without has
 // them too late as well, the concat demuxer giving them for the reordering the first file declares:
 // three or four pictures shared one timestamp. Earlier than any presentation time that can
 // follow, a decode timestamp raises none: put back 16 frames only, a VVC file whose keyframe is decoded
-// before 23 pictures shown before it had its first frame at 292 ms. It shows nowhere in the output of the concat command, which is
-// Matroska. The other merges keep theirs: the encodes and segments of a pipeline start on a picture
-// nothing is shown before.
+// before 23 pictures shown before it had its first frame at 292 ms. The other merges keep theirs: the
+// encodes and segments of a pipeline start on a picture nothing is shown before.
+//
+// The lead is rounded apart from the frame, a whole number of ticks taken off every packet. A codec
+// ffmpeg writes no Matroska identifier for (MagicYUV, PNG, HuffYUV, UT Video, v210, JPEG 2000) goes as
+// V_MS/VFW/FOURCC, whose blocks hold the decode timestamp in place of the presentation one (write_dts,
+// libavformat/matroskaenc.c), and the muxer moves them all by one time to bring the first to 0: the lead
+// goes away whole. Rounded with the frame, it left frame 2 of a merge at 24 fps at 84 ms in place of 83,
+// and frames up to a millisecond off at every rate whose 64 frames do not last whole milliseconds. A lead
+// that lasts whole milliseconds, 72 frames at 23.976 fps, rounded with the frame, would not do either: a
+// half rounds the other way below 0, frame 12, at 500.5 ms, coming at 500 in place of 501.
+// Rejected: no lead for these codecs, which takes a copy of ffmpeg's table of identifiers.
 //
 // # EDGE CASES
 //
@@ -498,9 +507,9 @@ func frameGridSnap(frameRate string, firstFrame *time.Duration) (bsf string, err
 		if firstFrame != nil {
 			var back string
 			if timestamp == "DTS" { // see WHY THE DECODE TIMESTAMPS ARE PUT BACK
-				back = "-" + strconv.Itoa(decodeLeadFrames)
+				back = fmt.Sprintf("-round(%d*%d/TB/%d)", decodeLeadFrames, den, num)
 			}
-			return fmt.Sprintf("'if(eq(%[1]s,NOPTS),NOPTS,round((round((%[1]s*TB-(%[4]d)/1000000)*%[2]d/%[3]d)%[5]s)*%[3]d/TB/%[2]d))'",
+			return fmt.Sprintf("'if(eq(%[1]s,NOPTS),NOPTS,round(round((%[1]s*TB-(%[4]d)/1000000)*%[2]d/%[3]d)*%[3]d/TB/%[2]d)%[5]s)'",
 				timestamp, num, den, firstFrame.Microseconds(), back)
 		}
 		// index of the nearest frame from the first video timestamp, then the time of that

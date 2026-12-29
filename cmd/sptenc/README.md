@@ -229,10 +229,11 @@ On about 20,000 merges, none whose packets an earlier placement got right came o
 - Only declarations, headers and timestamps are read. A file whose pictures do not match them is not seen, nor a property changing inside a file.
 - A file cut from a stream of open GOPs shows its first pictures right only after the file it was cut from. Telling them apart takes reading the slice headers on both sides of each join, for each codec.
 - Refused though sound: an MP4 cut within the last 1.05 ms of a picture (`concatFilePlacementMargin`); a cut of a single picture whose packets the demuxer of ffmpeg 9.0.2 hides; open-GOP HEVC cut by `-ss` before `-i` into Matroska with its audio, whose leading packets, which no decoder shows, share a time in the file; 600000/1001 fps in Matroska, whose milliseconds are too coarse; some files of other codec headers (the comment of `codecHeadersRefusal` lists them).
-- Files declaring another rate than their frames follow are merged at the declared one, while no picture is a frame off.
+- Files declaring another rate than their frames follow are merged at the declared one, while no picture is a frame off. MP4 files at 119.88 or 239.76 fps whose time scale does not hold the rate exactly are such files: they declare 120 or 240 fps. Two of 300 frames are merged up to 5 ms off, two of 1,200 are refused ([figures](../../BENCHMARKS.md#files-of-a-concat-holding-packets-before-their-start)).
 - An MP4 cut by an input seek shows the pictures its edit list hid before its start, as any stream copy of it into Matroska does.
 - Files holding audio in some and not in others are refused with ffmpeg's builds of 2026-12, which give the two kinds other time bases.
 - A file holding two videos that are not covers is compared and merged on the first (read, not run).
+- VC-1, which Matroska has no identifier for and which can have B-frames, was not run: the file keeps its decoding times alone.
 
 A new property to compare goes in `concatSameDeclarations`, with a run showing what a difference costs. The index stays first.
 

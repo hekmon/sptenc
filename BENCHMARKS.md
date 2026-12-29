@@ -2273,7 +2273,7 @@ What the `concat` command gives files whose videos start at different times afte
 
 All three ended with status 0. Merged after the clip, the `-copyinkf` cut gave 266 frames where the two files decode to 264: its first packets are decoded against the pictures of the clip.
 
-**What the start of a file says.** ffprobe gives a video of a few packets the start of its file, or none: libavformat sets a stream's start from its first packet once that one has a decoding timestamp, and Matroska stores none for video (`update_initial_timestamps`, `fill_all_stream_timings`, libavformat/demux.c). H.264 with two B-frames got the start of its file for 1 to 3 packets where its video starts 48.98 ms after it, HEVC with three for 1 and 2, H.264 without B-frames for 1 to 7 where its video starts 43.9 ms before it, and the same files holding their video alone none. The packets tell: on 1,820 Matroska, MPEG-TS, AVI, NUT, WebM and FLV files (8 codecs, 4 kinds of audio or none, cuts and segments), both ffmpeg builds, no start ffprobe read from the video differed from the first presented packet's.
+**What the start of a file says.** ffprobe gives a video of a few packets the start of its file, or none: libavformat sets a stream's start from its first packet once that one has a decoding timestamp, and Matroska stores none for the video of a codec ffmpeg writes its identifier for (`update_initial_timestamps`, `fill_all_stream_timings`, libavformat/demux.c). H.264 with two B-frames got the start of its file for 1 to 3 packets where its video starts 48.98 ms after it, HEVC with three for 1 and 2, H.264 without B-frames for 1 to 7 where its video starts 43.9 ms before it, and the same files holding their video alone none. The packets tell: on 1,820 Matroska, MPEG-TS, AVI, NUT, WebM and FLV files (8 codecs, 4 kinds of audio or none, cuts and segments), both ffmpeg builds, no start ffprobe read from the video differed from the first presented packet's.
 
 **The merges**, each directory by both builds of sptenc:
 
@@ -2300,6 +2300,39 @@ No merge whose packets were right before is wrong or refused after. HEVC of open
 What is wrong after: 213 merges, all H.264 of open GOPs, every packet on its frame, wrong or refused before. 57 start on the leading pictures of their first file, two frames that decode to nothing, every other one right. 156 hold a cut after a file it was not cut after: 107 frames decoded of 120 for one, two of the cut's first ones between the clip's last. 35 of the 213, cuts inside a picture into MP4, were refused before for how long they show it, where cuts on a frame were merged into such pictures.
 
 **A file that would start before the first.** 113 merges of the 16,325 with the master build and 30 of the 3,815 with 9.0.2 are refused for it, every one refused before too: a video starting after its audio by more than the frames before it last, behind a first file of one frame (the 24 of the segment muxer) or given its audio at random (the mixed ones). The refusal gives a command making, of each file, a copy of its video alone brought to 0. Run on every file of 114 directories (H.264 without B-frames, with three, and of open GOPs of 3 and 16, HEVC of closed and open GOPs, MPEG-2, MPEG-4 Part 2, FFV1 and AV1, Matroska and MP4, files of one to three frames among them, holding their video alone, or audio too, one file's starting 5 s before its video), 59 of them refused so, the copies merged into the clip in 112, with the master build at 24000/1001 fps and with 9.0.2 at 24000/1001 and 25. In the two others the move of the audio had put leading pictures on one time in the file, and `concat` refuses the copies for it. The same copies brought to 0 by `STARTPTS`, the first packet's time, merged in 78 with the master build: the leading pictures of open GOPs went below 0, where Matroska gives them no timestamp.
+
+That command wrote the decoding times a tick apart, and stated no frame rate. The one of today writes them 11 days before the presentation times, for the codecs below, and states the rate the files are merged at. Run on 2026-12-29 on the M4 Max, macOS 27.2.1, with ffmpeg 9.1 and its master build `N-131011-gd65878e7c9`: `testsrc2` cut into files, the video of one or of all starting up to 100 s after its audio, or in Matroska files keeping the times of their source. The command was run in `sh` as printed (the first row in `zsh` too), without a warning of ffmpeg, and every packet and picture of the merge compared with the source:
+
+| Directories refused so | 9.1 | Master build |
+|---|---|---|
+| 28 encoder settings of 24 codecs, and VVC with the master build, at 11 rates from 24000/1001 to 120 fps, 73 frames in four files, Matroska, and MP4 where it takes the codec | 974, all right | 988, all right |
+| H.264 with three B-frames in MP4 files copied from Matroska, 3, 6 and 20 files of 30 to 150 frames, at 24000/1001, 24 and 30000/1001 fps | 54, all right | 54, all right |
+| H.264 with 3 and 16 B-frames, HEVC, PNG, JPEG 2000, MagicYUV, and VVC with the master build, at 15 rates from 1.5 to 240 fps, 96 frames in three files: MP4 written directly, copied from Matroska, at a timescale of 1000, with `--original-file`; Matroska | 405, 395 right | 434, 424 right |
+
+*Right* is on the rate Matroska declares, but with `--original-file`: `19001/317` for 60000/1001, `29011/242` for 120000/1001. The 10 others are the MP4 files at 120000/1001 whose times are whole milliseconds: they declare 120/1, and are merged at that rate, up to 1 ms off, as they are without the command.
+
+- **Without the rate**, the copies declare the average one, which ffmpeg's Matroska muxer writes. Of the 54 directories of the second row, 48 were refused for copies at different rates, 5 merged with status 0 at a wrong one (12500/417 for 30000/1001), frames up to 3 ms off, and 1 was right.
+- **With the decoding times 10 s before**, ffmpeg moved pictures of H.264 with 16 B-frames at 1.5 fps, a picture being shown more than 10 s before one decoded ahead of it.
+- **With the decoding times a tick apart**, the copies of the codecs below had their pictures 1 ms apart or on one time, and `concat` refused them.
+
+**MP4 files at 119.88 and 239.76 fps** whose time scale does not hold their rate exactly declare 120 and 240 fps. The same day, with the same two builds and the same results from both, two files of `testsrc2` in H.264 with two B-frames, without audio, merged directly:
+
+| Rate and time scales | Declared | 32, 120 and 300 frames in each file | 1,200 and 6,000 |
+|---|---|---|---|
+| 120000/1001 at 600, 1000, 16000, 25600, 30000 and 90000 | 120/1 | merged with status 0, up to 0.8, 2.3 and 5.3 ms off | refused |
+| 240000/1001 at 1000, 16000, 25600, 30000, 90000 and 120000 | 240/1 | merged with status 0, up to 0.6, 1.3 and 2.8 ms off | refused |
+| Both at 240000 and at ffmpeg's default, and 120000/1001 at 120000, which hold the rate | the right rate | right | right |
+
+60000/1001 is declared right at every one of these time scales, but at 600 with 32 frames (60/1).
+
+**Codecs ffmpeg writes no Matroska identifier for** go as `V_MS/VFW/FOURCC`, their blocks holding the decoding time in place of the presentation one. On 2026-12-28, on the same machine and with the same builds, three files of `testsrc2` at 320x192, 97 frames whole, a cut from 1.02 s and the 97 again, merged by sptenc with the 64 frames of lead rounded with the frame, then apart from it:
+
+| Codecs | 24, 24000/1001, 30000/1001, 60000/1001 fps | 25 fps |
+|---|---|---|
+| MagicYUV, PNG, HuffYUV, FFVHuff, UT Video, v210, JPEG 2000, CineForm, WMV2, in Matroska | refused by the read-back, then right | right, the same packets |
+| H.264 (no B-frames, three, open GOPs), HEVC (closed and open GOPs), MPEG-2 and MPEG-4 Part 2 with two B-frames, AV1, FFV1, MJPEG, in Matroska and MP4; ProRes in Matroska | right, the same packets | right, the same packets |
+
+*Right* is every packet on its time, at 60000/1001 fps from Matroska files on the rate they declare, `19001/317`. *The same packets* is the times, the duration, the flags, the size and the MD5 of each.
 
 **The decoding times of the first packets.** With an inpoint in the list for each file, tried first, the demuxer seeks: the MPEG-2 and MPEG-4 Part 2 segments with B-frames then came out with three frames on one timestamp at each join, status 0, both ffmpeg builds, the first packet of a file having lost its decoding time (2002 where the list without inpoints gives 1877 ms). And merges whose first file starts on leading pictures had them off their frames, HEVC's first frame at 43 ms, H.264's at 1 ms, the decoding times ffmpeg estimates for them being too late: put back 64 frames in the snap, each is on its frame. The table was made with 16 frames; parts of eight of its ten rows run again with 64, both builds of ffmpeg, gave nothing right before that is not right after.
 

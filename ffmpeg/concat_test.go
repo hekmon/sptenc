@@ -143,8 +143,8 @@ func TestFrameGridSnap(t *testing.T) {
 		{"19001/317", nil, "setts=pts='if(eq(PTS,NOPTS),NOPTS,STARTPTS+round(round((PTS-STARTPTS)*TB*19001/317)*317/TB/19001))'" +
 			":dts='if(eq(DTS,NOPTS),NOPTS,STARTPTS+round(round((DTS-STARTPTS)*TB*19001/317)*317/TB/19001))'"},
 		// the first frame given, before the start of the first file
-		{"24000/1001", &first, "setts=pts='if(eq(PTS,NOPTS),NOPTS,round((round((PTS*TB-(-62700)/1000000)*24000/1001))*1001/TB/24000))'" +
-			":dts='if(eq(DTS,NOPTS),NOPTS,round((round((DTS*TB-(-62700)/1000000)*24000/1001)-64)*1001/TB/24000))'"},
+		{"24000/1001", &first, "setts=pts='if(eq(PTS,NOPTS),NOPTS,round(round((PTS*TB-(-62700)/1000000)*24000/1001)*1001/TB/24000))'" +
+			":dts='if(eq(DTS,NOPTS),NOPTS,round(round((DTS*TB-(-62700)/1000000)*24000/1001)*1001/TB/24000)-round(64*1001/TB/24000))'"},
 	}
 	for _, tt := range tests {
 		bsf, err := frameGridSnap(tt.frameRate, tt.firstFrame)
