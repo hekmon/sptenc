@@ -317,7 +317,7 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	chromaLocation := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
-			nvdec = IsNVDecCompatible(video.CodecName)
+			nvdec = HWDecoderConfig{NVDec: true}.decoding(ctx, config.Input, video, config.Debug, config.RuntimeError).NVDec
 			if video.ColorTransfer == nvEncPQTransfer {
 				pq = true
 			}
@@ -585,7 +585,7 @@ func HEVCVAAPIEncodeQP(ctx context.Context, config HEVCVAAPIEncodeQPConfig) (err
 	chromaLocation := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
-			vaapidec = IsVAAPIDecCompatible(video.CodecName)
+			vaapidec = HWDecoderConfig{VAAPIDec: true}.decoding(ctx, config.Input, video, config.Debug, config.RuntimeError).VAAPIDec
 			chromaLocation = EncodeChromaLocation(video)
 		}
 	} else if config.RuntimeError != nil {
@@ -754,7 +754,7 @@ func HEVCD3D12VAEncodeQP(ctx context.Context, config HEVCD3D12VAEncodeQPConfig) 
 	chromaLocation := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
-			d3d12dec = IsD3D12DecCompatible(video.CodecName)
+			d3d12dec = HWDecoderConfig{D3D12Dec: true}.decoding(ctx, config.Input, video, config.Debug, config.RuntimeError).D3D12Dec
 			pixFmt = video.PixFmt
 			chromaLocation = EncodeChromaLocation(video)
 		}
@@ -948,7 +948,7 @@ func HEVCVideoToolboxEncodeQP(ctx context.Context, config HEVCVideoToolboxEncode
 	chromaLocation := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
-			vtdec = IsVideoToolboxDecCompatible(video.CodecName)
+			vtdec = HWDecoderConfig{VideoToolboxDec: true}.decoding(ctx, config.Input, video, config.Debug, config.RuntimeError).VideoToolboxDec
 			pixFmt = video.PixFmt
 			chromaLocation = EncodeChromaLocation(video)
 		}

@@ -283,3 +283,36 @@ func TestKeyframeSizes(t *testing.T) {
 		}
 	}
 }
+
+// TestH264WithoutChromaHeaders reads the chroma format on literal headers: the record of a container and
+// the units of a stream, a High sequence parameter set of libx264's without chroma and one in 4:2:0, a
+// Main one, which states none, two sets of which one alone is without chroma. Headers holding no
+// sequence parameter set, or one cut short, are an error.
+func TestH264WithoutChromaHeaders(t *testing.T) {
+	var (
+		gray, yuv = unhex(t, "6764001ef3650280bfe27016c80000030008000003018078b16cb0"), unhex(t, "6764001eacd940a02ff97011000003000100000300300f162d96")
+		main      = unhex(t, "674d401eeca0a02ff97011000003000100000300300f162d96")
+		pps       = unhex(t, "68eae1b2c8b0")
+		start     = []byte{0, 0, 0, 1}
+	)
+	for _, tc := range []struct {
+		name          string
+		extradata     []byte
+		without, fail bool
+	}{
+		{"a record without chroma", avcC(4, gray, pps, 0xfc, 0xf8, 0xf8, 0), true, false},
+		{"a record in 4:2:0", avcC(4, yuv, pps, 0xfd, 0xf8, 0xf8, 0), false, false},
+		{"a record of the Main profile", avcC(4, main, pps), false, false},
+		{"units without chroma", slices.Concat(start, gray, start, pps), true, false},
+		{"units in 4:2:0", slices.Concat(start, yuv, start, pps), false, false},
+		{"units of both", slices.Concat(start, yuv, start, gray, start, pps), true, false},
+		{"no sequence parameter set", slices.Concat(start, pps), false, true},
+		{"a set cut short", avcC(4, gray[:4], pps), false, true},
+		{"no headers", nil, false, true},
+	} {
+		without, err := newCodecHeaders(CodecVideoAVC, tc.extradata).h264WithoutChroma()
+		if without != tc.without || (err != nil) != tc.fail {
+			t.Errorf("%s: want %t (an error: %t), got %t and %v", tc.name, tc.without, tc.fail, without, err)
+		}
+	}
+}

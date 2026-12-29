@@ -129,6 +129,44 @@ func newCodecHeaders(codec CodecName, extradata []byte) (headers CodecHeaders) {
 	return
 }
 
+// h264ChromaProfiles are the profiles of H.264 whose sequence parameter sets state a chroma format
+// (ITU-T H.264, 7.3.2.1.1). The pictures of any other are 4:2:0.
+var h264ChromaProfiles = []uint{44, 83, 86, 100, 110, 118, 122, 128, 134, 135, 138, 139, 244}
+
+// h264WithoutChroma tells whether the pictures of an H.264 stream hold a luma alone (4:0:0), from the
+// sequence parameter sets of its headers: one of them saying so is enough. The headers are the record of
+// a container (avcC), or the units ffprobe takes from the first packets where a container has none
+// (MPEG-TS). Nothing else ffprobe prints tells such a stream from a 4:2:0 one: its pixel
+// format is yuv420p or yuv420p10le, its profile High. Headers holding no sequence parameter set are an
+// error, not an answer.
+func (h CodecHeaders) h264WithoutChroma() (without bool, err error) {
+	nals := h.sets
+	if !h.ParameterSets() {
+		nals = cutAnnexB(h.extradata)
+	}
+	read := false
+	for _, nal := range nals {
+		if parameterSetKind(CodecVideoAVC, nal) != spsKind {
+			continue
+		}
+		r := bitReader{data: removeEmulationPrevention(nal[1:])}
+		profile := r.bits(8)
+		r.skip(16)      // its constraints and the level
+		r.expGolomb(31) // the id
+		if slices.Contains(h264ChromaProfiles, profile) && r.expGolomb(3) == 0 {
+			without = true
+		}
+		if r.err != nil {
+			return false, fmt.Errorf("a sequence parameter set: %w", r.err)
+		}
+		read = true
+	}
+	if !read {
+		return false, errors.New("no sequence parameter set in its headers")
+	}
+	return without, nil
+}
+
 // Same tells whether the packets of a stream with the headers other decode with these ones: the same
 // parameter sets, whatever their order, for two H.264 or HEVC decoder configuration records, and for
 // HEVC the same size of NAL unit lengths (the demuxer rewrites the lengths of H.264), the same bytes

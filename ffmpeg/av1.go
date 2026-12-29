@@ -446,7 +446,7 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 	chromaLocation := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
-			nvdec = IsNVDecCompatible(video.CodecName)
+			nvdec = HWDecoderConfig{NVDec: true}.decoding(ctx, config.Input, video, config.Debug, config.RuntimeError).NVDec
 			if video.ColorTransfer == nvEncPQTransfer {
 				pq = true
 			}
@@ -637,7 +637,7 @@ func AV1VAAPIEncodeQP(ctx context.Context, config AV1VAAPIEncodeQPConfig) (err e
 	chromaLocation := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
-			vaapidec = IsVAAPIDecCompatible(video.CodecName)
+			vaapidec = HWDecoderConfig{VAAPIDec: true}.decoding(ctx, config.Input, video, config.Debug, config.RuntimeError).VAAPIDec
 			chromaLocation = EncodeChromaLocation(video)
 		}
 	} else if config.RuntimeError != nil {

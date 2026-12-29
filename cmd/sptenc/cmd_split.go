@@ -201,7 +201,7 @@ var splitCommand = &cli.Command{
 		// is FFV1, which no hardware decoder handles
 		decoderCfg := requestedDecoder.CompatibleWith(ctx, inputFilePath)
 		if requestedDecoder.Enabled() && !decoderCfg.Enabled() {
-			fmt.Fprintf(bypass, "WARNING: input codec is not decoded with %s (not supported, or not decoded exactly: see MANUAL.md, Hardware decoding), falling back to software decode\n", requestedDecoder.Name())
+			fmt.Fprintf(bypass, "WARNING: the input video is not decoded with %s (not supported, or not decoded exactly: see MANUAL.md, Hardware decoding), falling back to software decode\n", requestedDecoder.Name())
 		}
 
 		/*

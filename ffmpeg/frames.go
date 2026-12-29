@@ -241,7 +241,7 @@ type feedConfig struct {
 	d3d12Dec        bool
 	d3d12Device     int
 	videoToolboxDec bool
-	codec           CodecName            // of the video stream, when the caller knows it already (saves a probe)
+	codec           CodecName            // of the video stream, when the caller knows it already (saves a probe where it settles the decoder)
 	changeReasons   pictureChangeReasons // why a change mid-stream is refused (see pictureChange)
 	debug           func(msg string)
 	runtimeError    func(err error)
@@ -252,7 +252,7 @@ type feedConfig struct {
 func feed(ctx context.Context, config feedConfig) (frames int, err error) {
 	// Ignore the hardware decoders incompatible with the input codec
 	dec := HWDecoderConfig{NVDec: config.nvDec, VAAPIDec: config.vaapiDec, D3D12Dec: config.d3d12Dec, VideoToolboxDec: config.videoToolboxDec}.
-		compatibleWith(ctx, config.path, config.codec, config.runtimeError)
+		compatibleWith(ctx, config.path, config.codec, config.debug, config.runtimeError)
 	config.nvDec, config.vaapiDec, config.d3d12Dec, config.videoToolboxDec = dec.NVDec, dec.VAAPIDec, dec.D3D12Dec, dec.VideoToolboxDec
 	// Apply defaults
 	if config.nvDevice == 0 {

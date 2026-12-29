@@ -2016,6 +2016,23 @@ On 2026-09-25, on the RTX 5090 of the first machine, ffmpeg 9.0.2: a clip of eac
 
 Not recorded: the length and size of the clips, and whether the PSNR was taken per frame or over a clip.
 
+### Pictures NVDEC does not decode
+
+On 2026-12-29, on the same GPU (driver 621.47), ffmpeg's master build `N-130592-g2f9b44c128-20261223`: short clips of `testsrc2` at 320x192 in every chroma format and depth their encoder writes, decoded in software and with `-hwaccel cuda`, the decoded pictures compared by their MD5, the status of ffmpeg beside.
+
+| Codec | The pictures of the software decode | Others |
+|---|---|---|
+| H.264 (`libx264`) | 4:2:0 and 4:2:2 in 8 and 10 bits, interlaced, lossless. 4:4:4 and RGB as well, after `Hardware is lacking required capabilities`: ffmpeg decodes them in software | **4:0:0 in 8 and 10 bits, Matroska and MPEG-TS: other pictures, status 0, no message** |
+| HEVC (`libx265`) | 4:0:0 (in software), 4:2:0, 4:2:2 and 4:4:4 in 8, 10 and 12 bits, RGB | none |
+| VP9 (`libvpx-vp9`) | 4:2:0 in 8, 10 and 12 bits; 4:2:2, 4:4:0, 4:4:4 and RGB (in software) | none |
+| AV1 (`libaom-av1`) | 4:2:0 and 4:0:0 in 8 and 10 bits | 12 bits, 4:2:2 and 4:4:4: no picture, status 69, `Your platform doesn't support hardware accelerated AV1 decoding` |
+
+ffprobe describes the 4:0:0 H.264 as 4:2:0 (`yuvj420p`, `yuv420p10le`, profile High): of all it prints, the parameter sets alone differ.
+
+**What the wrong pictures cost.** Two segments of 24 frames at 640x360 (`testsrc2`, `mandelbrot`), limited range gray in 4:0:0 H.264, in a pre-split directory, a harmonic mean of 90. `hevc_nvenc`, which decodes with NVDEC, kept QP 51, its highest, on both, scoring 95.95, the reference being decoded as wrongly; decoded in software, QP 36 and 28. `av1_nvenc` kept 255, scoring 100, then 128 and 186. The same two in one file, `split --list-scenes --nvdec` found no cut, where the software decode finds the one there is, at 0.9874.
+
+**D3D12VA**, on the same GPU under Windows, with ffmpeg 9.1, gave the luma of the software decode on six clips of 8-bit 4:0:0 H.264, every sample. It fails on monochrome AV1. VA-API and VideoToolbox were not run.
+
 ### Hardware decoded inputs of a VMAF pass
 
 A hardware decoder hands its pictures in a layout of its own (`p010le`, `nv12`), which libvmaf does not take. Left to ffmpeg, that input is converted into the format of the other one. The final VMAF of `hevc_nvenc` encodes decoded by NVDEC, before sptenc repacked them into the format of a software decode, against the passes of the search:

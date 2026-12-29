@@ -72,36 +72,132 @@ func SelectCompatibleDecoders(ctx context.Context, inputPath string, wantNVDec, 
 	}.CompatibleWith(ctx, inputPath)
 }
 
-// CompatibleWith returns the same decoder when it can decode the codec of the file, a software
-// decode configuration otherwise (the devices are kept). The file is probed for its codec.
+// CompatibleWith returns the same decoder when it can decode the video of the file, a software
+// decode configuration otherwise (the devices are kept). The file is probed for its codec and its
+// pictures: see decoding.
 func (dec HWDecoderConfig) CompatibleWith(ctx context.Context, inputPath string) HWDecoderConfig {
-	return dec.compatibleWith(ctx, inputPath, "", nil)
+	return dec.compatibleWith(ctx, inputPath, "", nil, nil)
 }
 
-// compatibleWith is CompatibleWith for the ffmpeg functions themselves: the codec is not probed
-// when the caller knows it already, and a failed probe is reported to runtimeError (if any)
-// before falling back to software decode.
-func (dec HWDecoderConfig) compatibleWith(ctx context.Context, inputPath string, codec CodecName, runtimeError func(error)) HWDecoderConfig {
+// compatibleWith is CompatibleWith for the ffmpeg functions themselves: a codec the caller knows
+// already is not probed when it settles the matter alone, and a failed probe is reported to
+// runtimeError (if any) before falling back to software decode.
+func (dec HWDecoderConfig) compatibleWith(ctx context.Context, inputPath string, codec CodecName, debug func(string), runtimeError func(error)) HWDecoderConfig {
 	if !dec.Enabled() {
 		return dec
 	}
-	if codec == "" {
+	video := &FFProbeBinaryStream{CodecName: codec}
+	// H.264 is told by its parameter sets, read by decoding, not by the probe
+	if codec == "" || codec != CodecVideoAVC && dec.forCodec(codec).Enabled() && picturesDecideDecoder(codec) {
 		stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: inputPath})
 		if err != nil {
 			if runtimeError != nil {
 				runtimeError(fmt.Errorf("failed to probe input for hardware decode auto-detection: %w, falling back to software decode", err))
 			}
-			dec.NVDec, dec.VAAPIDec, dec.D3D12Dec, dec.VideoToolboxDec = false, false, false, false
-			return dec
+			return dec.software()
 		}
-		if video := stats.VideoTrackSkippingCovers(); video != nil {
-			codec = video.CodecName
+		if video = stats.VideoTrackSkippingCovers(); video == nil {
+			return dec.software()
 		}
 	}
+	return dec.decoding(ctx, inputPath, video, debug, runtimeError)
+}
+
+// decoding returns the same decoder when ffmpeg gives with it the pictures of a video (of the file at
+// inputPath, as probed) that a software decode gives, a software decode configuration otherwise. Every
+// function of this package that chooses a decoder goes through it, those of the encoders included;
+// FFV1VideoMaster is told its own by its caller, through CompatibleWith.
+//
+// # WHY THE PICTURES, NOT THE CODEC ALONE
+//
+// ffmpeg asks a GPU for pictures of a codec it does not always decode, and what follows depends on the
+// codec (ffmpeg's master build of 2026-12, N-130592, and 9.0.2, RTX 5090):
+//   - H.264 without chroma (4:0:0, what libx264 writes given gray pictures) comes out wrong, its luma
+//     nearly flat, without an error: ffmpeg describes such a stream as 4:2:0 and hands it to NVDEC as
+//     one. The scores do not tell, the reference being decoded the same way. Only its parameter sets
+//     tell it apart (see CodecHeaders.h264WithoutChroma). Seen with NVDEC. D3D12VA gave the right
+//     pictures on the same GPU; VA-API and VideoToolbox, told no more than they are, were not run.
+//   - AV1 that is not 4:2:0 in 8 or 10 bits fails: ffmpeg's own decoder, the one that reaches a GPU, has
+//     no software fallback ("Your platform doesn't support hardware accelerated AV1 decoding"). NVDEC
+//     decodes the monochrome one too, D3D12VA does not.
+//   - Gray HEVC and VP9 that is not 4:2:0 are decoded in software by ffmpeg itself, its pictures right.
+//     But an encoder function asking for the pictures on the GPU then fails. VideoToolbox's asks for
+//     them in memory, and takes gray HEVC.
+//
+// The parameter sets read are those of the headers. An H.264 stream that turns to 4:0:0 after its start,
+// as a stream copy joining two files makes, is given to the GPU, and its gray pictures come out wrong:
+// telling it would take reading the whole file. sptenc refuses such a file where its matrix changes with
+// it, as after a 4:2:0 part declaring BT.709: libx264 declares none for gray pictures.
+//
+// Headers that hold no parameter set, those of the stream being in its packets, tell nothing: software,
+// and a debug line, there being nothing for the user to do about a file that encodes right.
+//
+// H.264 and HEVC in 4:2:0 and 4:2:2, in 8 and 10 bits, and HEVC in 4:4:4 and in 12 bits gave the
+// pictures of the software decode; H.264 in 4:4:4 too, which ffmpeg decodes in software after an error
+// line.
+func (dec HWDecoderConfig) decoding(ctx context.Context, inputPath string, video *FFProbeBinaryStream, debug func(string), runtimeError func(error)) HWDecoderConfig {
+	if dec = dec.forCodec(video.CodecName); !dec.Enabled() {
+		return dec
+	}
+	switch video.CodecName {
+	case CodecVideoAVC:
+		headers, err := ReadCodecHeaders(ctx, CodecHeadersConfig{Path: inputPath, RuntimeError: runtimeError})
+		if err != nil {
+			if runtimeError != nil {
+				runtimeError(fmt.Errorf("failed to tell whether the H.264 pictures of the input hold chroma: %w, falling back to software decode", err))
+			}
+			return dec.software()
+		}
+		withoutChroma, err := headers.h264WithoutChroma()
+		if err != nil && debug != nil {
+			debug(fmt.Sprintf("The headers of %s do not tell whether its H.264 pictures hold chroma (%s): decoded in software", inputPath, err))
+		}
+		if err != nil || withoutChroma {
+			return dec.software()
+		}
+	case CodecVideoHEVC:
+		if IsGray(video.PixFmt) && !dec.VideoToolboxDec {
+			return dec.software()
+		}
+	case CodecVideoVP9:
+		if dec.NVDec && !IsYUV420(video.PixFmt) {
+			return dec.software()
+		}
+	case CodecVideoAV1:
+		switch video.PixFmt {
+		case "yuv420p", "yuv420p10le":
+		case "gray", "gray10le":
+			if !dec.NVDec {
+				return dec.software()
+			}
+		default:
+			return dec.software()
+		}
+	}
+	return dec
+}
+
+// picturesDecideDecoder tells whether the codec alone does not settle the decoder: see decoding.
+func picturesDecideDecoder(codec CodecName) bool {
+	switch codec {
+	case CodecVideoAVC, CodecVideoHEVC, CodecVideoVP9, CodecVideoAV1:
+		return true
+	}
+	return false
+}
+
+// forCodec keeps the decoder requested when it decodes the codec.
+func (dec HWDecoderConfig) forCodec(codec CodecName) HWDecoderConfig {
 	dec.NVDec = dec.NVDec && IsNVDecCompatible(codec)
 	dec.VAAPIDec = dec.VAAPIDec && IsVAAPIDecCompatible(codec)
 	dec.D3D12Dec = dec.D3D12Dec && IsD3D12DecCompatible(codec)
 	dec.VideoToolboxDec = dec.VideoToolboxDec && IsVideoToolboxDecCompatible(codec)
+	return dec
+}
+
+// software returns the configuration without its decoder, the devices kept.
+func (dec HWDecoderConfig) software() HWDecoderConfig {
+	dec.NVDec, dec.VAAPIDec, dec.D3D12Dec, dec.VideoToolboxDec = false, false, false, false
 	return dec
 }
 

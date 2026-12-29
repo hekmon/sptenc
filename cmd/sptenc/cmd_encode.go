@@ -113,10 +113,10 @@ var encodeCommand = &cli.Command{
 		"Decoding H.264, HEVC, VP8, VP9, AV1 or VC-1 on a GPU gives the pixels of a software decode, only\n" +
 		"who spends the time changes. MPEG-1, MPEG-2, MPEG-4 Part 2 and MJPEG sources are always decoded\n" +
 		"by the CPU: a GPU would not give the same pixels (see MANUAL.md, Hardware decoding). So is the\n" +
-		"lossless intermediate sptenc works from (FFV1): no GPU decodes it. A decoder that does not\n" +
-		"support your source codec falls back to software with a warning. A decode flag contradicting\n" +
-		"the encoder is refused before anything starts. VMAF itself runs on the CPU: the VMAF v1 models\n" +
-		"have no CUDA implementation.\n" +
+		"lossless intermediate sptenc works from (FFV1): no GPU decodes it. A source the decoder does not\n" +
+		"take, or gives wrong pictures of, falls back to software with a warning. A decode flag\n" +
+		"contradicting the encoder is refused before anything starts. VMAF itself runs on the CPU: the\n" +
+		"VMAF v1 models have no CUDA implementation.\n" +
 		"Run 'sptenc check' to see the encoders and filters available in your ffmpeg build.\n\n" +
 		"CONCURRENT ENCODING\n" +
 		"The --" + concurrentSegmentsFlagName + " flag controls how many segments are searched in parallel (default: 1).\n" +
@@ -391,7 +391,7 @@ var encodeCommand = &cli.Command{
 			// Decoder of the source (scene detection, frame count, master)
 			decoderCfg := hwDecoder.CompatibleWith(ctx, inputPath)
 			if hwDecoder.Enabled() && !decoderCfg.Enabled() {
-				fmt.Fprintf(bypass, "WARNING: input codec is not decoded with %s (not supported, or not decoded exactly: see MANUAL.md, Hardware decoding), falling back to software decode\n", hwDecoder.Name())
+				fmt.Fprintf(bypass, "WARNING: the input video is not decoded with %s (not supported, or not decoded exactly: see MANUAL.md, Hardware decoding), falling back to software decode\n", hwDecoder.Name())
 			}
 			// Get source stats and validate early
 			if sourceStats, err = getStreamsInfos(ctx, inputPath, cmd.Bool(debugFlagName)); err != nil {

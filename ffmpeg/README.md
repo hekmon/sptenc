@@ -125,6 +125,10 @@ Limit: an output made without these colours and one made with them can be merged
 
 **Some codecs are always decoded on the CPU**: MPEG-1, MPEG-2, MPEG-4 Part 2 and MJPEG. Their pictures depend on the inverse DCT of the decoder, and a GPU gives others than ffmpeg (`IsNVDecCompatible`).
 
+**So are some pictures of the other codecs**, by one check every choice of a decoder goes through, the encoder functions' included (`HWDecoderConfig.decoding`); the master is told its decoder by its caller, which asks the same check. The worst is H.264 without chroma: ffmpeg describes it as 4:2:0, NVDEC then gives wrong pictures without an error, and the scores pass, the reference being decoded the same way. Its parameter sets alone tell it, so those of the headers are read, and a file whose sets can not be read is decoded in software. The others fail, or come back from ffmpeg decoded in software ([figures](../BENCHMARKS.md#pictures-nvdec-does-not-decode)). The check leaves to the CPU, for every decoder, H.264 without chroma, though D3D12VA decoded it right on the one GPU tried, and AV1 that is neither 4:2:0 nor, with NVDEC, monochrome: a right picture decoded slowly costs less than a wrong one.
+
+Limit: H.264 that turns to 4:0:0 past its start is not seen, and comes out wrong from NVDEC. Telling it would take reading the whole file (the comment of `decoding`).
+
 ### Sources that are converted
 
 **An RGB source is converted once, by `RGBToYUVFilter`**: in the master, and in the final VMAF, which reads the source again. Both then hold the same pictures. The matrix follows the primaries the source declares, or `--rgb-matrix`; the range is limited, and the chroma sited on the left, where HEVC decoders read it when nothing is said.

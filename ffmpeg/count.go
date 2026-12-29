@@ -23,7 +23,7 @@ import (
 type CountFramesConfig struct {
 	// Input
 	Path  string
-	Codec CodecName // of the video stream, when the caller knows it already (saves a probe)
+	Codec CodecName // of the video stream, when the caller knows it already (saves a probe where it settles the decoder)
 	// Hardware decode: decoders incompatible with the input codec are ignored (software decode)
 	HWDecoderConfig
 	// Timestamps keeps the presentation timestamp of every frame decoded (ReadFrames.PTS), as the
@@ -114,7 +114,7 @@ func CountFrames(ctx context.Context, config CountFramesConfig) (frames ReadFram
 		return
 	}
 	// Ignore the hardware decoders incompatible with the input codec
-	config.HWDecoderConfig = config.HWDecoderConfig.compatibleWith(ctx, config.Path, config.Codec, config.RuntimeError)
+	config.HWDecoderConfig = config.HWDecoderConfig.compatibleWith(ctx, config.Path, config.Codec, config.Debug, config.RuntimeError)
 	// Apply defaults
 	if config.NVDevice == 0 {
 		config.NVDevice = CUDADefaultDevice
