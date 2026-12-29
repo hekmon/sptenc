@@ -126,6 +126,7 @@ var masterCommand = &cli.Command{
 			shellescape.Quote(filepath.Base(inputFilePath)),
 			cunits.ImportInBytes(float64(fileInfos.Size())),
 		)
+		warnAlpha(os.Stdout, "the source "+shellescape.Quote(filepath.Base(inputFilePath)), videoStream)
 		// start live progress
 		if err = liveprogress.Start(); err != nil {
 			return fmt.Errorf("failed to start live progress: %w", err)

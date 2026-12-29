@@ -64,7 +64,8 @@ func TestHEVCVideoToolboxEncodeQPOneAtATime(t *testing.T) {
 // not 10-bit: 8-bit H.264, 8-bit HEVC and 12-bit HEVC, 24 frames each. The frames ffmpeg hands the
 // filters are in memory whichever decoder gave them (see HEVCVideoToolboxEncodeQP), and a chain
 // taking them for hardware frames fails every one of the three. And 10-bit gray, in HEVC and in
-// FFV1, which ffmpeg converts to 8 bits when the chain names no format, failing the encode. Each
+// FFV1, and 10-bit YUV with an alpha channel, in FFV1, which ffmpeg converts to 8 bits when the chain
+// names no format, failing the encode. Each
 // encode must hold its input's frames at its input's times, in 10 bits, the gray ones with the luma
 // of their input within the loss of an encode and a neutral chroma. Skipped without
 // hevc_videotoolbox, and a case without the encoder of its clip.
@@ -91,6 +92,8 @@ func TestHEVCVideoToolboxEncodeQPNot10Bit(t *testing.T) {
 		{"12-bit HEVC", "libx265", "yuv420p12le"},
 		{"10-bit gray HEVC", "libx265", "gray10le"},
 		{"10-bit gray FFV1", "ffv1", "gray10le"},
+		{"10-bit 4:2:0 FFV1 with alpha", "ffv1", "yuva420p10le"},
+		{"10-bit 4:2:2 FFV1 with alpha", "ffv1", "yuva422p10le"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !encoders.Has(tc.encoder) {
@@ -119,6 +122,20 @@ func TestHEVCVideoToolboxEncodeQPNot10Bit(t *testing.T) {
 				checkGrayEncode(t, ctx, input, encode)
 			}
 		})
+	}
+}
+
+// TestHEVCVideoToolboxTakes checks which frames the encoder is given as they are: the 10-bit YUV ones, and
+// no other, a format that is not known among them.
+func TestHEVCVideoToolboxTakes(t *testing.T) {
+	for pixFmt, want := range map[string]bool{
+		"p010le": true, "p210le": true, "yuv420p10le": true, "yuv420p10be": true, "yuv422p10le": true, "yuv440p10le": true, "yuv444p10le": true,
+		"": false, "nv12": false, "yuv420p": false, "yuv410p": false, "yuv420p12le": false, "yuv420p9le": false, "gray10le": false, "gbrp10le": false,
+		"yuva420p10le": false, "yuva422p10le": false, "yuva444p10le": false, "gbrap10le": false, "y210le": false, "new10le": false,
+	} {
+		if got := hevcVideoToolboxTakes(pixFmt); got != want {
+			t.Errorf("%q: want %t, got %t", pixFmt, want, got)
+		}
 	}
 }
 
@@ -197,6 +214,10 @@ func TestHEVCVideoToolboxFilterChain(t *testing.T) {
 		{"ffv1", "yuv422p10le", false, timestamps},
 		{"libx265", "gray10le", true, timestamps + ",format=p010le"},
 		{"ffv1", "gray10le", false, timestamps + ",format=p010le"},
+		{"ffv1", "yuv440p10le", false, timestamps},
+		{"ffv1", "yuv444p10le", false, timestamps},
+		{"ffv1", "yuva420p10le", false, timestamps + ",format=p010le"},
+		{"ffv1", "yuva422p10le", false, timestamps + ",format=p010le"},
 	} {
 		t.Run(tc.encoder+" "+tc.pixFmt, func(t *testing.T) {
 			if !encoders.Has(tc.encoder) {

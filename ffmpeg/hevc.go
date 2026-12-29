@@ -908,6 +908,19 @@ type HEVCVideoToolboxEncodeQPConfig struct {
 	FFMPEGStatsReport func(stats ProgressStats)
 }
 
+// hevcVideoToolboxTakes reports whether HEVCVideoToolboxEncodeQP gives the frames of its input, of
+// ffprobe's pixel format pixFmt (empty when it is not known), to the encoder as they are: the 10-bit YUV
+// ones. Any other is converted to p010le first: 8 and 12 bits, and the 10-bit ones the encoder does not
+// take, gray and with an alpha channel. ffmpeg, left to choose the format it converts those to, chose an
+// 8-bit one, which the main10 profile refuses ("Invalid main10 profile with 8 bit input", ffmpeg 9.1).
+//
+// The formats named are those that pass, not those that do not: one that is not known here is converted,
+// where it could fail. Among the 10-bit formats ffmpeg converts well by itself, that changes y210le alone:
+// its 4:2:2 chroma is brought to 4:2:0 before the encoder, where ffmpeg gives it p210le.
+func hevcVideoToolboxTakes(pixFmt string) bool {
+	return pixFmt == "p010le" || pixFmt == "p210le" || strings.HasPrefix(pixFmt, "yuv4") && strings.Contains(pixFmt, "p10")
+}
+
 // HEVCVideoToolboxEncodeQP encodes a video file to HEVC/H.265 using the VideoToolbox hardware encoder via FFmpeg.
 // A gray input in limited range is encoded as full range pictures, wrongly: give its master (see
 // LimitedGrayToMasterFilter, WHO APPLIES IT).
@@ -942,7 +955,6 @@ func HEVCVideoToolboxEncodeQP(ctx context.Context, config HEVCVideoToolboxEncode
 	} else if config.RuntimeError != nil {
 		config.RuntimeError(fmt.Errorf("failed to probe input for VideoToolbox decode auto-detection: %w, falling back to software decode", err))
 	}
-	is10Bit := strings.Contains(pixFmt, "p10") || strings.Contains(pixFmt, "10le")
 	// The colours of the frames the encoder is given (see the bitstream filters below). Without them
 	// the encode would fail to declare some without a word: an input whose first frame can not be read
 	// is an error
@@ -963,17 +975,14 @@ func HEVCVideoToolboxEncodeQP(ctx context.Context, config HEVCVideoToolboxEncode
 	}
 	args = append(args, "-i", config.Input)
 	//// filter chain: convert to 10-bit when necessary (scale_vt does not support bit-depth conversion)
-	if !is10Bit || strings.HasPrefix(pixFmt, "gray") {
-		// 8 or 12 bits: converted on the CPU, whichever decoder gave the frames. Without
+	if !hevcVideoToolboxTakes(pixFmt) {
+		// Converted on the CPU, whichever decoder gave the frames. Without
 		// -hwaccel_output_format, ffmpeg brings what VideoToolbox decodes back to memory before the
 		// filters, and the encoder takes frames in memory: a hwdownload has no hardware frame to
 		// download and a hwupload no device to upload to (an error each, ffmpeg 9.1).
-		// Gray, 10-bit included: the encoder takes no gray format, and ffmpeg, left to choose the one
-		// it converts 10-bit gray to, chose an 8-bit one, which the main10 profile refuses ("Invalid
-		// main10 profile with 8 bit input", ffmpeg 9.1).
 		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",format=p010le")
 	} else {
-		// 10-bit source: the frames pass straight through, given their timestamps alone
+		// the frames pass straight through, given their timestamps alone
 		args = append(args, "-vf", encodeTimestamps(config.FromZero))
 	}
 	//// flux selection

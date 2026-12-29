@@ -425,6 +425,7 @@ var encodeCommand = &cli.Command{
 				hdr.vmafPQ(videoStream, sourceRGBToYUV)); err != nil {
 				return
 			}
+			warnAlpha(bypass, sourceName, videoStream)
 			// What is done with its Dolby Vision and its HDR10+, said before the search (see
 			// planDynamicMetadata)
 			if err = planDynamicMetadata(ctx, bypass, inputPath, videoStream, &hdr,
@@ -589,6 +590,7 @@ var encodeCommand = &cli.Command{
 			}
 		}
 		if inputInfos.IsDir() {
+			warnAlpha(bypass, "the first segment, "+shellescape.Quote(filepath.Base(segmentsPaths[0]))+",", videoStream)
 			if err = warnAudioRefused(ctx, bypass, cmd.String(originalFileFlagName), originalStats, cmd.Bool(debugFlagName)); err != nil {
 				return
 			}

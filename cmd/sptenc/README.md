@@ -25,7 +25,7 @@ Why the commands of sptenc do what they do, for who changes them. How to use the
 |---|---|---|
 | Checks | the source (`checkSourceVideo`), then [its HDR](#hdr-sources) (`checkHDRSource`) | the original file, then every segment (`probePreSplitSegments`), then the two checks on the first segment |
 | VMAF | `setupVMAF`: the model of the run probed, the picture size, whether CAMBI is measured | the same |
-| Metadata and audio | what is kept of Dolby Vision and HDR10+ (`planDynamicMetadata`); the audio the output can not hold (`warnAudioRefused`) | both said to be dropped; the same for the original's audio |
+| What is lost | the transparency (`warnAlpha`); what is kept of Dolby Vision and HDR10+ (`planDynamicMetadata`); the audio the output can not hold (`warnAudioRefused`) | both metadata said to be dropped; the transparency, by the first segment; the original's audio, as for a file |
 | Pictures | the scenes, detected on the source, then the master written already cut (`createMasterSegments`), which counts the frames and measures [the light level](#the-content-light-level) | the light level measured, the frames counted against the original's (`checkSegmentsFrames`), a master for each segment that is converted (`writeSegmentsMasters`, see [which](#the-segments-sptenc-converts)) |
 
 Then, for both:

@@ -194,6 +194,9 @@ var splitCommand = &cli.Command{
 			cunits.ImportInBytes(float64(fileInfos.Size())),
 			pipeline.FormatSceneThreshold(threshold),
 		)
+		if !cmd.Bool(listScenesFlagName) && !cmd.Bool(masterFlagName) { // the segments are cut from a master written here
+			warnAlpha(bypass, "the source "+shellescape.Quote(filepath.Base(inputFilePath)), videoStream)
+		}
 		// Decoder of the input (scene detection, frame count, master), as encode has it: a master
 		// is FFV1, which no hardware decoder handles
 		decoderCfg := requestedDecoder.CompatibleWith(ctx, inputFilePath)

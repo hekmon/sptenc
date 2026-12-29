@@ -524,8 +524,8 @@ const (
 // TestEncodePreSplitVideoToolboxNot10Bit runs encode for real with hevc_videotoolbox on pre-split
 // directories of two segments of 12 frames that VideoToolbox decodes and that are not 10-bit: 8-bit
 // H.264, 8-bit HEVC and 12-bit HEVC (see ffmpeg.HEVCVideoToolboxEncodeQP, whose filters fail such an
-// input when they take its frames for hardware ones), and of 10-bit gray ones, in HEVC and in FFV1,
-// which the encoder does not take as they are. Each run must complete, its output holding the
+// input when they take its frames for hardware ones), and of 10-bit gray ones, in HEVC and in FFV1, and
+// 10-bit ones with an alpha channel, in FFV1, which the encoder does not take as they are. Each run must complete, its output holding the
 // 24 frames of the original file, a frame apart. Skipped without hevc_videotoolbox, and a case
 // without the encoder of its segments.
 func TestEncodePreSplitVideoToolboxNot10Bit(t *testing.T) {
@@ -546,6 +546,8 @@ func TestEncodePreSplitVideoToolboxNot10Bit(t *testing.T) {
 		{"12-bit HEVC", "libx265", "yuv420p12le"},
 		{"10-bit gray HEVC", "libx265", "gray10le"},
 		{"10-bit gray FFV1", "ffv1", "gray10le"},
+		{"10-bit 4:2:0 FFV1 with alpha", "ffv1", "yuva420p10le"},
+		{"10-bit 4:2:2 FFV1 with alpha", "ffv1", "yuva422p10le"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !encoders.Has(tc.encoder) {

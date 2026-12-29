@@ -571,6 +571,44 @@ func masterDynamicMetadataWarning(ctx context.Context, path string, video *ffmpe
 	return fmt.Sprintf("WARNING: %s carries %s, which %s does not carry", name, dropped, written), nil
 }
 
+// alphaPixelFormats are ffprobe's names of the pixel formats holding an alpha channel, without their
+// byte order: those ffprobe -show_pixel_formats gives an alpha flag (ffmpeg 9.1), but pal8. That one, a
+// palette, as PNG can hold, has the flag whether or not a colour of the palette is transparent: the
+// warning would come with files that have no transparency at all.
+var alphaPixelFormats = []string{
+	"abgr", "argb", "bgra", "bgra64", "rgba", "rgba64", "rgba128", "rgbaf16", "rgbaf32",
+	"gbrap", "gbrap10", "gbrap12", "gbrap14", "gbrap16", "gbrap32", "gbrapf16", "gbrapf32",
+	"ya8", "ya16", "yaf16", "yaf32",
+	"yuva420p", "yuva420p9", "yuva420p10", "yuva420p16",
+	"yuva422p", "yuva422p9", "yuva422p10", "yuva422p12", "yuva422p16",
+	"yuva444p", "yuva444p9", "yuva444p10", "yuva444p12", "yuva444p16",
+	"ayuv", "ayuv64", "uyva", "vuya",
+}
+
+// hasAlpha reports whether a video stream declares an alpha channel: by its pixel format, or by its tag
+// alpha_mode (ALPHA_MODE in Matroska), which VP8 and VP9 streams carry, their alpha being a second stream
+// inside their packets that ffprobe's pixel format does not tell of. An alpha layer of HEVC is not told:
+// its decoded frames alone show it.
+func hasAlpha(video *ffmpeg.FFProbeBinaryStream) bool {
+	for name, value := range video.Tags {
+		if strings.EqualFold(name, "alpha_mode") && value == "1" {
+			return true
+		}
+	}
+	return slices.Contains(alphaPixelFormats, strings.TrimSuffix(strings.TrimSuffix(video.PixFmt, "le"), "be"))
+}
+
+// warnAlpha says that the video of what is written from (what, "the source" and its name or the first
+// segment and its own; video its stream, never a cover) has an alpha channel, which neither the master
+// nor an encode holds: its colours are kept, any transparency is not. It is a warning, the pictures
+// without their transparency being those every encoder here can hold. That the alpha is transparent
+// anywhere is not looked for, the pictures alone telling it.
+func warnAlpha(w io.Writer, what string, video *ffmpeg.FFProbeBinaryStream) {
+	if hasAlpha(video) {
+		fmt.Fprintf(w, "WARNING: the video of %s has an alpha channel: any transparency it holds is not kept\n", what)
+	}
+}
+
 // fileHDRSideData reads the HDR side data of a file whose video stream is video, as checkHDRSource
 // reads a source's: its first keyframe's mastering display and light level first, its stream's
 // filling in, its stream's Dolby Vision configuration record (see ffmpeg.FrameThenStream).
