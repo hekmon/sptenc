@@ -17,6 +17,7 @@ import (
 	"github.com/hekmon/sptenc/ffmpeg"
 	"github.com/hekmon/sptenc/mkvtoolnix"
 
+	"al.essio.dev/pkg/shellescape"
 	"github.com/urfave/cli/v3"
 )
 
@@ -101,10 +102,11 @@ func logWarnings(log, start string) (warnings []string) {
 	return
 }
 
-// firstFrameReads counts the lines of a log (--debug) reading the first frame of the file at path.
+// firstFrameReads counts the lines of a log (--debug) reading the first frame of the file at path, which
+// the log quotes where a shell would want it: every path of Windows, for its backslashes.
 func firstFrameReads(log, path string) (reads int) {
 	for line := range strings.SplitSeq(log, "\n") {
-		if strings.HasPrefix(line, "DEBUG: Read the first keyframe's ") && strings.HasSuffix(line, path) {
+		if strings.HasPrefix(line, "DEBUG: Read the first keyframe's ") && strings.HasSuffix(line, " "+shellescape.Quote(path)) {
 			reads++
 		}
 	}
@@ -190,7 +192,7 @@ func TestEncodePreSplitFullGray(t *testing.T) {
 	}
 	checkGrayBars(t, ctx, filepath.Join(work, "output.mkv"), 24, grayBarsFull, 10)
 	for _, segment := range segments {
-		if passes := strings.Count(log, "-i "+segment+" -filter_complex"); passes < 2 {
+		if passes := strings.Count(log, "-i "+shellescape.Quote(segment)+" -filter_complex"); passes < 2 {
 			t.Errorf("%s was the reference of %d passes, want several for the count of its reads to tell something", filepath.Base(segment), passes)
 		}
 		if reads := firstFrameReads(log, segment); reads != 1 {

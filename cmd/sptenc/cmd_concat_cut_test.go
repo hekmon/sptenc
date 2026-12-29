@@ -490,7 +490,11 @@ func concatBroughtTo0(t *testing.T, ctx context.Context, dir, name, refusal stri
 	command := strings.Fields(strings.ReplaceAll(copying, `"`, ""))
 	moved := filepath.Join(t.TempDir(), "out.mkv")
 	for _, file := range files {
-		times, err := exec.CommandContext(ctx, ffmpeg.FFProbeBinary, strings.Fields(strings.Replace(listing, "in.mkv", file, 1))...).Output()
+		probe := strings.Fields(listing)
+		for i := range probe {
+			probe[i] = strings.Replace(probe[i], "in.mkv", file, 1) // once split: a path may hold a space
+		}
+		times, err := exec.CommandContext(ctx, ffmpeg.FFProbeBinary, probe...).Output()
 		if err != nil {
 			t.Fatal(err)
 		}

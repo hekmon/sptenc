@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -565,6 +566,11 @@ func TestVMAFComputeLimitedGray(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	hwaccels, err := exec.CommandContext(ctx, FFMPEGBinary, "-hide_banner", "-hwaccels").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	videoToolbox := slices.Contains(strings.Fields(string(hwaccels)), "videotoolbox")
 	for _, tc := range []struct {
 		name, reference, distorted string
 		config                     VMAFComputeConfig
@@ -579,6 +585,9 @@ func TestVMAFComputeLimitedGray(t *testing.T) {
 		{"gray HEVC reference, VideoToolbox", "gray_hevc.mkv", "yuv.mkv", VMAFComputeConfig{HWDecoderConfig: HWDecoderConfig{VideoToolboxDec: true}}, 1},
 		{"gray HEVC distorted video, VideoToolbox", "yuv.mkv", "gray_hevc.mkv", VMAFComputeConfig{HWDecoderConfig: HWDecoderConfig{VideoToolboxDec: true}}, 1},
 	} {
+		if tc.config.VideoToolboxDec && !videoToolbox {
+			continue
+		}
 		var reads int
 		config := tc.config
 		config.ReferencePath, config.DistortedPath, config.InputFrameRate, config.NbFrames = path(tc.reference), path(tc.distorted), "24", frames
@@ -602,5 +611,8 @@ func TestVMAFComputeLimitedGray(t *testing.T) {
 		if reads != tc.reads {
 			t.Errorf("%s: %d first frames read, want %d", tc.name, reads, tc.reads)
 		}
+	}
+	if !videoToolbox {
+		t.Skip("the cases decoded by VideoToolbox: this ffmpeg has none")
 	}
 }
