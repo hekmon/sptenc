@@ -173,7 +173,7 @@ func TestFrameGridSnap_InvalidFrameRate(t *testing.T) {
 // otherwise, and nothing of it without a frame rate; and which stream the video alone is (see
 // ConcatConfig.VideoStreamIndex): the first video stream (0:v:0) for an index of 0, the zero value
 // a caller setting VideoOnly alone leaves, the stream of the index above 0, a negative index
-// refused.
+// refused. The frame rate is stated (-r:v) beside that millisecond where the first frame is given alone.
 func TestConcatArgs(t *testing.T) {
 	snap, err := frameGridSnap("24000/1001", nil)
 	if err != nil {
@@ -246,9 +246,99 @@ func TestConcatArgs(t *testing.T) {
 	}
 	want = []string{"-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period",
 		strconv.FormatFloat(float64(StatsPeriod)/float64(time.Second), 'f', -1, 64), "-copyts",
-		"-i", "list.txt", "-map", "0:v:0", "-c", "copy", "-time_base:v", "1/1000", "-bsf:v", snapFromFirst, "out.mkv"}
+		"-i", "list.txt", "-map", "0:v:0", "-c", "copy", "-time_base:v", "1/1000", "-r:v", "24000/1001", "-bsf:v", snapFromFirst, "out.mkv"}
 	if !slices.Equal(args, want) {
 		t.Errorf("the first frame given: %q, want %q", args, want)
+	}
+	// into MP4, no clock is stated for the filter: no rate either, which would be its clock
+	args, err = concatArgs(ConcatConfig{ConcatListPath: "list.txt", OutputPath: "out.mp4", VideoOnly: true, FrameRate: "24000/1001", FirstFrame: &firstFrame})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want = []string{"-c", "copy", "-bsf:v", snapFromFirst, "out.mp4"}; !slices.Equal(args[len(args)-len(want):], want) {
+		t.Errorf("the first frame given, MP4: %q, want it to end with %q", args, want)
+	}
+}
+
+// TestConcatRateMovesNoPacket runs the arguments Concat builds with the first frame given on two MP4 files whose
+// times were rounded to the millisecond, as they are and without the frame rate they state: the same packets,
+// by their times, duration, flags, size and content, and the rate of the frames declared by the first alone.
+// H.264 with B-frames, and PNG, whose blocks hold the decode timestamps. Stated without the time base beside
+// it, the rate would be the clock of the snap, and frames would come at one time.
+func TestConcatRateMovesNoPacket(t *testing.T) {
+	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	ctx := t.Context()
+	run := func(t *testing.T, bin string, args ...string) string {
+		t.Helper()
+		output, err := exec.CommandContext(ctx, bin, args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s %q: %s\n%s", bin, args, err, output)
+		}
+		return string(output)
+	}
+	for _, tc := range []struct {
+		encoder string
+		options []string
+	}{{"libx264", []string{"-pix_fmt", "yuv420p", "-bf", "3"}}, {"png", []string{"-pix_fmt", "rgb24"}}} {
+		for rate, declared := range map[string]string{"24000/1001": "24000/1001", "30000/1001": "30000/1001", "60000/1001": "19001/317"} {
+			t.Run(tc.encoder+" "+rate, func(t *testing.T) {
+				encoders, err := GetEncoders(ctx)
+				if err != nil || !encoders.Has(tc.encoder) {
+					t.Skipf("%s not available (%v)", tc.encoder, err)
+				}
+				dir := t.TempDir()
+				var files []string
+				var durations []time.Duration
+				num, den, err := frameRateFraction(rate)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, frames := range []int64{97, 45} {
+					encoded, path := filepath.Join(dir, fmt.Sprintf("seg_%d.mkv", i)), filepath.Join(dir, fmt.Sprintf("seg_%d.mp4", i))
+					run(t, FFMPEGBinary, slices.Concat([]string{"-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=" + rate,
+						"-frames:v", strconv.FormatInt(frames, 10), "-c:v", tc.encoder}, tc.options, []string{encoded})...)
+					run(t, FFMPEGBinary, "-loglevel", "error", "-nostdin", "-i", encoded, "-c", "copy", path)
+					files, durations = append(files, path), append(durations, time.Duration(frames*den*int64(time.Second)/num))
+				}
+				list, err := GenerateConcatList(dir, files, durations)
+				if err != nil {
+					t.Fatal(err)
+				}
+				outputs := [2]string{filepath.Join(dir, "with.mkv"), filepath.Join(dir, "without.mkv")}
+				var packets, rates [2]string
+				for i, output := range outputs {
+					args, err := concatArgs(ConcatConfig{ConcatListPath: list, ConcatUnsafe: true, OutputPath: output, VideoOnly: true,
+						FrameRate: rate, FirstFrame: new(time.Duration)})
+					if err != nil {
+						t.Fatal(err)
+					}
+					stated := slices.Index(args, "-r:v")
+					if stated < 0 {
+						t.Fatalf("no -r:v in %q", args)
+					}
+					if i == 1 {
+						args = slices.Delete(args, stated, stated+2)
+					}
+					run(t, FFMPEGBinary, args...)
+					packets[i] = run(t, FFProbeBinary, "-v", "error", "-show_packets", "-show_data_hash", "md5", "-show_entries",
+						"packet=pts,dts,duration,flags,size,data_hash", "-of", "csv=p=0", output)
+					rates[i] = strings.TrimSpace(run(t, FFProbeBinary, "-v", "error", "-show_entries", "stream=r_frame_rate", "-of", "csv=p=0", output))
+				}
+				if lines := strings.Count(packets[0], "\n"); lines != 142 {
+					t.Errorf("%d packets, want 142", lines)
+				}
+				if packets[0] != packets[1] {
+					t.Errorf("the packets are not those of the merge stating no rate:\n%s\nwithout it:\n%s", packets[0], packets[1])
+				}
+				if rates[0] != declared || rates[1] == declared {
+					t.Errorf("want %s declared with the rate stated and another without it, got %s and %s", declared, rates[0], rates[1])
+				}
+			})
+		}
 	}
 }
 

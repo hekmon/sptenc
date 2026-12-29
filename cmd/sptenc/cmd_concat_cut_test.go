@@ -683,6 +683,56 @@ func TestConcatCopiesDeclareTheRate(t *testing.T) {
 	}
 }
 
+// TestConcatDeclaresTheRateOfItsFrames merges two short MP4 pieces, 50 and 92 frames, of a clip copied from
+// Matroska, their times rounded to the millisecond: the output declares the rate its frames were placed at,
+// as the merge of the same pieces in Matroska does, the original file given or not, and vmaf takes it against
+// the source. It declared the average rate of the first piece (10000/417, 12500/417 and 25000/417), and vmaf
+// refused it.
+func TestConcatDeclaresTheRateOfItsFrames(t *testing.T) {
+	ctx := t.Context()
+	for rate, declared := range map[string]string{"24000/1001": "24000/1001", "30000/1001": "30000/1001", "60000/1001": "19001/317"} {
+		t.Run(rate, func(t *testing.T) {
+			dir := t.TempDir()
+			source, copied := filepath.Join(dir, "source.mkv"), filepath.Join(dir, "source.mp4")
+			concatCutEncode(t, ctx, "libx264", "-f", "lavfi", "-i", "testsrc2=size=320x192:rate="+rate, "-frames:v", "142", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+				"-bf", "3", "-force_key_frames", "expr:eq(n,50)", source)
+			concatCutEncode(t, ctx, "copy", "-i", source, "-c", "copy", copied)
+			for _, tc := range []struct {
+				name, from, extension string
+				args                  []string
+			}{
+				{"Matroska", source, "mkv", nil},
+				{"MP4", copied, "mp4", nil},
+				{"MP4, the original given", copied, "mp4", []string{"--" + originalFileFlagName, copied}},
+			} {
+				pieces := t.TempDir()
+				concatCutEncode(t, ctx, "copy", "-i", tc.from, "-c", "copy", "-f", "segment", "-segment_frames", "50", "-reset_timestamps", "1",
+					filepath.Join(pieces, "s%d."+tc.extension))
+				outputPath, log, err := concatRun(t, pieces, tc.args...)
+				if err != nil {
+					t.Fatalf("%s: %s\n%s", tc.name, err, log)
+				}
+				stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: outputPath})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if video := stats.VideoTrackSkippingCovers(); video == nil {
+					t.Fatalf("%s: no video in the output", tc.name)
+				} else if video.RFrameRate != declared || video.AvgFrameRate != declared {
+					t.Errorf("%s: want %s declared, got %s, %s on average", tc.name, declared, video.RFrameRate, video.AvgFrameRate)
+				}
+				if _, err := ffmpeg.VMAFProbe(ctx, ffmpeg.VMAFProbeConfig{Model: ffmpeg.VMAFModelFHD,
+					Measures: ffmpeg.VMAFMeasures{Fidelity: true}, ReportDir: t.TempDir()}); err != nil {
+					t.Skipf("libvmaf can not score with %s: %s", ffmpeg.VMAFModelFHD, err)
+				}
+				if log, err := runSptenc(t, nil, "vmaf", "--"+tmpDirFlagName, t.TempDir(), source, outputPath); err != nil {
+					t.Errorf("%s: want the merge scored against its source, got %s\n%s", tc.name, err, log)
+				}
+			}
+		})
+	}
+}
+
 // TestConcatAdviceInAShell gives the two commands of the refusal to sh, as printed but for T, in a directory
 // holding the file as in.mkv: the copies merge into the clip twice. Without its quotes, sh does not read the
 // filter.

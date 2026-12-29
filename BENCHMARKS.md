@@ -2325,6 +2325,13 @@ That command wrote the decoding times a tick apart, and stated no frame rate. Th
 
 60000/1001 is declared right at every one of these time scales, but at 600 with 32 frames (60/1).
 
+**The frame rate the output declares.** ffmpeg writes the average rate of the first file, unless told one. The same day, with the same two builds, sptenc merged the same directories without and with the rate of the grid stated (`-r`), and their packets and declared rates were compared:
+
+- *Directories:* the 28 encoder settings above, and VVC with the master build, in Matroska, and in MP4 with exact times, with whole-millisecond ones and at a time scale of 25600; 15 rates from 1.5 to 240 fps; two to four files of 1 to 700 frames; without audio, with AAC, and with an audio starting before the video; with and without `--original-file`.
+- *Packets:* the same times, duration, flags, size and MD5 in every merge, 1,566 with 9.1 and 1,620 with the master build.
+- *Rate:* without it, 362 and 387 of the merges declared another one than their grid's, all from MP4 files (10000/417 for 24000/1001, 12500/417 for 30000/1001 and 25000/417 for 60000/1001 where the first file has 50 frames). With it, none.
+- *`encode`:* 24 pre-split directories of three MP4 files whose average rates differ, at 24000/1001, 24, 30000/1001 and 60000/1001 fps, encoded by `libx265`, `libsvtav1` and `hevc_videotoolbox` with 9.1: every output declares the rate of its frames, its merges being told none.
+
 **Codecs ffmpeg writes no Matroska identifier for** go as `V_MS/VFW/FOURCC`, their blocks holding the decoding time in place of the presentation one. On 2026-12-28, on the same machine and with the same builds, three files of `testsrc2` at 320x192, 97 frames whole, a cut from 1.02 s and the 97 again, merged by sptenc with the 64 frames of lead rounded with the frame, then apart from it:
 
 | Codecs | 24, 24000/1001, 30000/1001, 60000/1001 fps | 25 fps |

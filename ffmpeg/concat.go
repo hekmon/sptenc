@@ -166,7 +166,8 @@ type ConcatConfig struct {
 	// FirstFrame, when given, is where the list puts the first frame of its files on the demuxer's
 	// clock, how long after the start of the first file it comes: the timestamps are kept as the demuxer
 	// gives them (-copyts), the frame grid is counted from there and the output starts on 0 (see
-	// frameGridSnap, WHERE THE GRID STARTS WHEN THE FIRST FRAME IS GIVEN).
+	// frameGridSnap, WHERE THE GRID STARTS WHEN THE FIRST FRAME IS GIVEN). The video alone written to
+	// Matroska then declares FrameRate, whatever its files say of theirs (see concatArgs).
 	FirstFrame *time.Duration
 	// KeepFailedOutput keeps what ffmpeg wrote at OutputPath when it fails, which Concat removes
 	// otherwise (see Concat, WHAT A FAILED MERGE LEAVES).
@@ -303,6 +304,23 @@ func Concat(ctx context.Context, config ConcatConfig) (err error) {
 }
 
 // concatArgs returns the arguments of the ffmpeg command of Concat.
+//
+// # WHY THE FRAME RATE IS STATED WITH THE FIRST FRAME
+//
+// The Matroska muxer writes the average rate of its video, which a stream copy takes from the first file.
+// An MP4 file whose times were rounded to the millisecond, as a copy from Matroska rounds them, has one of
+// its own, off by the rounding over its length: two of 50 and 92 frames at 24000/1001 gave an output
+// declaring 10000/417, its frames each at its time, which the vmaf command refused against the source for
+// a frame rate mismatch. -r states the rate of the grid.
+//
+// With the time base stated beside it, -r moves no packet: left to itself, it hands the filter a clock of
+// one tick a frame. So the two go together, for the video alone in Matroska.
+//
+// The merges of encode, which give no first frame, are not given it. The encodes declare the rate they were
+// made at, whatever the segment they were made from does. The segments of a pre-split directory are
+// refused where the average rate of the first, which their merge declares, is more than a thousandth of a
+// frame per second off (see FFProbeBinaryStream.IsConstantFrameRate), and nothing reads what that merge
+// declares: VMAF is told the rate.
 func concatArgs(config ConcatConfig) (args []string, err error) {
 	var snap string
 	if config.FrameRate != "" {
@@ -336,6 +354,9 @@ func concatArgs(config ConcatConfig) (args []string, err error) {
 		if config.VideoOnly && filepath.Ext(config.OutputPath) == ".mkv" {
 			// the snap computed on the millisecond of the output (see frameGridSnap, ON WHICH CLOCK)
 			args = append(args, "-time_base:v", "1/1000")
+			if config.FirstFrame != nil {
+				args = append(args, "-r:v", config.FrameRate) // see WHY THE FRAME RATE IS STATED WITH THE FIRST FRAME
+			}
 		}
 		args = append(args, "-bsf:v", snap)
 	}
