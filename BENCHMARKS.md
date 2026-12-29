@@ -2655,6 +2655,8 @@ So the pipe carries about 195 frames of this size a second (4.8 GB/s), more than
 
 **The bit depth decoded.** 24 frames of 12-bit 4:2:0 HEVC encoded by `libx265` from the ProRes master: decoded by NVDEC at 12 bits, the same frames (MD5) as in software; by NVDEC to 10 bits, 74,710,806 of their 298,598,400 samples (25.0%) differed from the software decode converted to 10 bits by ffmpeg, each NVDEC sample the 12-bit one divided by 4 and rounded.
 
+**Linux and macOS.** A synthetic PQ clip, 48 frames of `testsrc2` at 640x360 in 10-bit 4:2:0 (FFV1, decoded in software), made on each machine with the same frames (MD5): MaxCLL 10000, MaxFALL 8407 on the first machine of [Setup](#setup) under WSL2 (ffmpeg `N-130592-g2f9b44c128-20261223`) and on the M4 Max (macOS 27.2.1, ffmpeg `N-131011-gd65878e7c9`), a separate computation in floats giving 8406.03 before rounding up. MaxCLL is there the ceiling of PQ: MaxFALL is what compares the two. The light level was not measured there from pictures decoded by VideoToolbox.
+
 **An encode.** `sptenc encode -e hevc_nvenc -C 6` on 445 frames of the HDR10 remux (the 509-frame cut ended on frames 83 ms apart, which the master refuses as a variable frame rate, the cut's doing: the stream copy cut again before a keyframe), sptenc built with the measure of the light level: the measure announced, made by the master's ffmpeg, declared on the output's container and first keyframe as measured (read with `ffprobe`), the tag naming the method, no warning of the end check, status 0, 2m56s in all.
 
 ### Excerpts of real content
