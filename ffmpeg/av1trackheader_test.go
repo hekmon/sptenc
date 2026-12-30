@@ -30,7 +30,7 @@ func TestCorrectAV1TrackHeader(t *testing.T) {
 		return mkvTest(mkvCluster, blocks...)
 	}
 	key := slices.Concat(av1TestSequence, av1TestPicture)
-	clusters := slices.Concat(cluster(0x80, key), cluster(0, av1TestPicture))
+	clusters := slices.Concat(cluster(0x80, key), cluster(0, av1TestOther))
 	info := mkvTest(mkvInfo, []byte{1, 2})
 	was := []byte{0x0a, 3, 1, 0, 0}
 	badSum := tracks(true, was...)
@@ -46,6 +46,10 @@ func TestCorrectAV1TrackHeader(t *testing.T) {
 		{"another container", []byte("\x00\x00\x00\x20ftypisom0123456789"), nil, ""},
 		{"a longer header", mkvTestFile(info, tracks(true, 0x0a, 4, 1, 0, 0, 0), clusters), nil, "of 4 bytes in the track, of 3 in the stream"},
 		{"no header in the track", mkvTestFile(info, tracks(true), clusters), nil, "the headers of the track: no sequence header"},
+		{"two headers in the track", mkvTestFile(info, tracks(true, slices.Concat(was, was)...), clusters), nil, "the headers of the track: several sequence headers"},
+		{"two headers in the keyframe", mkvTestFile(info, tracks(true, was...), cluster(0x80, slices.Concat(av1TestSequence, key))), nil, "the first keyframe: several sequence headers"},
+		{"a configuration of another version", mkvTestFile(info, bytes.Replace(tracks(false, was...), []byte{0x81, 4, 0x0c, 0}, []byte{0x82, 4, 0x0c, 0}, 1), clusters), nil,
+			"not an AV1 configuration of version 1"},
 		{"no header in the keyframe", mkvTestFile(info, tracks(true, was...), cluster(0x80, av1TestPicture)), nil, "the first keyframe: no sequence header"},
 		{"a wrong checksum", mkvTestFile(info, badSum, clusters), nil, "checksum is wrong"},
 		{"no keyframe", mkvTestFile(info, tracks(true, was...), cluster(0, av1TestPicture)), nil, "no keyframe"},
@@ -69,6 +73,26 @@ func TestCorrectAV1TrackHeader(t *testing.T) {
 		if tc.said == "" && len(said) > 0 || tc.said != "" && (len(said) != 1 || !strings.Contains(errors.Join(said...).Error(), tc.said)) {
 			t.Errorf("%s: want %q said, got %v", tc.name, tc.said, said)
 		}
+	}
+}
+
+// TestCorrectAV1TrackHeaderNotWritten gives a file to correct that can not be written, being read only: unlike a file it
+// can not read, it is an error, a write cut short leaving a track no one knows.
+func TestCorrectAV1TrackHeaderNotWritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "encode.mkv")
+	private := []byte{0x81, 4, 0x0c, 0, 0x0a, 3, 1, 0, 0}
+	file := mkvTestFile(mkvTest(mkvTracks, mkvTest(mkvTrackEntry, mkvTest(mkvCodecID, []byte("V_AV1")), mkvTest(mkvCodecPrivate, private))),
+		mkvTest(mkvCluster, mkvTest(mkvTimestamp, []byte{0}), mkvTest(mkvSimpleBlock, mkvTestBlock(0, 0x80, slices.Concat(av1TestSequence, av1TestPicture)))))
+	if err := os.WriteFile(path, file, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if opened, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+		opened.Close()
+		t.Skip("this user writes in a file that is read only")
+	}
+	t.Cleanup(func() { os.Chmod(path, 0o644) }) // Windows removes no file that is read only
+	if err := correctAV1TrackHeader(path, func(err error) { t.Errorf("want nothing said, got %v", err) }); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("want the write refused, got %v", err)
 	}
 }
 

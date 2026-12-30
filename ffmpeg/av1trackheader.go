@@ -86,12 +86,11 @@ func readAV1TrackHeader(path string) (*av1TrackHeader, error) {
 				return nil, fmt.Errorf("a sequence header of %d bytes in the track, of %d in the stream", len(declared), len(header))
 			}
 			// a checksum (CRC-32) comes first: its ID, its size, 4 bytes
-			summed := len(track.tracks) > 6 && track.tracks[0] == mkvCRC32 && track.tracks[1] == 0x84
-			if summed && !bytes.Equal(track.tracks[2:6], matroskaCRC(track.tracks[6:])) {
-				return nil, errors.New("tracks whose checksum is wrong")
+			if err = checkMatroskaCRC(track.tracks); err != nil {
+				return nil, fmt.Errorf("the tracks: %w", err)
 			}
 			copy(declared, header)
-			if summed {
+			if track.tracks[0] == mkvCRC32 {
 				copy(track.tracks[2:6], matroskaCRC(track.tracks[6:]))
 			}
 			return track, nil

@@ -485,6 +485,8 @@ ffmpeg -v error -f lavfi -i "testsrc2=size=640x360:rate=24:duration=1,format=yuv
   | ffmpeg -i - -c copy -bsf:v trace_headers -f null - 2>&1 | grep "enable_cdef "
 ```
 
+On Windows, in `cmd` (PowerShell may change the bytes a pipe carries), on one line, `NUL` in place of `/dev/null` and `findstr /c:"enable_cdef "` in place of the `grep`.
+
 - **Still there**: two lines, the track's ending with `0 = 0`, then the stream's with `1 = 1`.
 - **Gone**: `1 = 1` on both, the answer `-c:v av1_nvenc` gives today in place of `-c:v libsvtav1 -preset 3 -qp 35`. No line at all says nothing: an encoder is missing, or the filter words its lines otherwise.
 

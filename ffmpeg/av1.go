@@ -374,7 +374,7 @@ func AV1SVTAV1EncodeQP(ctx context.Context, config AV1SVTAV1EncodeQPConfig) (err
 		err = fmt.Errorf("error during %s execution: %w\n%s", FFMPEGBinary, err, getPrintableCMDLine(FFMPEGBinary, args))
 		return
 	}
-	// // the sequence header of the stream, in the track
+	// the sequence header of the stream, in the track
 	return correctAV1TrackHeader(config.Output, config.RuntimeError)
 }
 
