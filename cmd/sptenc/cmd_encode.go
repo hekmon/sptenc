@@ -406,9 +406,13 @@ var encodeCommand = &cli.Command{
 			if videoStream, err = checkSourceVideo(sourceStats); err != nil {
 				return
 			}
+			sourceName := "the source " + shellescape.Quote(filepath.Base(inputPath))
+			// An odd size the encoder does not keep: the first encode would tell, after the master
+			if err = checkEncoderSize(ffmpeg.Encoder(cmd.String(encoderFlagName)), videoStream, sourceName); err != nil {
+				return
+			}
 			// What is done with an HDR source, before anything is written: a PQ one is scored with
 			// the HDR models, an HLG one and what they can not gate are refused (see checkHDRSource)
-			sourceName := "the source " + shellescape.Quote(filepath.Base(inputPath))
 			sourceFirstFrame := readOnce(firstFrameSideData(inputPath, cmd.Bool(debugFlagName)))
 			if hdr, err = checkHDRSource(ctx, videoStream, sourceName, ffmpeg.Encoder(cmd.String(encoderFlagName)),
 				ffmpeg.VMAFModel(cmd.String(vmafModelFlagName)), sourceFirstFrame); err != nil {
@@ -511,6 +515,12 @@ var encodeCommand = &cli.Command{
 			// get stream infos (from first segment)
 			if sourceStats, err = getStreamsInfos(ctx, segmentsPaths[0], cmd.Bool(debugFlagName)); err != nil {
 				err = fmt.Errorf("Failed to probe segment file: %w", err)
+				return
+			}
+			// An odd size the encoder does not keep, before the packets of every segment are read: the
+			// others have the size of the first (see probePreSplitSegments)
+			if err = checkEncoderSize(ffmpeg.Encoder(cmd.String(encoderFlagName)), sourceStats.VideoTrackSkippingCovers(),
+				"segment "+shellescape.Quote(filepath.Base(segmentsPaths[0]))); err != nil {
 				return
 			}
 			// The segments take the frame rate of the original file when it is theirs up to

@@ -23,11 +23,13 @@ Why the commands of sptenc do what they do, for who changes them. How to use the
 
 | Step | A file | A pre-split directory |
 |---|---|---|
-| Checks | the source (`checkSourceVideo`), then [its HDR](#hdr-sources) (`checkHDRSource`) | the original file, then every segment (`probePreSplitSegments`), then the two checks on the first segment |
+| Checks | the source (`checkSourceVideo`), [an odd size](../../ffmpeg/README.md#odd-sizes) the encoder does not keep (`checkEncoderSize`), then [its HDR](#hdr-sources) (`checkHDRSource`) | the odd size, on the first segment, the original file, then every segment (`probePreSplitSegments`), then the two other checks on the first segment |
 | VMAF | `setupVMAF`: the model of the run probed, the picture size, whether CAMBI is measured | the same |
 | What is lost | the transparency (`warnAlpha`); what is kept of Dolby Vision and HDR10+ (`planDynamicMetadata`); the audio the output can not hold (`warnAudioRefused`) | both metadata said to be dropped; the transparency, by the first segment; the original's audio, as for a file |
 | The encoder | `hevc_d3d12va` alone: an encode of a few frames of the source's size tells whether the GPU takes it, and B-frames (`probeD3D12VABFrames`, [why](../../ffmpeg/README.md#b-frames-and-the-driver)) | the same |
 | Pictures | the scenes, detected on the source, then the master written already cut (`createMasterSegments`), which counts the frames and measures [the light level](#the-content-light-level) | the light level measured, the frames counted against the original's (`checkSegmentsFrames`), a master for each segment that is converted (`writeSegmentsMasters`, see [which](#the-segments-sptenc-converts)) |
+
+The size of the pictures is, everywhere here, the one they are [decoded to](../../ffmpeg/README.md#the-size-of-the-pictures).
 
 Then, for both:
 

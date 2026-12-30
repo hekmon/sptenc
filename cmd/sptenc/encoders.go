@@ -157,3 +157,18 @@ func encoderValidator(e string) error {
 	}
 	return nil
 }
+
+// checkEncoderSize refuses a source whose pictures the encoder does not hold as they are (see
+// ffmpeg.CheckEncodeSize), saying what to do: sptenc does not crop by itself, which line to lose being the
+// user's choice. name is the source in the refusal. No video is no refusal: checkSourceVideo says it.
+func checkEncoderSize(encoder ffmpeg.Encoder, video *ffmpeg.FFProbeBinaryStream, name string) error {
+	if video == nil {
+		return nil
+	}
+	width, height := video.DecodedSize()
+	if err := ffmpeg.CheckEncodeSize(encoder, width, height); err != nil {
+		return fmt.Errorf("%s has an odd width or height: %w\nEncode it with %s, which keeps its size, or crop it to %dx%d first (see MANUAL.md, Odd picture sizes)",
+			name, err, ffmpeg.AV1EncoderSVTAV1, width-width%2, height-height%2)
+	}
+	return nil
+}

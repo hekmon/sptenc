@@ -175,25 +175,24 @@ func TestSetupVMAF(t *testing.T) {
 	}
 }
 
-// TestPicturesCAMBIWindowRefused runs encode and vmaf for real on a 1920x160 source, pictures
-// CAMBI's window does not fit (see ffmpeg.VMAFProbeConfig): both stop at the check of the picture
+// TestPicturesCAMBIWindowRefused runs encode and vmaf for real on a source of 1920x200 whose
+// container crops it to 1920x160, pictures CAMBI's window does not fit (see ffmpeg.VMAFProbeConfig),
+// where those of 1920x200 would do: both stop at the check of the picture
 // size, with a fatal error naming the size, encode before its master is written (no master nor
 // segment in its temporary directory) and vmaf before any VMAF pass (the error the check's, not the
 // pass's, the distorted file not counted, no report). Neither leaves that temporary directory
 // behind: both stop before anything is written in it, so each removes it for being empty, under
 // --debug as well, and says nothing of it. The error of the check wraps the probe's, starts with
-// it, and says what a run computing no CAMBI is.
+// it, and says what a run computing no CAMBI is. It goes by the size the pictures are decoded to,
+// cropped or turned.
 //
 // What a run writes is looked for by a pattern going through its temporary directory, not in that
 // directory by its name, so that the check holds whether the directory is there or not.
 func TestPicturesCAMBIWindowRefused(t *testing.T) {
 	encodeTools(t)
 	work := t.TempDir()
-	clip := filepath.Join(work, "wide.mkv")
-	if output, err := exec.CommandContext(t.Context(), ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y",
-		"-f", "lavfi", "-i", "testsrc2=size=1920x160:rate=24", "-frames:v", "24", "-pix_fmt", "yuv420p", "-c:v", "ffv1", clip).CombinedOutput(); err != nil {
-		t.Fatalf("failed to make the clip: %s\n%s", err, output)
-	}
+	clip := testDeclaring(t, testSegmentDeclaring(t, t.Context(), work, "whole.mkv", "testsrc2=size=1920x200:rate=24",
+		"-frames:v", "24", "-pix_fmt", "yuv420p", "-c:v", "ffv1"), "wide.mkv", [4]int{0, 0, 20, 20})
 	// what the picture size check adds to the probe's refusal of a score pass
 	const checkHint = "A run computing no CAMBI is not refused"
 	// what a command left in the temporary directory it was given: the payload it may not have
@@ -256,20 +255,27 @@ func TestPicturesCAMBIWindowRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wide := ffmpeg.FFProbeBinaryStream{Width: 1920, Height: 160}
+	turned := ffmpeg.FFProbeBinaryStream{Width: 160, Height: 1920, SideDataList: []ffmpeg.FFProbeBinaryDataType{{
+		SideDataType: ffmpeg.SideDataDisplayMatrix, DisplayMatrix: ffmpeg.FFProbeDisplayMatrix{0, 65536, 0, -65536, 0, 0, 0, 0, 1 << 30}}}}
+	model := vmafSetup{model: ffmpeg.VMAFModelFHD, modelCAMBI: true, score: ffmpeg.VMAFScoreFidelity}
+	banding := vmafSetup{model: ffmpeg.VMAFModelV0FHD, score: ffmpeg.VMAFScoreFidelity, cambi: gate, reportBanding: true}
 	for _, tc := range []struct {
-		setup vmafSetup
-		hint  string
+		setup  vmafSetup
+		stream ffmpeg.FFProbeBinaryStream
+		hint   string
 	}{
-		{vmafSetup{model: ffmpeg.VMAFModelFHD, modelCAMBI: true, score: ffmpeg.VMAFScoreFidelity}, "--" + vmafModelFlagName},
-		{vmafSetup{model: ffmpeg.VMAFModelV0FHD, score: ffmpeg.VMAFScoreFidelity, cambi: gate, reportBanding: true},
-			"--" + cambiMeanFlagName + " -1"},
+		{model, wide, "--" + vmafModelFlagName},
+		{model, turned, "--" + vmafModelFlagName},
+		{banding, wide, "--" + cambiMeanFlagName + " -1"},
+		{banding, turned, "--" + cambiMeanFlagName + " -1"},
 	} {
 		var checkErr error
 		cmd := &cli.Command{
 			Name:  "test",
 			Flags: []cli.Flag{&cli.StringFlag{Name: tmpDirFlagName, Value: t.TempDir()}},
 			Action: func(ctx context.Context, cmd *cli.Command) error {
-				checkErr = checkVMAFPictures(ctx, cmd, tc.setup, &ffmpeg.FFProbeBinaryStream{Width: 1920, Height: 160})
+				checkErr = checkVMAFPictures(ctx, cmd, tc.setup, &tc.stream)
 				return nil
 			},
 		}

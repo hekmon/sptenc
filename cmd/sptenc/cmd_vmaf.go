@@ -540,12 +540,13 @@ func probeDistortedColors(ctx context.Context, cmd *cli.Command, setup vmafSetup
 	if limited(colors.distortedTags) == limited(colors.referenceTags) {
 		return nil
 	}
+	width, height := reference.DecodedSize()
 	if _, err := ffmpeg.VMAFProbe(ctx, ffmpeg.VMAFProbeConfig{
 		Model:      setup.model,
 		ModelCAMBI: setup.modelCAMBI,
 		Measures:   setup.scoreMeasures(false),
-		Width:      reference.Width,
-		Height:     reference.Height,
+		Width:      width,
+		Height:     height,
 		HDRModel:   true,
 		Colors:     colors.distortedTags,
 		ReportDir:  cmd.String(tmpDirFlagName),

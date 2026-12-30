@@ -85,9 +85,10 @@ func planLightLevel(what string, stream *ffmpeg.FFProbeBinaryStream, data ffmpeg
 	if plan.format, err = ffmpeg.RawFormatOf(stream.PixFmt); err != nil {
 		return refuse("%s", err)
 	}
+	width, height := stream.DecodedSize() // the raw frames are read by their size
 	plan.config = lightlevel.Config{
-		Width:        stream.Width,
-		Height:       stream.Height,
+		Width:        width,
+		Height:       height,
 		BitDepth:     plan.format.BitDepth,
 		RGB:          plan.format.RGB,
 		ChromaShiftX: plan.format.ChromaShiftX,

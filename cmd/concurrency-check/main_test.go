@@ -32,12 +32,12 @@ func TestMain(m *testing.M) {
 }
 
 // fakeProgram answers as ffmpeg and ffprobe do to what the program asks, on a machine with one GPU, whose
-// encodes all give the same file.
+// encodes all give the same file, for an input of 1920x1080 its container crops to 1920x800.
 func fakeProgram(spec string, args []string) int {
 	does, log, _ := strings.Cut(spec, "\n")
 	switch {
 	case slices.Contains(args, "-print_format"):
-		fmt.Println(`{"streams": [{"index": 0, "codec_type": "video", "codec_name": "ffv1", "pix_fmt": "yuv420p10le", "width": 1920, "height": 1080}], "format": {"duration": "1", "size": "1", "bit_rate": "1"}}`)
+		fmt.Println(`{"streams": [{"index": 0, "codec_type": "video", "codec_name": "ffv1", "pix_fmt": "yuv420p10le", "width": 1920, "height": 1080, "side_data_list": [{"side_data_type": "Frame Cropping", "crop_top": 140, "crop_bottom": 140, "crop_left": 0, "crop_right": 0}]}], "format": {"duration": "1", "size": "1", "bit_rate": "1"}}`)
 	case slices.Contains(args, "packet=flags"):
 		fmt.Println("K__\n___")
 	case slices.Contains(args, "md5"):
@@ -46,6 +46,9 @@ func fakeProgram(spec string, args []string) int {
 		if slices.Contains(args, "d3d12va=d12:0") {
 			fmt.Fprintln(os.Stderr, "[D3D12VA @ 000001] Using device 10de:2b85 (Stand-in).")
 		}
+	case slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "color=black:") }) && !slices.Contains(args, "color=black:size=1920x800:rate=24"):
+		fmt.Fprintln(os.Stderr, "the pictures of the probe are not of the size the input is decoded to")
+		return 2
 	case slices.Contains(args, string(ffmpeg.HEVCEncoderD3D12VA)):
 		file, err := os.OpenFile(log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 		if err == nil {

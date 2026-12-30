@@ -303,6 +303,7 @@ func scaleCUDATakes(pixFmt string) bool { return slices.Contains(scaleCUDAFormat
 // HEVCNVEncEncodeQP encodes a video file to HEVC/H.265 using the NVIDIA NVENC hardware encoder via FFmpeg.
 // A gray input in limited range is encoded as full range pictures, wrongly: give its master (see
 // LimitedGrayToMasterFilter, WHO APPLIES IT).
+// An input of an odd width or height comes out a column or a row larger (see CheckEncodeSize).
 func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err error) {
 	// Validate inputs
 	if config.Input == "" {
@@ -339,7 +340,7 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 	chromaLocation := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
-			nvdec = HWDecoderConfig{NVDec: true}.decoding(ctx, config.Input, video, config.Debug, config.RuntimeError).NVDec
+			nvdec = keepsOnGPU(ctx, HWDecoderConfig{NVDec: true}, config.Input, video, config.Debug, config.RuntimeError)
 			pixFmt = video.PixFmt
 			if video.ColorTransfer == nvEncPQTransfer {
 				pq = true
@@ -610,7 +611,7 @@ func HEVCVAAPIEncodeQP(ctx context.Context, config HEVCVAAPIEncodeQPConfig) (err
 	chromaLocation := ""
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video := stats.VideoTrackSkippingCovers(); video != nil {
-			vaapidec = HWDecoderConfig{VAAPIDec: true}.decoding(ctx, config.Input, video, config.Debug, config.RuntimeError).VAAPIDec
+			vaapidec = keepsOnGPU(ctx, HWDecoderConfig{VAAPIDec: true}, config.Input, video, config.Debug, config.RuntimeError)
 			chromaLocation = EncodeChromaLocation(video)
 		}
 	} else if config.RuntimeError != nil {

@@ -214,8 +214,8 @@ type FeedRawFramesConfig struct {
 	// Input
 	Path  string
 	Codec CodecName // of the video stream, when the caller knows it already (saves a probe where it settles the decoder)
-	// Output: every frame at the input's picture size (Width x Height, as ffprobe gives it), in
-	// Format (see RawFormatOf), written to Output one whole frame per Write
+	// Output: every frame at the size it is decoded to (Width x Height, see
+	// FFProbeBinaryStream.DecodedSize), in Format (see RawFormatOf), written to Output one whole frame per Write
 	Format RawFormat
 	Width  int
 	Height int

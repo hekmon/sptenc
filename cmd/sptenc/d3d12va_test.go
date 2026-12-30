@@ -83,8 +83,8 @@ func d3d12vaFFmpeg(spec string) {
 // (fakeD3D12VAEnv), on a file and on a pre-split directory. B-frames that pass are those of every encode, and
 // nothing is said; where they fail, every encode goes without, one line says so with ffmpeg's error, and
 // the QP statistics go to a file of their own. The probe comes before the scenes are detected and the frames
-// counted, after a line saying that the GPU is asked, on the GPU of the run, at the size of its pictures, its
-// files in the temporary directory of the run. Where both fail, the run is refused there, with what an ffmpeg
+// counted, after a line saying that the GPU is asked, on the GPU of the run, at the size its pictures
+// are decoded to, their container's crop off, its files in the temporary directory of the run. Where both fail, the run is refused there, with what an ffmpeg
 // too old needs, and leaves nothing: no output, no statistics, no temporary directory. A source refused for what
 // it is, a PQ one, is refused before the GPU is asked.
 func TestEncodeD3D12VABFrames(t *testing.T) {
@@ -98,10 +98,14 @@ func TestEncodeD3D12VABFrames(t *testing.T) {
 		header = "[out#0/matroska @ 000001] Could not write header (incorrect codec parameters ?): Invalid data found when processing input"
 	)
 	ctx := t.Context()
-	source := testSegmentDeclaring(t, ctx, t.TempDir(), "source.mkv", "testsrc2=size=320x192:rate=24:duration=1", "-pix_fmt", "yuv420p", "-c:v", "ffv1")
-	segments := t.TempDir()
-	testSegmentDeclaring(t, ctx, segments, "seg_01.mkv", "testsrc2=size=320x192:rate=24:duration=0.5", "-pix_fmt", "yuv420p", "-c:v", "ffv1")
-	testSegmentDeclaring(t, ctx, segments, "seg_02.mkv", "testsrc2=size=320x192:rate=24:duration=0.5", "-pix_fmt", "yuv420p", "-c:v", "ffv1")
+	// 324x196, cropped to 320x192 by their container
+	clip := func(dir, name, duration string) string {
+		return testDeclaring(t, testSegmentDeclaring(t, ctx, t.TempDir(), name, "testsrc2=size=324x196:rate=24:duration="+duration, "-pix_fmt", "yuv420p", "-c:v", "ffv1"),
+			filepath.Join("..", filepath.Base(dir), name), [4]int{4, 0, 2, 2})
+	}
+	source, segments := clip(t.TempDir(), "source.mkv", "1"), t.TempDir()
+	clip(segments, "seg_01.mkv", "0.5")
+	clip(segments, "seg_02.mkv", "0.5")
 	pqSegments := t.TempDir()
 	pqSource := testSegmentDeclaring(t, ctx, pqSegments, "seg_01.mkv",
 		"testsrc2=size=320x192:rate=24:duration=0.5,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv",

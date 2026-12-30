@@ -110,7 +110,9 @@ func TestOrientation(t *testing.T) {
 // TestDecodedSize gives Matroska files the crops of a container, and holds DecodedSize against the size ffmpeg
 // decodes each to, in the subsamplings of a source: an odd size made even, an even one made odd in 4:4:4, a crop
 // taken by whole chroma samples in 4:2:0 and 4:2:2, one turned once cropped. AppliedCropping gives the pictures of ffmpeg's
-// crop filter. Width and Height are those before the crop. Skipped without mkvpropedit.
+// crop filter. Width and Height are those before the crop. Then an H.264
+// file, which NVDEC decodes, is encoded by the NVENC encoders at the size its crop leaves: with the pictures
+// left on the GPU, the encode has the size before it. Skipped without mkvpropedit.
 func TestDecodedSize(t *testing.T) {
 	ctx := context.Background()
 	hevcColorsEncoders(t, ctx, "ffv1")
@@ -182,6 +184,31 @@ func TestDecodedSize(t *testing.T) {
 			got := probeVideo(t, ctx, decoded)
 			if width, height := probeVideo(t, ctx, turned).DecodedSize(); width != tc.want[1] || height != tc.want[0] || got.Width != width || got.Height != height {
 				t.Errorf("turned: want %dx%d, got %dx%d and %dx%d by ffmpeg", tc.want[1], tc.want[0], width, height, got.Width, got.Height)
+			}
+		})
+	}
+	for encoder, encode := range map[Encoder]func(input, output string) error{
+		HEVCEncoderNVEnc: func(input, output string) error {
+			return HEVCNVEncEncodeQP(ctx, HEVCNVEncEncodeQPConfig{Input: input, Output: output, Quantization: 20, FromZero: true})
+		},
+		AV1EncoderNVEnc: func(input, output string) error {
+			return AV1NVEncEncodeQP(ctx, AV1NVEncEncodeQPConfig{Input: input, Output: output, Quantization: 80, FromZero: true})
+		},
+	} {
+		t.Run(string(encoder), func(t *testing.T) {
+			hevcColorsEncoders(t, ctx, encoder, "libx264")
+			input, output := filepath.Join(t.TempDir(), "clip.mkv"), filepath.Join(t.TempDir(), "encode.mkv")
+			hevcColorsFFmpeg(t, ctx, "-f", "lavfi", "-i", "color=gray:size=322x182:rate=24", "-frames:v", "4",
+				"-c:v", "libx264", "-pix_fmt", "yuv420p", input)
+			if err := encode(input, output); err != nil {
+				t.Skipf("%s does not encode on this machine: %s", encoder, err)
+			}
+			crop(t, input, FFProbeCropping{Right: 2, Bottom: 2})
+			if err := encode(input, output); err != nil {
+				t.Fatal(err)
+			}
+			if video := probeVideo(t, ctx, output); video.Width != 320 || video.Height != 180 {
+				t.Errorf("want the encode at 320x180, the size the crop leaves, got %dx%d", video.Width, video.Height)
 			}
 		})
 	}

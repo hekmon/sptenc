@@ -18,6 +18,10 @@ func TestPlanLightLevel(t *testing.T) {
 			ColorSpace: matrix, ChromaLocation: location, ColorRange: colorRange,
 			ColorTransfer: "smpte2084", ColorPrimaries: "bt2020"}
 	}
+	cropped := stream("yuv420p10le", "bt2020nc", "", "tv")
+	cropped.SideDataList = []ffmpeg.FFProbeBinaryDataType{{SideDataType: ffmpeg.SideDataCropping, Cropping: ffmpeg.FFProbeCropping{Left: 1, Bottom: 2}}}
+	turned := stream("yuv420p10le", "bt2020nc", "", "tv")
+	turned.SideDataList = []ffmpeg.FFProbeBinaryDataType{{SideDataType: ffmpeg.SideDataDisplayMatrix, DisplayMatrix: ffmpeg.FFProbeDisplayMatrix{0, 65536, 0, -65536, 0, 0, 0, 0, 1 << 30}}}
 	for _, tc := range []struct {
 		name    string
 		stream  *ffmpeg.FFProbeBinaryStream
@@ -31,6 +35,10 @@ func TestPlanLightLevel(t *testing.T) {
 		{name: "a declared pair on float pictures kept", stream: stream("gbrpf32le", "", "", "pc"), light: &ffmpeg.LightLevel{MaxContent: 1000, MaxAverage: 400}},
 		{name: "none", stream: stream("yuv420p10le", "bt2020nc", "", "tv"), measure: true, assumed: true,
 			config: lightlevel.Config{Width: 320, Height: 192, BitDepth: 10, ChromaShiftX: 1, ChromaShiftY: 1, Matrix: lightlevel.MatrixBT2020NC, Siting: lightlevel.SitingLeft}},
+		{name: "cropped by its container", stream: cropped, measure: true, assumed: true, // 1 column and 2 rows, by whole chroma samples
+			config: lightlevel.Config{Width: 318, Height: 190, BitDepth: 10, ChromaShiftX: 1, ChromaShiftY: 1, Matrix: lightlevel.MatrixBT2020NC, Siting: lightlevel.SitingLeft}},
+		{name: "turned by its container", stream: turned, measure: true, assumed: true,
+			config: lightlevel.Config{Width: 192, Height: 320, BitDepth: 10, ChromaShiftX: 1, ChromaShiftY: 1, Matrix: lightlevel.MatrixBT2020NC, Siting: lightlevel.SitingLeft}},
 		{name: "0 and 0", stream: stream("yuv420p10le", "bt2020nc", "topleft", "tv"), light: &ffmpeg.LightLevel{}, measure: true,
 			config: lightlevel.Config{Width: 320, Height: 192, BitDepth: 10, ChromaShiftX: 1, ChromaShiftY: 1, Matrix: lightlevel.MatrixBT2020NC, Siting: lightlevel.SitingTopLeft}},
 		{name: "a pair holding a 0", stream: stream("yuv422p12le", "bt709", "center", "pc"), light: &ffmpeg.LightLevel{MaxContent: 1000}, measure: true,

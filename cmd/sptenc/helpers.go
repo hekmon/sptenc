@@ -1126,7 +1126,7 @@ func describeCAMBIGate(gate core.CAMBIChecker) string {
 }
 
 // checkVMAFPictures verifies, once the source is known and before any long step, that libvmaf
-// runs every kind of pass of the run on pictures of its size (see vmafSetup.passes). Below a
+// runs every kind of pass of the run on pictures of the size it is decoded to (see vmafSetup.passes). Below a
 // minimum size libvmaf writes no report, or one without some metrics, and that minimum depends on
 // the model, on the aspect ratio and on the pass (see ffmpeg.VMAFProbeConfig): two frames of that
 // very size go through each pass for real rather than being held against a fixed floor. The sizes
@@ -1137,13 +1137,14 @@ func describeCAMBIGate(gate core.CAMBIChecker) string {
 // the source would fail at its first VMAF, or at its first banding measure, after the master and a
 // first encode.
 func checkVMAFPictures(ctx context.Context, cmd *cli.Command, setup vmafSetup, stream *ffmpeg.FFProbeBinaryStream) error {
+	width, height := stream.DecodedSize()
 	for _, measures := range setup.passes() {
 		if _, err := ffmpeg.VMAFProbe(ctx, ffmpeg.VMAFProbeConfig{
 			Model:      setup.model,
 			ModelCAMBI: setup.modelCAMBI,
 			Measures:   measures,
-			Width:      stream.Width,
-			Height:     stream.Height,
+			Width:      width,
+			Height:     height,
 			HDRModel:   setup.hdr,
 			BandingPQ:  setup.bandingPQ,
 			Colors:     setup.tags,
@@ -1156,14 +1157,14 @@ func checkVMAFPictures(ctx context.Context, cmd *cli.Command, setup vmafSetup, s
 						err, cambiMeanFlagName, core.CAMBIOffValue, cambiMaxFlagName, core.CAMBIOffValue)
 				}
 				return fmt.Errorf("libvmaf can not measure the banding added to %dx%d pictures: %w\nThe CAMBI gate can be turned off with --%s %d --%s %d",
-					stream.Width, stream.Height, err, cambiMeanFlagName, core.CAMBIOffValue, cambiMaxFlagName, core.CAMBIOffValue)
+					width, height, err, cambiMeanFlagName, core.CAMBIOffValue, cambiMaxFlagName, core.CAMBIOffValue)
 			}
 			// a score pass computing CAMBI: the model feeds on it, which no flag of the gate changes
 			if errors.Is(err, ffmpeg.ErrVMAFCAMBIWindow) {
 				return fmt.Errorf("%w\nThe VMAF model %s feeds on CAMBI. A run computing no CAMBI is not refused: a v0 model forced with --%s (%s for instance), without a CAMBI threshold (see MANUAL.md, Models)",
 					err, setup.model, vmafModelFlagName, ffmpeg.VMAFModelV0FHD)
 			}
-			return fmt.Errorf("libvmaf can not score %dx%d pictures with the VMAF model %s: %w", stream.Width, stream.Height, setup.model, err)
+			return fmt.Errorf("libvmaf can not score %dx%d pictures with the VMAF model %s: %w", width, height, setup.model, err)
 		}
 	}
 	return nil

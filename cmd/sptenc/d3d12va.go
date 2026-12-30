@@ -39,7 +39,8 @@ func probeD3D12VABFrames(ctx context.Context, w io.Writer, adapter *pipeline.Enc
 	if adapter.Encoder != ffmpeg.HEVCEncoderD3D12VA {
 		return nil
 	}
-	config := ffmpeg.HEVCD3D12VABFramesProbeConfig{Device: adapter.D3D12VAGPUIndex, Width: video.Width, Height: video.Height, Dir: dir}
+	config := ffmpeg.HEVCD3D12VABFramesProbeConfig{Device: adapter.D3D12VAGPUIndex, Dir: dir}
+	config.Width, config.Height = video.DecodedSize()
 	if debug {
 		config.Debug = func(msg string) { fmt.Fprintf(w, "DEBUG: %s\n", msg) }
 	}

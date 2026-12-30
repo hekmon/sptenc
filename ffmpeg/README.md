@@ -46,11 +46,36 @@ What every encoder function does, and a new one must do:
 
 The other places a new encoder touches are listed in [pipeline/README.md](../pipeline/README.md#the-adapter).
 
+### Odd sizes
+
+**An encoder that does not give back an odd width or height is refused by a rule** (`CheckEncodeSize`), which `encode` reads before anything long. Of those run, `libsvtav1` alone gives the pictures back ([measured](../BENCHMARKS.md#odd-picture-sizes)): HEVC has no odd size in 4:2:0, `av1_nvenc` adds a line, `libaom-av1` loses one of chroma.
+
+Rejected:
+
+- **An encode to try, at the start.** For HEVC the answer can not change, and `libaom-av1` gives the right size with wrong pictures.
+- **A container's crop on a larger HEVC encode.** ffmpeg crops by whole chroma samples: a 322x182 video its container crops to 321x181 is decoded to 320x180 in software, and to 322x182 by NVDEC.
+- **Cropping or padding in sptenc.** The output would not hold the pictures of the source, or would hold more.
+
+Limits:
+
+- `av1_vaapi` was not run, and is let through. `TestEncodersOddSizes` tells on a machine that has it.
+- [The largest and smallest pictures](../BENCHMARKS.md#the-largest-and-smallest-pictures-of-the-encoders) of an encoder are checked for `hevc_d3d12va` alone, by [its probe](#d3d12va). With the others, the first segment fails.
+
 ### The size of the pictures
 
-**ffprobe gives the size of a video's pictures before the crop and the rotation its container can declare**, the `PixelCrop` of Matroska or the clean aperture of MP4 and MOV, and a display matrix. ffmpeg applies both to the pictures it decodes into memory, the crop first: `DecodedSize` is the size they leave. `AppliedCropping` and `Orientation` say what ffmpeg makes of each, so that two declarations are compared by the pictures they give: a crop is made of whole chroma samples, and the scale and the translation of a matrix count for nothing.
+**The size of a video's pictures is `DecodedSize`, not the width and the height of ffprobe.** Those are the sizes before the crop and the rotation its container can declare: the `PixelCrop` of Matroska or the clean aperture of MP4 and MOV, and a display matrix. ffmpeg applies both to the pictures it decodes into memory, the crop first and by whole chroma samples ([measured](../BENCHMARKS.md#sources-cropped-by-their-container)): the master, the encodes and the inputs of libvmaf have the size they leave. The rule on odd sizes, the probe of `hevc_d3d12va`, the sizes libvmaf takes and the raw frames of the light level go by it.
 
-Both are read from the stream. A frame can hold a display matrix too, from its bitstream, which ffmpeg obeys as well: it is not read.
+`AppliedCropping` and `Orientation` say what ffmpeg makes of each, so that two declarations are compared by the pictures they give. The scale and the translation of a matrix count for nothing.
+
+**The pictures a decoder leaves on the GPU have neither** (`keepsOnGPU`):
+
+- **a cropped input is decoded in software** by the functions of NVENC and VA-API, or its encode would have the size before the crop. NVDEC was seen to; VA-API was not run;
+- **a turned one stays on the GPU**: ffmpeg writes its encode as it is coded, declaring the matrix, and it is shown as the input is.
+
+Limits:
+
+- The VMAF model is still chosen by the height ffprobe gives: a 3840x2160 video its container crops to 3840x1600 is scored with the model of 2160p, where a 3840x1600 one has that of 1080p.
+- Both are read from the stream. A frame can hold a display matrix too, from its bitstream, which ffmpeg obeys as well: it is not read.
 
 ## NVENC
 

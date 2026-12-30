@@ -87,6 +87,55 @@ func GetCPURelative(encoder Encoder) (cpuRelative Encoder, alreadyCPU bool) {
 }
 
 /*
+ * Picture sizes
+ */
+
+// CheckEncodeSize tells whether the encodes of encoder hold pictures of width x height as they are: nil when
+// they do, an error saying why when they do not. Every encode is 4:2:0, whatever its source.
+//
+// # WHY
+//
+// Of the encoders given an odd width or height, only libsvtav1 was seen to give back the pictures it was
+// given (BENCHMARKS.md, Odd picture sizes):
+//
+//   - HEVC codes blocks and crops them by whole chroma samples: in 4:2:0, no stream of any encoder has an
+//     odd size. libx265 refuses one, hevc_nvenc adds a column or a row.
+//   - av1_nvenc adds one too, though AV1 has odd sizes: its driver writes the even size as the one of the
+//     frames, and the size asked for as a hint decoders leave aside.
+//   - libaom-av1 keeps the size, and loses the last column or row of chroma.
+//
+// A rule and not an encode to try: the size of the output would not tell of libaom-av1, and for HEVC no
+// encoder can change it.
+//
+// The size to give is the one the pictures are decoded to (FFProbeBinaryStream.DecodedSize): the crop of a container
+// makes an odd size even, and an even one odd.
+//
+// # LIMITS
+//
+//   - av1_vaapi was not run: its odd sizes are let through. If it adds a line too, libvmaf refuses its
+//     first encode.
+//   - The rule on the two AV1 encoders is what was measured, and nothing reads their version: once one of
+//     them is corrected, it still refuses. TestEncodersOddSizes fails then.
+//   - The largest and the smallest pictures of an encoder are not looked at.
+func CheckEncodeSize(encoder Encoder, width, height int) error {
+	if width%2 == 0 && height%2 == 0 {
+		return nil
+	}
+	var reason string
+	switch encoder {
+	case HEVCEncoderLibx265, HEVCEncoderNVEnc, HEVCEncoderVAAPI, HEVCEncoderD3D12VA, HEVCEncoderVideoToolbox:
+		reason = "HEVC has no odd size in 4:2:0"
+	case AV1EncoderNVEnc:
+		reason = fmt.Sprintf("it would make them %dx%d", width+width%2, height+height%2)
+	case AV1EncoderLibaom:
+		reason = "it would lose the last column or row of their chroma"
+	default:
+		return nil
+	}
+	return fmt.Errorf("%s can not encode %dx%d pictures as they are: %s", encoder, width, height, reason)
+}
+
+/*
  * encoders infos from ffmpeg
  */
 

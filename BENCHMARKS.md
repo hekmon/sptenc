@@ -50,6 +50,7 @@ The measurements behind the quality, banding, search time, file size and disk sp
 46. [The colours VideoToolbox writes](#the-colours-videotoolbox-writes)
 47. [Gray sources in limited range](#gray-sources-in-limited-range)
 48. [`hevc_d3d12va` on an NVIDIA GPU](#hevc_d3d12va-on-an-nvidia-gpu)
+49. [Odd picture sizes](#odd-picture-sizes)
 
 ## Setup
 
@@ -3130,7 +3131,7 @@ On 2026-12-29, on Windows 11 with a Ryzen 9 9950X3D and an RTX 5090 (driver 32.0
 
 - The failure is `Encode failed: Unknown error occurred`, or an upload of a frame that fails because the encoder has. ffmpeg's debug log shows the I and the P frames sent, then the error at the first B-frame.
 - With B-frames, none of these changed it on 9.1: one or two references, `-b_depth` 2 and 3, `-async_depth 1`, `-g 250`, the level, the motion estimation, 8-bit pictures, no QP given, nor a picture of 1280x704, 1024x576, 1920x1080, 1920x1088 or 3840x2160. `h264_d3d12va` does the same, with B-frames and without.
-- Without them, sizes from 160x90 to 7680x4320 were encoded, odd ones among them. 128x128 and 144x144 were refused (`Failed to create encoder heap`), under the smallest picture sptenc takes.
+- Without them, sizes from 160x90 to 7680x4320 were encoded, no odd one: 321x192, 320x193, 321x193, 641x361, 1281x721 and 1919x1079 fail at the upload of the first picture (`Could not create the texture`), 320x192 and 322x182 encode, all drawn in 4:4:4 then converted. 128x128 and 144x144 were refused (`Failed to create encoder heap`), under the smallest picture sptenc takes.
 - No option nor bitstream filter tried made 9.0.1 or 8.0.1 write Matroska: the encoder gives the container no parameter sets.
 
 ### Why the driver fails
@@ -3201,3 +3202,71 @@ Eight black frames written with FFV1, encoded with B-frames, without, then with 
 - **A GPU index that does not exist** was found in 0.5 to 0.9 s with 9.1. Given such an index, 8.0.1, 9.0.1 and 9.1 work without naming a GPU, where they name the one of the index 0 and of the index 1.
 
 **What it does not settle.** One GPU and one driver: no Intel nor AMD GPU was run, where B-frames are reported to work. Synthetic clips say nothing of its files against those of `hevc_nvenc`.
+
+## Odd picture sizes
+
+On 2026-12-29, on the first machine of [Setup](#setup) (RTX 5090, NVIDIA driver 621.47), with ffmpeg's master build N-130592 (SVT-AV1 v4.3.0-152, libaom 3.15.3) unless said otherwise. sptenc at `158383c`, before it refused any of them, and v0.2.0, which gave the same results on these clips.
+
+- **Clips:** 24 frames of `testsrc2` at 24 fps, its last two columns red and its last two rows blue, at 321x180, 320x181 and 321x181, and at 320x180 to compare. Drawn in 4:4:4, `testsrc2` making an odd size even in 4:2:0. In FFV1 (`yuv420p`, `yuv420p10le`, `yuv444p`) and in VP9 (8 and 10 bits, which NVDEC decodes).
+- **Comparison:** the size of the output, its frames, and the PSNR of each plane, of its last column and of its last row alone, against the source decoded to `yuv420p10le`.
+
+### `encode`
+
+| Encoder | A file, the five formats | A directory of two segments, FFV1 and VP9 |
+|---|---|---|
+| `libsvtav1` | right: the size of the source, 24 frames, and in 4:2:0 the last lines of every plane at 32 dB or more, where those of the 320x180 clips are at 31 or more | right, the same |
+| `libx265` | fails at the first encode (`Picture width must be an integer multiple of the specified chroma subsampling`) | the same |
+| `hevc_nvenc`, `av1_nvenc` | encodes 322x180, 320x182 or 322x182, then fails at the first VMAF (`the reference (321x181) and distorted (322x182) pictures must be the same size`) | the same |
+
+Every failure came after the scenes were detected and, for a file, after its master was written. The output of `libsvtav1` was right too on 321x181 sources in 4:2:2, gray, RGB and AV1.
+
+`master`, `split`, `concat`, `remux` and `vmaf` completed on each odd clip in 10 bits, FFV1 and VP9, `master` and `vmaf` with `--nvdec` too for VP9. The first four gave the pictures of the FFV1 source sample for sample, and `vmaf` scored them 100.
+
+### What the encoders write
+
+The 10-bit FFV1 clips through ffmpeg alone, at a low QP:
+
+- **`av1_nvenc`** writes 322x182 as the size of the frames in the sequence header, and 321x181 as their render size, a hint: ffmpeg and dav1d decode 322x182, the column added a copy of the last one.
+- **`libaom-av1`**, which the commands do not offer, keeps 321x181 but not its chroma. The last column is a copy of the one before (12 and 3 dB for U and V, where the planes are at 25 and 24), the last row is lost as well. The same in 8 and 10 bits, at `-cpu-used` 3 and 6, with ffmpeg 9.0.2 (libaom 3.15.1), and decoded by dav1d or by libaom.
+
+### Sources cropped by their container
+
+Clips of 24 frames whose Matroska file was given a crop by `mkvpropedit` (ffmpeg applies the clean aperture of an MP4 or MOV file the same way, and ffprobe gives both under one name), decoded to a null output, with N-130592 and with ffmpeg 9.0.2, which gave the same sizes but for one, marked. ffprobe gives the size before the crop for the stream and for its frames, and the crop apart (`Frame Cropping`).
+
+| Pictures, and the columns and rows cropped | In software, or by NVDEC then brought to memory | By NVDEC, left on the GPU |
+|---|---|---|
+| 321x181 FFV1, 4:2:0, 1 and 1 | 320x180 | not decoded by NVDEC |
+| 321x181 VP9, 4:2:0, 1 and 1 | 320x180 | 321x181, 322x182 with 9.0.2 |
+| 322x182 FFV1, H.264 and HEVC, 4:2:0, 1 and 1 | 320x180 | H.264 and HEVC: 322x182 |
+| 322x182 FFV1, H.264 and HEVC, 4:2:0, 2 and 2 | 320x180 | H.264 and HEVC: 322x182 |
+| 322x182 FFV1, 4:4:4, 1 and 1 | 321x181 | not decoded by NVDEC |
+
+`encode` at `158383c` went by the size before the crop, and failed on some of them. Going by the size after it, it gives each source at the size of the second column, and refuses at the start the 4:4:4 one with the encoders that take no odd size.
+
+| Source | At `158383c` |
+|---|---|
+| a directory of H.264, HEVC, VP9 or AV1 segments, `hevc_nvenc` | fails at the first VMAF: `the reference (320x180) and distorted (322x182) pictures must be the same size` |
+| PQ declaring no light level, a file or a directory, `libx265` and `hevc_nvenc` | fails at the measure of the light level, a file once its scenes are detected: `ffmpeg raw output does not make whole frames` |
+| 4:4:4 cropped to 321x181, `hevc_nvenc` and `libx265` | fails at the first encode or the first VMAF, as another odd source |
+| the others: a file in 4:2:0, a directory of FFV1 segments in 4:2:0, any with `libsvtav1` | right |
+
+The cropped PQ clip and the same pictures without a container's crop have the same measured light level (MaxCLL 10000, MaxFALL 8699).
+
+A rotation of 90 degrees was not told by a failure: the light level of 12 PQ frames of 320x192, MaxFALL 8008 as they are, was measured as 7245 at `158383c` once their Matroska file declares it, their rows read as those of 320x192 pictures. It is 8011 at the size of the turned pictures, whose chroma is read on their other side.
+
+### The largest and smallest pictures of the encoders
+
+Two to four frames through ffmpeg alone, with the preset sptenc uses. Those in bold were also given to `encode`, which failed on each at its first encode, once the master was written.
+
+| Encoder | Encoded | Refused |
+|---|---|---|
+| `hevc_nvenc` | 130x130, 160x62, 256x48, 8192x256, 256x8192 | **128x128**, 256x32, 8194x256, 256x8194, **8194x800**, **800x8194** |
+| `av1_nvenc` | 130x130, 190x128, 192x126, 8192x256, 256x8192 | **128x128**, **160x64**, **256x48**, 256x50, 8194x256, 256x8194, **8194x800**, **800x8194** |
+| `libsvtav1` | 16x16, 16384x256, 256x8704, 5760x3240, 6016x3384 | 16386x256, 256x8706, **1000x8706**, 6144x3456, 7680x3200, **7680x4320** |
+| `libx265` | 16x16, 16386x256, 256x16386, 7680x4320 | none tried |
+
+- 6144x3456 and above fail on the preset: `8k+ resolution support is limited to M5 and faster presets`, where sptenc uses 3. The SVT-AV1 v4.2.0 of ffmpeg 9.0.2 says the same at the same sizes, and v0.2.0 failed the same way.
+- The small sizes refused are under what the default VMAF models take, so `encode` was given them with `--vmaf-model vmaf_v0.6.1`. At the smallest sizes those models take (216x160, 160x216, 1864x160), both NVENC encoders encode.
+- 8192x8192 failed with both NVENC encoders on `CreateBitstreamBuffer failed: out of memory`, 26 GB of the GPU being free, where 8192x4320 was encoded. Why was not looked for.
+
+What these runs do not settle: one GPU, whose limits are not those of older ones; `hevc_vaapi`, `av1_vaapi` and `hevc_videotoolbox` were not run.

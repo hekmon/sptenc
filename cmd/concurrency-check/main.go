@@ -157,8 +157,9 @@ func check() int {
 			return failure(fmt.Errorf("no video in %s", *input))
 		}
 		fmt.Printf("Asking the GPU of index %d whether %s encodes on it, and with B-frames...\n", *d3d12, *encoder)
+		width, height := video.DecodedSize()
 		answer, err := ffmpeg.HEVCD3D12VABFramesProbe(ctx, ffmpeg.HEVCD3D12VABFramesProbeConfig{Device: *d3d12,
-			Width: video.Width, Height: video.Height, Dir: workingDir})
+			Width: width, Height: height, Dir: workingDir})
 		if err != nil {
 			return failure(err)
 		}

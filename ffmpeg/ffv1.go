@@ -142,8 +142,8 @@ type FFV1VideoMasterConfig struct {
 	ScenesFrames   []int
 	// RawFrames, when not nil, is given the frames of the input as they are decoded, before the
 	// master's own conversions (RGBToYUV, FullChromaToMasterFilter, LimitedGrayToMasterFilter), at
-	// their size (RawWidth x RawHeight, as ffprobe gives it), in RawFormat (see RawFormatOf), one
-	// whole frame per Write: a second output of the same ffmpeg, the frames decoded once for both
+	// their size (RawWidth x RawHeight, see FFProbeBinaryStream.DecodedSize), in RawFormat (see
+	// RawFormatOf), one whole frame per Write: a second output of the same ffmpeg, the frames decoded once for both
 	// (see WHY THE RAW FRAMES IN THE MASTER'S FFMPEG). StatsReport is then given the frames written
 	// to RawFrames (CurrentFrame alone), not ffmpeg's progress.
 	RawFrames io.Writer

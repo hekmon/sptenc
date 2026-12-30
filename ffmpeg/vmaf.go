@@ -1661,7 +1661,7 @@ func VMAFCompute(ctx context.Context, config VMAFComputeConfig) (stats VMAFRepor
 			if input.video == nil || input.video.Width <= 0 || input.video.Height <= 0 {
 				continue
 			}
-			if err = pass.pictureSizeErrors(input.video.Width, input.video.Height); err != nil {
+			if err = pass.pictureSizeErrors(input.video.DecodedSize()); err != nil {
 				err = fmt.Errorf("the %s: %w", input.name, err)
 				return
 			}

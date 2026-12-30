@@ -50,6 +50,15 @@ All the segments of a pre-split directory must declare the same range, none bein
 ### Sources with an alpha channel
 **Transparency is not kept.** The master and every encode hold the colors of the pictures without their alpha channel. `encode`, `master` and `split` say it in one line before they start, when they write a master or an encode of a video that has such a channel (ProRes 4444, VP9 with alpha, a lossless `yuva420p` or `rgba` file...), whether or not it hides anything. Two kinds are not told: the alpha layer of an HEVC video, which only its decoded frames show, and pictures of a palette (`pal8`), as PNG can hold.
 
+### Odd picture sizes
+**A source of an odd width or height needs `libsvtav1`.** Every encode is in 4:2:0, where two columns, and two rows, share their colors. HEVC has no odd size there, and `av1_nvenc` adds a line of its own (see [BENCHMARKS](BENCHMARKS.md#odd-picture-sizes)): with `av1_nvenc` and the HEVC encoders, `encode` refuses the source before it detects its scenes, and a directory of segments before it reads them. `av1_vaapi` is let through, untried. The other commands take odd sizes and leave the pictures as they are.
+
+To use another encoder, crop the line in excess first, into a lossless file: `ffmpeg -i in.mkv -map 0 -c copy -c:v:0 ffv1 -filter:v:0 "crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0" even.mkv`, the filter taking off the last column, the last row, or both. sptenc does not do it by itself: it would drop a part of your pictures.
+
+The size that counts is the one the pictures are decoded to: ffmpeg applies the crop a file declares (`pixel-crop-right` and the like of mkvpropedit in Matroska, a clean aperture in MP4 and MOV), and a 321x181 video its file crops to 320x180 is taken by every encoder.
+
+An encoder also has a largest picture, which `encode` checks before it starts for `hevc_d3d12va` alone: with another, the first segment fails, once the master is written. `libsvtav1` takes 6016x3384 at the preset sptenc uses, and neither 6144x3456 nor 8K; NVENC stops at 8192 pixels a side on an RTX 5090 (see [the sizes tried](BENCHMARKS.md#the-largest-and-smallest-pictures-of-the-encoders)).
+
 ### HDR sources
 **A PQ source is encoded, scored with Netflix's HDR VMAF models; an HLG source is refused.** A source whose video declares the PQ transfer (`smpte2084`, the transfer of HDR10), a single file or the segments of a pre-split directory, is scored with the HDR models of libvmaf, selected from its height as the SDR ones are (see [Models](#models)):
 

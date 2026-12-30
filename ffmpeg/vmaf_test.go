@@ -1089,7 +1089,8 @@ func TestVMAFCompute(t *testing.T) {
 // window does not fit (see cambiWindow): a pass computing CAMBI is refused before libvmaf runs, no
 // report written, where a v0 model's score alone, computing none, is not refused by the window.
 // Either input is held to the window: with one of 1864x160, which it fits, the other is refused
-// all the same, named in the error, where ffmpeg would refuse inputs of different sizes itself.
+// all the same, named in the error, where ffmpeg would refuse inputs of different sizes itself. So is
+// one of 1920x200, which it fits, that its container crops to 1920x160 (left out without mkvpropedit).
 func TestVMAFComputeCAMBIWindow(t *testing.T) {
 	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
 		if _, err := exec.LookPath(bin); err != nil {
@@ -1149,13 +1150,16 @@ func TestVMAFComputeCAMBIWindow(t *testing.T) {
 	}
 	os.Remove(reportPath)
 	// one input of each size: the one the window does not fit is refused, whichever it is
-	for _, tc := range []struct {
-		name                 string
-		reference, distorted string
-	}{
-		{"the reference", wideReference, fitting},
-		{"the distorted video", fitting, wideDistorted},
-	} {
+	type inputs struct{ name, reference, distorted string }
+	refused := []inputs{{"the reference", wideReference, fitting}, {"the distorted video", fitting, wideDistorted}}
+	if _, err := exec.LookPath("mkvpropedit"); err == nil {
+		cropped := clip("cropped.mkv", "1920x200")
+		if output, err := exec.CommandContext(ctx, "mkvpropedit", cropped, "--edit", "track:v1", "--set", "pixel-crop-bottom=40").CombinedOutput(); err != nil {
+			t.Fatalf("mkvpropedit: %s\n%s", err, output)
+		}
+		refused = append(refused, inputs{"the distorted video", fitting, cropped})
+	}
+	for _, tc := range refused {
 		reference, distorted = tc.reference, tc.distorted
 		err := compute(VMAFModelFHD, true, VMAFMeasures{Fidelity: true})
 		if !errors.Is(err, ErrVMAFCAMBIWindow) || !strings.HasPrefix(err.Error(), tc.name+": ") {

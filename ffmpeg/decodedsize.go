@@ -1,6 +1,7 @@
 package ffmpeg
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strconv"
@@ -177,9 +178,9 @@ func (m FFProbeDisplayMatrix) orientation() Orientation {
 // ffprobe gives the size before both, for the stream and for its frames alike, and ffmpeg applies them to what
 // it decodes, whichever decoder it uses, the crop first: the master, the encodes and libvmaf's inputs all have the
 // size they leave. The crop is made of whole chroma samples (AppliedCropping): 322x182 pictures in 4:2:0 cropped
-// by a column and a row are decoded to 320x180.
+// by a column and a row are decoded to 320x180 (BENCHMARKS.md, Odd picture sizes).
 //
-// The pictures a decoder leaves on the GPU are the exception, NVDEC's keeping the size before both.
+// The pictures a decoder leaves on the GPU are the exception, NVDEC's keeping the size before both: see keepsOnGPU.
 func (video *FFProbeBinaryStream) DecodedSize() (width, height int) {
 	crop := video.AppliedCropping()
 	width, height = video.Width-crop.Left-crop.Right, video.Height-crop.Top-crop.Bottom
@@ -187,6 +188,14 @@ func (video *FFProbeBinaryStream) DecodedSize() (width, height int) {
 		return height, width
 	}
 	return
+}
+
+// keepsOnGPU tells whether the encoder functions of a GPU leave the pictures of video, of the file at input, on it from the
+// decoder dec to their encoder: where that decoder gives the pictures of a software decode, and no container crops them,
+// which ffmpeg does to pictures in memory alone (NVDEC's were seen to keep their size, VA-API's were not run). Turned
+// ones are left as they are coded, and their encode declares the matrix.
+func keepsOnGPU(ctx context.Context, dec HWDecoderConfig, input string, video *FFProbeBinaryStream, debug func(string), runtimeError func(error)) bool {
+	return video.AppliedCropping() == FFProbeCropping{} && dec.decoding(ctx, input, video, debug, runtimeError).Enabled()
 }
 
 // ChromaShifts returns how many times the chroma of the pictures of ffprobe's pixel format (pix_fmt) is halved
