@@ -21,7 +21,7 @@ const (
 )
 
 // CheckD3D12VADevice returns an error when Windows has no GPU of the Direct3D 12 adapter index given, with
-// the GPUs it has. D3D12VADefaultDevice always passes, without starting ffmpeg. A context done is returned
+// the GPUs ffmpeg can open. D3D12VADefaultDevice always passes, without starting ffmpeg. A context done is returned
 // as its error.
 //
 // # WHY
@@ -36,38 +36,49 @@ const (
 // that works without that line is an index that does not exist, provided that the first GPU has the line:
 // an ffmpeg that says it otherwise, or not at all, must refuse nobody.
 //
+// Windows lists a software adapter among its GPUs ("Microsoft Basic Render Driver"), which ffmpeg names, then fails to
+// open: such an adapter neither encodes nor decodes, and is not among those given.
+//
 // # LIMIT
 //
-// A GPU that exists can still be unable to encode or to decode, as the software adapter Windows lists after
-// the real ones: the encode or the decoding fails there, with ffmpeg's words.
+// The index of an adapter that exists passes, even one ffmpeg can not open: the encode or the decoding fails
+// there, with ffmpeg's words.
 func CheckD3D12VADevice(ctx context.Context, device int, debug func(msg string)) error {
 	if device == D3D12VADefaultDevice {
 		return nil
 	}
-	if _, fellBack := d3d12vaDevice(ctx, device, debug); !fellBack {
+	if _, _, fellBack := d3d12vaDevice(ctx, device, debug); !fellBack {
 		return ctx.Err()
 	}
-	var devices []string
+	var (
+		named   bool
+		devices []string
+	)
 	for i := 0; i != device; i++ {
-		name, _ := d3d12vaDevice(ctx, i, debug)
+		name, opened, _ := d3d12vaDevice(ctx, i, debug)
 		if name == "" {
 			break
 		}
-		devices = append(devices, fmt.Sprintf("%d (%s)", i, name))
+		if named = true; opened {
+			devices = append(devices, fmt.Sprintf("%d (%s)", i, name))
+		}
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if len(devices) == 0 {
+	if !named {
 		return nil
 	}
-	return fmt.Errorf("Windows has no GPU of index %d, and ffmpeg would use another one: give one of %s",
-		device, strings.Join(devices, ", "))
+	advice := "ffmpeg can open none of those it has"
+	if len(devices) > 0 {
+		advice = "give one of " + strings.Join(devices, ", ")
+	}
+	return fmt.Errorf("Windows has no GPU of index %d, and ffmpeg would use another one: %s", device, advice)
 }
 
 // d3d12vaDevice opens a Direct3D 12 adapter with ffmpeg and returns the name ffmpeg says it has, empty if it
-// says none, and whether it opened another one instead: it worked without saying any.
-func d3d12vaDevice(ctx context.Context, device int, debug func(msg string)) (name string, fellBack bool) {
+// says none, whether it opened it, and whether it opened another one instead: it worked without saying any.
+func d3d12vaDevice(ctx context.Context, device int, debug func(msg string)) (name string, opened, fellBack bool) {
 	ctx, cancel := context.WithTimeout(ctx, d3d12vaDeviceTimeout)
 	defer cancel()
 	args := []string{
@@ -84,12 +95,12 @@ func d3d12vaDevice(ctx context.Context, device int, debug func(msg string)) (nam
 	output, err := childprocess.CommandContext(ctx, FFMPEGBinary, args...).CombinedOutput()
 	_, line, found := strings.Cut(string(output), d3d12vaDeviceMarker)
 	if !found {
-		return "", err == nil
+		return "", false, err == nil
 	}
 	line, _, _ = strings.Cut(line, "\n")
 	line = strings.TrimSuffix(strings.TrimSpace(line), ".")
 	if _, words, found := strings.Cut(line, " ("); found { // after the vendor and the device numbers
 		line = strings.TrimSuffix(words, ")")
 	}
-	return line, false
+	return line, err == nil, false
 }

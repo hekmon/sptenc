@@ -465,7 +465,7 @@ When using a GPU encoder, you can target a specific device:
 
 > These flags select the GPU device for **encoding**, and for **decoding** as well (see below).
 
-An index Windows has no GPU for is refused before the run, with the list of those there are: ffmpeg would silently use another GPU. It costs a start or two of ffmpeg, and only when the index given is not `0`.
+An index Windows has no GPU for is refused before the run, with the list of those ffmpeg can use: it would silently use another GPU. The check is one start of ffmpeg for an index that exists, and none for `0`; refusing one takes a start more for each GPU looked at, 0.5 to 0.9 s in all.
 
 ### Hardware decoding
 

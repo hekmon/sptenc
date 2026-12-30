@@ -43,12 +43,12 @@ func runFakeD3D12VADevice(index string) int {
 }
 
 // TestCheckD3D12VADevice opens GPUs through a stand-in for ffmpeg, on every machine. An index that ffmpeg opens
-// without naming a GPU is refused, with the GPUs there are, when the first one is named; one it names passes, even
-// if it can not be opened, and so does every index of an ffmpeg that names none, or that fails without a
+// without naming a GPU is refused, with the GPUs it opens, when the first one is named, and without those it names and can
+// not open, whatever comes after them; an index it names passes, even if it can not be opened, and so does every index of an ffmpeg that names none, or that fails without a
 // name. The index 0 is not asked.
 func TestCheckD3D12VADevice(t *testing.T) {
 	both := []string{d3d12vaRealDevice, d3d12vaSoftwareDevice}
-	const list = "give one of 0 (NVIDIA GeForce RTX 5090), 1 (Microsoft Basic Render Driver)"
+	const list = "give one of 0 (NVIDIA GeForce RTX 5090)"
 	for _, tc := range []struct {
 		name     string
 		device   int
@@ -62,6 +62,10 @@ func TestCheckD3D12VADevice(t *testing.T) {
 		{name: "one after the last", device: 2, devices: both, want: "Windows has no GPU of index 2, and ffmpeg would use another one: " + list, commands: 3},
 		{name: "one further", device: 9, devices: both, want: "Windows has no GPU of index 9, and ffmpeg would use another one: " + list, commands: 4},
 		{name: "a negative one", device: -1, devices: both, want: "Windows has no GPU of index -1, and ffmpeg would use another one: " + list, commands: 4},
+		{name: "a GPU after the software one", device: 9, devices: []string{d3d12vaRealDevice, d3d12vaSoftwareDevice, d3d12vaRealDevice},
+			want: "Windows has no GPU of index 9, and ffmpeg would use another one: " + list + ", 2 (NVIDIA GeForce RTX 5090)", commands: 5},
+		{name: "the software one alone", device: 1, devices: []string{d3d12vaSoftwareDevice},
+			want: "Windows has no GPU of index 1, and ffmpeg would use another one: ffmpeg can open none of those it has", commands: 2},
 		{name: "an ffmpeg naming no GPU", device: 9, devices: []string{""}, commands: 2},
 		{name: "an ffmpeg that fails", device: 1, devices: []string{d3d12vaRealDevice, "Unrecognized hwaccel. " + fakeD3D12VADeviceFails}, commands: 1},
 	} {

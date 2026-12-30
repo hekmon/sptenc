@@ -196,6 +196,8 @@ Limit: an output made without these colours and one made with them can be merged
 
 ffmpeg's log names the GPU an index gave it (`Using device`), and names none when it fell back. So the check opens the index with ffmpeg and looks for that line. It refuses only if the first GPU has the line: with an ffmpeg that changes its words the check finds nothing, and refuses nobody. The index 0 is not checked.
 
+The adapters ffmpeg names and fails to open are left out of the list a refusal gives: so is Windows' software one (`Microsoft Basic Render Driver`), listed after the GPU of the machine measured.
+
 Rejected: listing the GPUs through Windows' own interface, a second reading of what ffmpeg reads, which could disagree with it.
 
 ### B-frames and the driver
