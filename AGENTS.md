@@ -105,8 +105,8 @@ Before changing the search, the thresholds, the cuts or the caches, read `cmd/sp
 ## Build and tests
 
 - `go build ./cmd/sptenc` builds it, with the Go of `go.mod` and no C compiler. `build.sh` makes the zips of a release; its list of targets and the one of `.github/workflows/release.yml` are kept the same. What to install beside it is in [README.md](README.md#installation), and `sptenc check` verifies it.
-- `go test ./...` runs everything. Tests that need ffmpeg, an encoder, the HDR models or an optional program skip without them, so read what was skipped before you call a run complete.
-- `go test -short ./...` skips the three slow reruns of `transnetv2/` and nothing else. A change to `transnetv2/`, to the scene detection of `pipeline/` or to `go.mod`, and a release, is checked **without** `-short`. Nothing enforces it: the only workflow (`.github/workflows/release.yml`) builds the zips of a release and runs no test ([times and limits](transnetv2/README.md#running-the-tests)).
+- `go test -timeout 30m ./...` runs everything: with ffmpeg and the HDR models, `cmd/sptenc/` alone takes longer than Go's limit of 10 minutes a package, and fails on it (13 to 22 minutes on 16 cores, by what else ran). Tests that need ffmpeg, an encoder, the HDR models or an optional program skip without them, so read what was skipped before you call a run complete.
+- `go test -short -timeout 30m ./...` skips the three slow reruns of `transnetv2/` and nothing else. A change to `transnetv2/`, to the scene detection of `pipeline/` or to `go.mod`, and a release, is checked **without** `-short`. Nothing enforces it: the only workflow (`.github/workflows/release.yml`) builds the zips of a release and runs no test ([times and limits](transnetv2/README.md#running-the-tests)).
 - `core/` is tested with a mock encoder, without ffmpeg. **A change to `core/` comes with a test.**
 - A test of a rule is seen failing without the rule before it is trusted.
 - Tests use small synthetic clips, and cache and temporary directories of their own.
