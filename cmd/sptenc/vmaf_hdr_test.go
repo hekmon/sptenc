@@ -7,11 +7,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
+	"github.com/fatih/color"
 	"github.com/urfave/cli/v3"
 
 	"github.com/hekmon/sptenc/childprocess"
@@ -497,7 +500,8 @@ func TestSetupVMAFRefusesTheOtherFamily(t *testing.T) {
 // its working directory too. With the HDR models' names standing for a model no
 // libvmaf knows, both are listed not available, with what they need said once under the table;
 // with their names standing for vmaf_v1.0.16_3d0h, which scores the probe's pictures, both are
-// listed available with the version of libvmaf. Each time the status, its line and the exit
+// listed available with the version of libvmaf. The legend under the encoders says that no HDR10
+// source can be encoded in the first case alone. Each time the status, its line and the exit
 // status, are those of the run on the programs of the PATH: the SDR models' and the rest's. The test
 // skips where check lists no VMAF model, ffmpeg having no libvmaf.
 func TestCheckListsTheHDRModels(t *testing.T) {
@@ -588,6 +592,73 @@ func TestCheckListsTheHDRModels(t *testing.T) {
 			if want := map[bool]int{true: 0, false: 1}[tc.available]; said != want {
 				t.Errorf("want what the HDR models need said %d time(s), said %d:\n%s", want, said, got.output)
 			}
+			// the legend of the encoders' tables, whole, right before the status
+			if want := hdrEncodersLegend(tc.available) + "\n  Status:"; !strings.Contains(got.output, want) {
+				t.Errorf("want the legend %q, got:\n%s", want, got.output)
+			}
+			if said := strings.Contains(got.output, "No HDR10 source can be encoded with this ffmpeg"); said == tc.available {
+				t.Errorf("want it said that no HDR10 source can be encoded without the HDR models alone, said: %t:\n%s", said, got.output)
+			}
 		})
+	}
+}
+
+// TestCheckMarksTheHDREncoders renders the encoders' tables of check, every encoder in the ffmpeg then none,
+// with colours and without: each name is followed by the mark if it is one of hdrStaticEncoders and only
+// then, the mark outside the strike of a name this ffmpeg does not have, and the lines of a table are of one
+// width. With another list the marks are the other list's.
+func TestCheckMarksTheHDREncoders(t *testing.T) {
+	list, noColor := hdrStaticEncoders, color.NoColor
+	t.Cleanup(func() { hdrStaticEncoders, color.NoColor = list, noColor })
+	var every ffmpeg.EncodersInfo
+	for _, name := range allEncoders {
+		every.Encoders = append(every.Encoders, ffmpeg.EncoderProfile{Name: name})
+	}
+	var others []ffmpeg.Encoder // the encoders outside the list
+	for _, name := range allEncoders {
+		if !slices.Contains(list, ffmpeg.Encoder(name)) {
+			others = append(others, ffmpeg.Encoder(name))
+		}
+	}
+	escapes := regexp.MustCompile("\x1b\\[[0-9;]*m")
+	for _, encoders := range [][]ffmpeg.Encoder{list, others} {
+		hdrStaticEncoders = encoders
+		for _, available := range []bool{true, false} {
+			for _, color.NoColor = range []bool{true, false} {
+				info := ffmpeg.EncodersInfo{}
+				if available {
+					info = every
+				}
+				tables := []string{renderHEVCEncodersAvailability(info), renderAV1EncodersAvailability(info)}
+				for _, table := range tables {
+					var width int
+					for line := range strings.Lines(escapes.ReplaceAllString(table, "")) {
+						if got := utf8.RuneCountInString(line); width == 0 {
+							width = got
+						} else if got != width {
+							t.Errorf("want lines of one width, got %d and %d:\n%s", width, got, table)
+						}
+					}
+				}
+				said := strings.Join(tables, "")
+				for _, name := range allEncoders {
+					want := name
+					if !available && !color.NoColor {
+						want = "\x1b[9m" + name + "\x1b[29m"
+					}
+					cells := strings.Count(said, want)
+					marked := strings.Count(said, want+hdrEncoderMark)
+					if cells == 0 || cells != strings.Count(said, name) {
+						t.Errorf("available: %t, without colours: %t: want every cell of %s as %q, got:\n%s", available, color.NoColor, name, want, said)
+					}
+					if slices.Contains(encoders, ffmpeg.Encoder(name)) && marked != cells {
+						t.Errorf("available: %t, list %v: want %s marked in its %d cells, it is in %d:\n%s", available, encoders, name, cells, marked, said)
+					}
+					if !slices.Contains(encoders, ffmpeg.Encoder(name)) && marked != 0 {
+						t.Errorf("available: %t, list %v: want %s not marked, it is in %d cells:\n%s", available, encoders, name, marked, said)
+					}
+				}
+			}
+		}
 	}
 }

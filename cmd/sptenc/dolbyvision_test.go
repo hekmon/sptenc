@@ -1654,7 +1654,7 @@ func TestWriteEncoderTag(t *testing.T) {
 
 // TestCheckDynamicMetadataTools runs check for real with dovi_tool and hdr10plus_tool in the PATH,
 // then without them: each has its row, saying its version, then that it is missing, its first line
-// alone (the command line run left out), and the status of check is the same both ways; without
+// alone (the command line run left out), its label saying what it is for, and the status of check is the same both ways; without
 // them in the PATH, hdr10plus_tool given by --hdr10plus-tool-path is found.
 func TestCheckDynamicMetadataTools(t *testing.T) {
 	dvTools(t)
@@ -1683,6 +1683,13 @@ func TestCheckDynamicMetadataTools(t *testing.T) {
 		}
 		if got := row(without, tool); !strings.Contains(got, "❌") || strings.Contains(without, "--version") {
 			t.Errorf("without %s: want its row saying it is missing, without the command line, got %q\n%s", tool, got, without)
+		}
+	}
+	for _, log := range []string{with, without} {
+		for _, label := range []string{"dovi_tool (Dolby Vision)", "hdr10plus_tool (HDR10+)", "mkvmerge (both)", "mkvextract (both)"} {
+			if got, _, _ := strings.Cut(row(log, label), "│"); strings.TrimSpace(got) != label {
+				t.Errorf("want a row labelled %q, got\n%s", label, log)
+			}
 		}
 	}
 	// given by its flag, outside the PATH

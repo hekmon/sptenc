@@ -26,7 +26,8 @@ var checkCommand = &cli.Command{
 	Description: "Check that required external tools are available and functional:\n" +
 		"  * ffmpeg (with at least one encoder and libvmaf 3.2.0 or newer: the VMAF v1 models\n" +
 		"    are loaded for real, on two frames ffmpeg generates by itself; the HDR models, which\n" +
-		"    PQ sources need, are listed after them and leave the status to the others)\n" +
+		"    PQ sources need, are listed after them and leave the status to the others; an asterisk\n" +
+		"    marks the encoders taking PQ sources)\n" +
 		"  * ffprobe\n" +
 		"  * mkvpropedit\n" +
 		"  * optional, for keeping the Dolby Vision and the HDR10+ of a source: dovi_tool for the first,\n" +
@@ -43,6 +44,7 @@ var checkCommand = &cli.Command{
 			mkvpropeditOK bool
 			hasLibvmaf    bool
 			hasVMAFModels bool
+			hasHDRModels  bool
 			hasAnyHEVC    bool
 			hasAnyAV1     bool
 			encoders      ffmpeg.EncodersInfo
@@ -95,9 +97,9 @@ var checkCommand = &cli.Command{
 					}
 				}
 				// The HDR models, which only PQ sources need: their status is not the command's
-				hdrRows, reasons := checkHDRModels(ctx)
+				hdrRows, reasons, available := checkHDRModels(ctx)
 				ffmpegDetails = append(ffmpegDetails, hdrRows...)
-				hdrReasons = reasons
+				hdrReasons, hasHDRModels = reasons, available
 			}
 			// Check encoders
 			var encErr error
@@ -127,8 +129,9 @@ var checkCommand = &cli.Command{
 			ffmpegOK = true
 		}
 		ffmpegRows := buildTableRows(ffmpegVersion.Version, withCurrentDirectoryHint(ffmpegErr, "ffmpeg", ffmpegPathFlagName), ffmpegDetails)
+		dynamicMetadataRows := checkDynamicMetadataTools(ctx)
 		// Compute common label width across all tables
-		maxLabelWidth := maxLabelLen(ffprobeRows, mkvpropeditRows, ffmpegRows)
+		maxLabelWidth := maxLabelLen(ffprobeRows, mkvpropeditRows, ffmpegRows, dynamicMetadataRows)
 		renderCheckTable("🔍  ffprobe", ffprobeRows, maxLabelWidth)
 		renderCheckTable("🎬  ffmpeg", ffmpegRows, maxLabelWidth)
 		if len(hdrReasons) > 0 {
@@ -138,7 +141,7 @@ var checkCommand = &cli.Command{
 			fmt.Println()
 		}
 		renderCheckTable("📦  mkvpropedit", mkvpropeditRows, maxLabelWidth)
-		renderCheckTable("🌈  Dynamic HDR metadata (optional)", checkDynamicMetadataTools(ctx), maxLabelWidth)
+		renderCheckTable("🌈  Dynamic HDR metadata (optional)", dynamicMetadataRows, maxLabelWidth)
 		// Print encoder availability tables
 		if ffmpegOK {
 			fmt.Println()
@@ -146,6 +149,7 @@ var checkCommand = &cli.Command{
 			fmt.Println()
 			fmt.Println(renderHEVCEncodersAvailability(encoders))
 			fmt.Println(renderAV1EncodersAvailability(encoders))
+			fmt.Print(hdrEncodersLegend(hasHDRModels))
 		}
 		// Determine status
 		status, statusEmoji := computeStatus(ffprobeOK, ffmpegOK, mkvpropeditOK, hasLibvmaf && hasVMAFModels, hasAnyHEVC || hasAnyAV1)
@@ -161,7 +165,7 @@ var checkCommand = &cli.Command{
 // ffmpeg.VMAFHDRModels), each probed for real on two frames declaring the colours of HDR10 (see
 // ffmpeg.VMAFHDRProbeColors): available, with the version of libvmaf, or not, and then the reasons,
 // printed under the table, one line per reason naming the models it holds for (see
-// ffmpeg.VMAFHDRModelError).
+// ffmpeg.VMAFHDRModelError). available tells that at least one of them runs.
 //
 // # WHY THEY DO NOT DECIDE THE STATUS
 //
@@ -177,7 +181,7 @@ var checkCommand = &cli.Command{
 // table, the encoders' and the SDR models' included, was padded to that width on an ffmpeg without
 // them (9.0.2), wrapping into several lines each in a terminal narrower than that. Under the table
 // the sentence wraps as text, and is said once for both models when it is the same.
-func checkHDRModels(ctx context.Context) (rows [][2]string, reasons []string) {
+func checkHDRModels(ctx context.Context) (rows [][2]string, reasons []string, available bool) {
 	var (
 		order  []string
 		models = make(map[string][]string)
@@ -199,6 +203,7 @@ func checkHDRModels(ctx context.Context) (rows [][2]string, reasons []string) {
 			models[reason] = append(models[reason], model.String())
 			continue
 		}
+		available = true
 		rows = append(rows, [2]string{model.String(), boolToEmoji(true) + " (libvmaf " + libvmafVersion + ")"})
 	}
 	for _, reason := range order {
@@ -211,7 +216,7 @@ func checkHDRModels(ctx context.Context) (rows [][2]string, reasons []string) {
 // dynamic metadata of a source (see planDynamicMetadata): dovi_tool, at least
 // dovitool.MinimumVersion, for its Dolby Vision, hdr10plus_tool, at least
 // hdr10plustool.MinimumVersion, for its HDR10+, and the mkvmerge and mkvextract of MKVToolNix, which
-// both need, looked for beside mkvpropedit (see mkvtoolnix.MKVMerge).
+// both need, looked for beside mkvpropedit (see mkvtoolnix.MKVMerge). The label of each says what it is for.
 //
 // # WHY THEY DO NOT DECIDE THE STATUS
 //
@@ -235,13 +240,13 @@ func checkDynamicMetadataTools(ctx context.Context) (rows [][2]string) {
 		return [2]string{name, boolToEmoji(true) + " " + version}
 	}
 	doviVersion, doviErr := dovitool.Version(ctx)
-	rows = append(rows, row("dovi_tool", doviVersion, withCurrentDirectoryHint(doviErr, "dovi_tool", doviToolPathFlagName)))
+	rows = append(rows, row("dovi_tool (Dolby Vision)", doviVersion, withCurrentDirectoryHint(doviErr, "dovi_tool", doviToolPathFlagName)))
 	hdr10PlusVersion, hdr10PlusErr := hdr10plustool.Version(ctx)
-	rows = append(rows, row("hdr10plus_tool", hdr10PlusVersion, withCurrentDirectoryHint(hdr10PlusErr, "hdr10plus_tool", hdr10PlusToolPathFlagName)))
+	rows = append(rows, row("hdr10plus_tool (HDR10+)", hdr10PlusVersion, withCurrentDirectoryHint(hdr10PlusErr, "hdr10plus_tool", hdr10PlusToolPathFlagName)))
 	mergeVersion, mergeErr := mkvtoolnix.GetMKVMergeVersion(ctx)
-	rows = append(rows, row("mkvmerge", mergeVersion, mergeErr))
+	rows = append(rows, row("mkvmerge (both)", mergeVersion, mergeErr))
 	extractVersion, extractErr := mkvtoolnix.GetMKVExtractVersion(ctx)
-	rows = append(rows, row("mkvextract", extractVersion, extractErr))
+	rows = append(rows, row("mkvextract (both)", extractVersion, extractErr))
 	return
 }
 

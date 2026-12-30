@@ -82,27 +82,27 @@ func renderHEVCEncodersAvailability(encoders ffmpeg.EncodersInfo) string {
 	table.Header("HEVC", "CPU", "NVIDIA GPU", "AMD GPU", "Intel GPU", "Apple Silicon")
 	table.Append([]string{
 		"Linux",
-		strikeIfUnavailable(string(ffmpeg.HEVCEncoderLibx265), encoders.Has(string(ffmpeg.HEVCEncoderLibx265))),
-		strikeIfUnavailable(string(ffmpeg.HEVCEncoderNVEnc), encoders.Has(string(ffmpeg.HEVCEncoderNVEnc))),
-		strikeIfUnavailable(string(ffmpeg.HEVCEncoderVAAPI), encoders.Has(string(ffmpeg.HEVCEncoderVAAPI))),
-		strikeIfUnavailable(string(ffmpeg.HEVCEncoderVAAPI), encoders.Has(string(ffmpeg.HEVCEncoderVAAPI))),
+		encoderCell(ffmpeg.HEVCEncoderLibx265, encoders),
+		encoderCell(ffmpeg.HEVCEncoderNVEnc, encoders),
+		encoderCell(ffmpeg.HEVCEncoderVAAPI, encoders),
+		encoderCell(ffmpeg.HEVCEncoderVAAPI, encoders),
 		"n/a",
 	})
 	table.Append([]string{
 		"Windows",
-		strikeIfUnavailable(string(ffmpeg.HEVCEncoderLibx265), encoders.Has(string(ffmpeg.HEVCEncoderLibx265))),
-		strikeIfUnavailable(string(ffmpeg.HEVCEncoderNVEnc), encoders.Has(string(ffmpeg.HEVCEncoderNVEnc))),
-		strikeIfUnavailable(string(ffmpeg.HEVCEncoderD3D12VA), encoders.Has(string(ffmpeg.HEVCEncoderD3D12VA))),
-		strikeIfUnavailable(string(ffmpeg.HEVCEncoderD3D12VA), encoders.Has(string(ffmpeg.HEVCEncoderD3D12VA))),
+		encoderCell(ffmpeg.HEVCEncoderLibx265, encoders),
+		encoderCell(ffmpeg.HEVCEncoderNVEnc, encoders),
+		encoderCell(ffmpeg.HEVCEncoderD3D12VA, encoders),
+		encoderCell(ffmpeg.HEVCEncoderD3D12VA, encoders),
 		"n/a",
 	})
 	table.Append([]string{
 		"MacOS",
-		strikeIfUnavailable(string(ffmpeg.HEVCEncoderLibx265), encoders.Has(string(ffmpeg.HEVCEncoderLibx265))),
+		encoderCell(ffmpeg.HEVCEncoderLibx265, encoders),
 		"n/a",
 		"n/a",
 		"n/a",
-		strikeIfUnavailable(string(ffmpeg.HEVCEncoderVideoToolbox), encoders.Has(string(ffmpeg.HEVCEncoderVideoToolbox))),
+		encoderCell(ffmpeg.HEVCEncoderVideoToolbox, encoders),
 	})
 	table.Render()
 	return buff.String()
@@ -115,19 +115,19 @@ func renderAV1EncodersAvailability(encoders ffmpeg.EncodersInfo) string {
 		tablewriter.WithRenderer(renderer.NewColorized(tableColorCfg)),
 	)
 	table.Header("AV1", "CPU", "NVIDIA GPU", "AMD GPU", "Intel GPU", "Apple Silicon")
-	cpuLinux := strikeIfUnavailable(string(ffmpeg.AV1EncoderSVTAV1), encoders.Has(string(ffmpeg.AV1EncoderSVTAV1)))
+	cpuLinux := encoderCell(ffmpeg.AV1EncoderSVTAV1, encoders)
 	table.Append([]string{
 		"Linux",
 		cpuLinux,
-		strikeIfUnavailable(string(ffmpeg.AV1EncoderNVEnc), encoders.Has(string(ffmpeg.AV1EncoderNVEnc))),
-		strikeIfUnavailable(string(ffmpeg.AV1EncoderVAAPI), encoders.Has(string(ffmpeg.AV1EncoderVAAPI))),
-		strikeIfUnavailable(string(ffmpeg.AV1EncoderVAAPI), encoders.Has(string(ffmpeg.AV1EncoderVAAPI))),
+		encoderCell(ffmpeg.AV1EncoderNVEnc, encoders),
+		encoderCell(ffmpeg.AV1EncoderVAAPI, encoders),
+		encoderCell(ffmpeg.AV1EncoderVAAPI, encoders),
 		"n/a",
 	})
 	table.Append([]string{
 		"Windows",
 		cpuLinux,
-		strikeIfUnavailable(string(ffmpeg.AV1EncoderNVEnc), encoders.Has(string(ffmpeg.AV1EncoderNVEnc))),
+		encoderCell(ffmpeg.AV1EncoderNVEnc, encoders),
 		"unsupported",
 		"unsupported",
 		"n/a",
@@ -144,11 +144,33 @@ func renderAV1EncodersAvailability(encoders ffmpeg.EncodersInfo) string {
 	return buff.String()
 }
 
-func strikeIfUnavailable(name string, available bool) string {
-	if !available {
-		return color.New(color.CrossedOut).Sprint(name)
+// hdrEncoderMark follows, in the tables of check, the name of an encoder a PQ source is taken with.
+const hdrEncoderMark = "*"
+
+// encoderCell is the cell of an encoder in the tables of check: its name, struck when this ffmpeg does not
+// have it, then hdrEncoderMark for one of hdrStaticEncoders, the list encode refuses a PQ source by. The
+// mark is not struck: it tells of the encoder, whatever the ffmpeg.
+func encoderCell(encoder ffmpeg.Encoder, encoders ffmpeg.EncodersInfo) string {
+	cell := string(encoder)
+	if !encoders.Has(cell) {
+		cell = color.New(color.CrossedOut).Sprint(cell)
 	}
-	return name
+	if slices.Contains(hdrStaticEncoders, encoder) {
+		cell += hdrEncoderMark
+	}
+	return cell
+}
+
+// hdrEncodersLegend says, under the tables, what hdrEncoderMark tells, and which encoders keep the dynamic
+// metadata (see planDynamicMetadata). hasHDRModels false adds that this ffmpeg encodes no HDR10 source,
+// whatever the encoder: the marks alone would promise it.
+func hdrEncodersLegend(hasHDRModels bool) string {
+	legend := "  " + hdrEncoderMark + " takes HDR10 (PQ) sources, the others refuse them. Dolby Vision and HDR10+ are kept with the\n" +
+		"    HEVC ones alone, using the programs listed above.\n"
+	if !hasHDRModels {
+		legend += "    No HDR10 source can be encoded with this ffmpeg until it has the HDR models.\n"
+	}
+	return legend
 }
 
 func encoderValidator(e string) error {
