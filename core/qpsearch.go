@@ -654,7 +654,7 @@ func findSegmentQP(ctx context.Context, scb QPSearchCallbacks, config QPSearchCo
 func probeVideoStream(ctx context.Context, scb QPSearchCallbacks, config QPSearchConfig, workerID int, filePath string) (
 	stream VideoStream, err error) {
 	debug := func(s string) {
-		scb.Debug(workerID, s)
+		scb.Debug(workerID, "%s", s)
 	}
 	runtimeError := func(err error) {
 		scb.Error(workerID, err)
@@ -675,7 +675,7 @@ func countFrames(ctx context.Context, scb QPSearchCallbacks, config QPSearchConf
 	return config.Encoder.CountFrames(ctx, filePath, func(stats ProgressStats) {
 		scb.OnSegmentAnalysisProgress(workerID, stats)
 	}, func(msg string) {
-		scb.Debug(workerID, msg)
+		scb.Debug(workerID, "%s", msg)
 	}, func(err error) {
 		scb.Error(workerID, err)
 	})
@@ -955,7 +955,7 @@ func segmentQP(ctx context.Context, scb QPSearchCallbacks, config QPSearchConfig
 		encodeErr := config.Encoder.Encode(ctx, input, output, qp, videoTrack, func(stats ProgressStats) {
 			scb.OnSegmentEncodeProgress(workerID, stats)
 		}, func(msg string) {
-			scb.Debug(workerID, msg)
+			scb.Debug(workerID, "%s", msg)
 		}, func(err error) {
 			scb.Error(workerID, err)
 		})
@@ -1005,7 +1005,7 @@ func measureSegment(ctx context.Context, scb QPSearchCallbacks, config QPSearchC
 	vmafStats, banding, vmafErr := config.Encoder.ComputeVMAF(ctx, input, output, videoTrack, measures, func(stats ProgressStats) {
 		scb.OnSegmentVMAFProgress(workerID, stats)
 	}, func(msg string) {
-		scb.Debug(workerID, msg)
+		scb.Debug(workerID, "%s", msg)
 	}, func(err error) {
 		scb.Error(workerID, err)
 	})

@@ -2261,3 +2261,69 @@ func TestFindAllSegmentsQP_SourceFrameRateMismatch(t *testing.T) {
 		t.Errorf("expected no probe with an invalid source frame rate, got %d", encoder.probeCallIdx)
 	}
 }
+
+// sayingEncoder is a mockEncoder telling, at each of its calls, a command line holding a percent sign.
+type sayingEncoder struct{ *mockEncoder }
+
+const saidWithPercent = "ffprobe -read_intervals '%+#1' 100%.mkv"
+
+func (e sayingEncoder) Encode(ctx context.Context, input, output string, qp int, stream VideoStream,
+	progress func(ProgressStats), debug func(string), runtimeError func(error)) error {
+	debug("encode: " + saidWithPercent)
+	return e.mockEncoder.Encode(ctx, input, output, qp, stream, progress, debug, runtimeError)
+}
+
+func (e sayingEncoder) ComputeVMAF(ctx context.Context, reference, distorted string, stream VideoStream, measures VMAFMeasures,
+	progress func(ProgressStats), debug func(string), runtimeError func(error)) (VMAFStats, BandingStats, error) {
+	debug("score: " + saidWithPercent)
+	return e.mockEncoder.ComputeVMAF(ctx, reference, distorted, stream, measures, progress, debug, runtimeError)
+}
+
+func (e sayingEncoder) ProbeStream(ctx context.Context, path string, debug func(string), runtimeError func(error)) (VideoStream, error) {
+	debug("probe: " + saidWithPercent)
+	return e.mockEncoder.ProbeStream(ctx, path, debug, runtimeError)
+}
+
+func (e sayingEncoder) CountFrames(ctx context.Context, path string, progress func(ProgressStats),
+	debug func(string), runtimeError func(error)) (int, error) {
+	debug("count: " + saidWithPercent)
+	return e.mockEncoder.CountFrames(ctx, path, progress, debug, runtimeError)
+}
+
+// debugCallbacks keeps the debug lines, formatted as the callbacks of a front-end do.
+type debugCallbacks struct {
+	mockCallbacks
+	lines []string
+}
+
+func (c *debugCallbacks) Debug(_ int, format string, a ...any) {
+	c.lines = append(c.lines, fmt.Sprintf(format, a...))
+}
+
+// TestFindAllSegmentsQP_DebugAsSaid holds that what the encoder says reaches the callbacks as it said it: a
+// command line is no format, and ffprobe's -read_intervals, or a file name, holds percent signs.
+func TestFindAllSegmentsQP_DebugAsSaid(t *testing.T) {
+	dir := t.TempDir()
+	segment := filepath.Join(dir, "segment.mkv")
+	if err := os.WriteFile(segment, []byte("source"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	results := make(map[int]VMAFStats)
+	for qp := 0; qp <= 51; qp++ {
+		results[qp] = linearVMAF(qp)
+	}
+	auditor, err := NewVMAFChecker(VMAFOffValue, VMAFOffValue, VMAFOffValue, VMAFOffValue, VMAFOffValue, VMAFOffValue, VMAFOffValue, 80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callbacks := &debugCallbacks{}
+	if _, err = FindAllSegmentsQP(t.Context(), callbacks, QPSearchConfig{SegmentsPaths: []string{segment}, Auditor: auditor, WorkingDir: dir,
+		StatsCache: &mockStatsCache{mean: 26, stddev: 13}, Encoder: sayingEncoder{&mockEncoder{name: "mock", qpMax: 51, vmafResults: results}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []string{"probe", "count", "encode", "score"} {
+		if want := step + ": " + saidWithPercent; !slices.Contains(callbacks.lines, want) {
+			t.Errorf("want the line %q, got %q", want, callbacks.lines)
+		}
+	}
+}
