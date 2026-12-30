@@ -128,6 +128,9 @@ type dynamicOptions struct {
 	// hdr10PlusBeside puts a user data unregistered message before every HDR10+ message, in its SEI
 	// NAL unit (hpAddMessageBefore)
 	hdr10PlusBeside bool
+	// large adds noise to the pictures and encodes them at CRF 1, not at x265's default of 28: 3.3 MB
+	// for 48 frames where the others take 54 kB, a stream no pipe holds whole
+	large bool
 }
 
 // dynamicSource makes the source dvSource makes, carrying the dynamic metadata of options: HDR10+
@@ -153,6 +156,9 @@ func dynamicSource(t *testing.T, ctx context.Context, dir, name string, kind dvK
 	static := ":master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400"
 	if kind == dvProfile81NoStatic {
 		static = ""
+	}
+	if options.large {
+		filter, params = ",noise=alls=40:allf=t"+filter, params+":crf=1"
 	}
 	if entries := options.hdr10Plus; entries != 0 {
 		if entries < 0 {

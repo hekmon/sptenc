@@ -610,6 +610,12 @@ func TestPlanHDR10PlusSuffixAlone(t *testing.T) {
 //     others with the metadata of other frames;
 //   - a source whose messages are of application version 0.
 //
+// The two extractions that stop reading are given a source whose stream is larger than their input pipe
+// holds, checked first. A write fails once the program is gone, and a stream that fits in the pipe can
+// be written whole before: on a loaded machine the 54 kB of the other source were, about once in 25
+// runs, and HDR10+ was dropped for the JSON file the program had not written. The cause was then another
+// one, as true, and not the one these cases hold.
+//
 // The stand-ins are shell scripts: Unix alone.
 func TestPlanHDR10PlusDrops(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -632,6 +638,15 @@ func TestPlanHDR10PlusDrops(t *testing.T) {
 			t.Fatalf("beside: packet %d: want its HDR10+ message in an SEI NAL unit of 2 messages, got %+v", i+1, p)
 		}
 	}
+	large := dynamicSource(t, ctx, dir, "large.mkv", dvProfile81, dynamicOptions{hdr10Plus: -1, large: true})
+	var stream bytes.Buffer
+	if _, _, err = ffmpeg.ReadPacketMetadata(ctx, ffmpeg.PacketMetadataConfig{Path: large, Tee: []io.Writer{&stream}}); err != nil {
+		t.Fatal(err)
+	}
+	// a pipe holds 64 KiB on macOS, and 16 pages on Linux: 64 KiB with pages of 4 KiB, 1 MiB with pages of 64
+	if held := max(64<<10, 16*os.Getpagesize()); stream.Len() < 2*held {
+		t.Fatalf("large: a stream of %d bytes, want twice what a pipe holds (%d) at least", stream.Len(), held)
+	}
 	real, err := exec.LookPath(hdr10plustool.Binary)
 	if err != nil {
 		t.Fatal(err)
@@ -648,11 +663,11 @@ func TestPlanHDR10PlusDrops(t *testing.T) {
 			"hdr10plus_tool is needed to keep it (1.7.2 or newer, in the PATH or given by --hdr10plus-tool-path): hdr10plus_tool 1.7.1 is older than 1.7.2, the oldest sptenc runs", true},
 		{"extraction fails", both, hpStandIn(t, "case \"$1\" in extract) echo 'Error: made up' >&2; exit 3;; esac\nexec \"$real\" \"$@\"\n"),
 			"hdr10plus_tool failed: exit status 3, its standard error ending with:\n\tError: made up", true},
-		{"extraction stops early", both, hpStandIn(t, "case \"$1\" in extract) head -c 1000 > /dev/null; exit 0;; esac\nexec \"$real\" \"$@\"\n"),
+		{"extraction stops early", large, hpStandIn(t, "case \"$1\" in extract) head -c 1000 > /dev/null; exit 0;; esac\nexec \"$real\" \"$@\"\n"),
 			"hdr10plus_tool failed: it stopped reading the stream, ending with status 0: ", true},
 		// reading nothing, the parameter sets of the first keyframe included, which are given to it
 		// in the first write of the stream
-		{"extraction reads nothing", both, hpStandIn(t, "case \"$1\" in extract) exec 0<&-; exit 0;; esac\nexec \"$real\" \"$@\"\n"),
+		{"extraction reads nothing", large, hpStandIn(t, "case \"$1\" in extract) exec 0<&-; exit 0;; esac\nexec \"$real\" \"$@\"\n"),
 			"hdr10plus_tool failed: it stopped reading the stream, ending with status 0: ", true},
 		{"an entry fewer", both, hpStandIn(t, "case \"$1\" in extract) "+output+
 			"\"$real\" \"$@\" || exit $?\npython3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d[\"SceneInfo\"].pop(); json.dump(d, open(sys.argv[1], \"w\"))' \"$out\"; exit $?;; esac\nexec \"$real\" \"$@\"\n"),
