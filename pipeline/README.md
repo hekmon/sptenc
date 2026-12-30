@@ -23,6 +23,8 @@ Why `pipeline` is written as it is, for who changes it. A program importing it r
 
 **`Name` is what the QP statistics are kept under**, so a setting that changes from one machine to another and moves the QPs is in it. There is one: [the B-frames of `hevc_d3d12va`](../ffmpeg/README.md#b-frames-and-the-driver), whose name ends with `~bf0` without them. With them it has no mark, so that the statistics sptenc v0.2.0 gathered, with ffmpeg's default of two, are still read. The front-end asks the GPU, sets `D3D12VANoBFrames`, then reads `Name`.
 
+**`Trial` encodes with a copy of the adapter**, through `Encode`: what is tried is what a segment gets, whatever is added to a function later ([the trial](../ffmpeg/README.md#the-trial-of-an-encoder)).
+
 It joins the encoders a PQ source is taken with (`hdrStaticEncoders`, `cmd/sptenc/helpers.go`) only once measured ([HDR sources](../cmd/sptenc/README.md#hdr-sources)). `libaom-av1` has a case here and is not offered: it is too slow for a search that encodes each segment several times.
 
 ## Scene detection

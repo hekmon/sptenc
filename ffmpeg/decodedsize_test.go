@@ -210,6 +210,49 @@ func TestDecodedSize(t *testing.T) {
 			if video := probeVideo(t, ctx, output); video.Width != 320 || video.Height != 180 {
 				t.Errorf("want the encode at 320x180, the size the crop leaves, got %dx%d", video.Width, video.Height)
 			}
+			// turned by its container: left on the GPU as it is coded, turned in memory once it is cropped too
+			for size, cropping := range map[[2]int]FFProbeCropping{{322, 182}: {}, {180, 320}: {Right: 2, Bottom: 2}} {
+				crop(t, input, cropping)
+				turned := filepath.Join(filepath.Dir(input), "turned.mkv")
+				hevcColorsFFmpeg(t, ctx, "-display_rotation", "90", "-i", input, "-c", "copy", turned)
+				if err := encode(turned, output); err != nil {
+					t.Fatal(err)
+				}
+				video := probeVideo(t, ctx, output)
+				if width, height := EncodeInputSize(ctx, encoder, turned, probeVideo(t, ctx, turned), nil); [2]int{width, height} != size || video.Width != width || video.Height != height {
+					t.Errorf("turned, crop %+v: want %v, got %dx%d from EncodeInputSize and an encode of %dx%d", cropping, size, width, height, video.Width, video.Height)
+				}
+			}
 		})
+	}
+}
+
+// TestEncodeInputSize: segments turned by their container are coded turned, but by the encoders of a GPU whose decoder
+// takes them, which code them as they are, unless a crop brings them to memory. TestDecodedSize holds it against NVENC.
+func TestEncodeInputSize(t *testing.T) {
+	matrix := FFProbeBinaryDataType{SideDataType: SideDataDisplayMatrix, DisplayMatrix: FFProbeDisplayMatrix{0, 65536, 0, -65536, 0, 0, 0, 0, 1 << 30}}
+	cropping := FFProbeBinaryDataType{SideDataType: SideDataCropping, Cropping: FFProbeCropping{Bottom: 8}}
+	for _, tc := range []struct {
+		codec    CodecName
+		data     []FFProbeBinaryDataType
+		gpu, cpu [2]int
+	}{
+		{CodecVideoHEVC, nil, [2]int{320, 192}, [2]int{320, 192}},
+		{CodecVideoHEVC, []FFProbeBinaryDataType{cropping}, [2]int{320, 184}, [2]int{320, 184}},
+		{CodecVideoHEVC, []FFProbeBinaryDataType{matrix}, [2]int{320, 192}, [2]int{192, 320}},
+		{CodecVideoHEVC, []FFProbeBinaryDataType{matrix, cropping}, [2]int{184, 320}, [2]int{184, 320}},
+		{"ffv1", []FFProbeBinaryDataType{matrix}, [2]int{192, 320}, [2]int{192, 320}},
+	} {
+		for encoder, gpu := range map[Encoder]bool{HEVCEncoderNVEnc: true, AV1EncoderNVEnc: true, HEVCEncoderVAAPI: true, AV1EncoderVAAPI: true,
+			HEVCEncoderLibx265: false, HEVCEncoderD3D12VA: false, HEVCEncoderVideoToolbox: false, AV1EncoderLibaom: false, AV1EncoderSVTAV1: false} {
+			want := tc.cpu
+			if gpu {
+				want = tc.gpu
+			}
+			video := &FFProbeBinaryStream{CodecName: tc.codec, PixFmt: "yuv420p10le", Width: 320, Height: 192, SideDataList: tc.data}
+			if width, height := EncodeInputSize(t.Context(), encoder, "segment.mkv", video, nil); [2]int{width, height} != want {
+				t.Errorf("%s, %s %+v: want %v, got %dx%d", encoder, tc.codec, tc.data, want, width, height)
+			}
+		}
 	}
 }

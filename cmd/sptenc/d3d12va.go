@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -33,19 +34,26 @@ func checkD3D12VAGPUIndex(ctx context.Context, cmd *cli.Command, dec ffmpeg.HWDe
 // probeD3D12VABFrames asks the GPU, for hevc_d3d12va alone, whether it encodes pictures of the size of video,
 // with B-frames (ffmpeg.HEVCD3D12VABFramesProbe), and sets the adapter of the run after its answer, saying
 // on one line that they are off and why. It says that it asks before it does: a driver that hangs
-// would hold a silent terminal. A GPU that encodes neither with them nor without refuses the run. dir is the
-// working directory, left as it was.
-func probeD3D12VABFrames(ctx context.Context, w io.Writer, adapter *pipeline.EncoderAdapter, video *ffmpeg.FFProbeBinaryStream, dir string, debug bool) error {
+// would hold a silent terminal. A GPU that encodes neither with them nor without refuses the run. Without the
+// pictures to ask with, a run that encodes its segments as they are (segment, see tryEncoder) goes on, B-frames
+// off. dir is the working directory, left as it was.
+func probeD3D12VABFrames(ctx context.Context, w io.Writer, adapter *pipeline.EncoderAdapter, video *ffmpeg.FFProbeBinaryStream, segment, dir string, debug bool) error {
 	if adapter.Encoder != ffmpeg.HEVCEncoderD3D12VA {
 		return nil
 	}
-	config := ffmpeg.HEVCD3D12VABFramesProbeConfig{Device: adapter.D3D12VAGPUIndex, Dir: dir}
+	config := ffmpeg.HEVCD3D12VABFramesProbeConfig{Device: adapter.D3D12VAGPUIndex, Dir: dir, Waiting: sayEncoderWaits(w, adapter.Encoder)}
 	config.Width, config.Height = video.DecodedSize()
 	if debug {
 		config.Debug = func(msg string) { fmt.Fprintf(w, "DEBUG: %s\n", msg) }
 	}
 	fmt.Fprintf(w, "Asking the GPU of index %d whether %s encodes on it, and with B-frames...\n", adapter.D3D12VAGPUIndex, adapter.Encoder)
 	answer, err := ffmpeg.HEVCD3D12VABFramesProbe(ctx, config)
+	if segment != "" && errors.Is(err, ffmpeg.ErrProbePictures) {
+		adapter.D3D12VANoBFrames = true
+		fmt.Fprintf(w, "WARNING: %s, not tried: the run goes on without knowing whether it works, without B-frames, which can make the output larger, and stops if a segment fails: %s\n",
+			adapter.Encoder, err)
+		return nil
+	}
 	if err != nil {
 		return err
 	}

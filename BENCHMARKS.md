@@ -3252,7 +3252,7 @@ Clips of 24 frames whose Matroska file was given a crop by `mkvpropedit` (ffmpeg
 
 The cropped PQ clip and the same pictures without a container's crop have the same measured light level (MaxCLL 10000, MaxFALL 8699).
 
-A rotation of 90 degrees was not told by a failure: the light level of 12 PQ frames of 320x192, MaxFALL 8008 as they are, was measured as 7245 at `158383c` once their Matroska file declares it, their rows read as those of 320x192 pictures. It is 8011 at the size of the turned pictures, whose chroma is read on their other side.
+A rotation of 90 degrees was not told by a failure: the light level of 12 PQ frames of 320x192, MaxFALL 8008 as they are, was measured as 7245 at `158383c` once their Matroska file declares it, their rows read as those of 320x192 pictures. It is 8011 at the size of the turned pictures.
 
 ### The largest and smallest pictures of the encoders
 
@@ -3268,5 +3268,22 @@ Two to four frames through ffmpeg alone, with the preset sptenc uses. Those in b
 - 6144x3456 and above fail on the preset: `8k+ resolution support is limited to M5 and faster presets`, where sptenc uses 3. The SVT-AV1 v4.2.0 of ffmpeg 9.0.2 says the same at the same sizes, and v0.2.0 failed the same way.
 - The small sizes refused are under what the default VMAF models take, so `encode` was given them with `--vmaf-model vmaf_v0.6.1`. At the smallest sizes those models take (216x160, 160x216, 1864x160), both NVENC encoders encode.
 - 8192x8192 failed with both NVENC encoders on `CreateBitstreamBuffer failed: out of memory`, 26 GB of the GPU being free, where 8192x4320 was encoded. Why was not looked for.
+
+### The trial of the encoders
+
+What `encode` adds before its first long step: two black pictures made in FFV1, encoded by the function of the run at the middle of its QP range, and the size of the encode read back (`EncoderAdapter.Trial`, one run of each, on the first machine). The memory is the largest that sptenc's side and its ffmpeg took together.
+
+| Encoder | 1920x1080 | 3840x2160 | 7680x4320 |
+|---|---|---|---|
+| `libx265` | 0.22 s | 0.62 s | 2.7 s |
+| `libsvtav1` | 0.19 s | 0.77 s | refused in 1.0 s; 6016x3384 in 1.6 s |
+| `hevc_nvenc` | 0.75 s | 0.91 s | 2.8 s |
+| `av1_nvenc` | 0.71 s | 0.99 s | 2.8 s |
+| Memory, the largest of the four | 246 MiB | 739 MiB | 1.7 GiB |
+
+- **On Windows 11**, the same machine, ffmpeg 9.1: 0.28 to 0.51 s at 1920x1080, and at 3840x2160 0.47 s with `libx265`, 2.0 s with `libsvtav1`, 0.77 and 0.68 s with `hevc_nvenc` and `av1_nvenc`.
+- **On a slow or a busy machine**, the same at 7680x4320 (`libsvtav1` at 6016x3384): on one processor, 7.3 s with `libx265`, 3.8 s with `libsvtav1` and 2.8 s with `hevc_nvenc`; with 64 busy loops on the 32 processors, 4.4, 2.7 and 3.9 s. Each encode has a minute.
+- **A whole `encode` refused**, from its start to its end, ffprobe and the check of the VMAF model included: 1.4 to 3.0 s on a 7680x4320 file with `libsvtav1`, 0.5 s on a 1280x720 one with `hevc_nvenc` and no GPU (`CUDA_VISIBLE_DEVICES=-1`).
+- **While other encodes hold every session of the GPU**, `hevc_nvenc` on 30 s of 640x360. The driver of the RTX 5090 gives 12: with 11 held the trial passes, with 12 it fails (`OpenEncodeSessionEx failed: incompatible client key (21)`). Held for 2.5 s more, they stop a trial that tries again at once, where `158383c`, which tries nothing, completes: its first encode comes once they have ended. With the waits, 5 s then 15 s, the run completes at the second try; at the third, held for 16.5 s more; and is refused, held for 41.5 s more.
 
 What these runs do not settle: one GPU, whose limits are not those of older ones; `hevc_vaapi`, `av1_vaapi` and `hevc_videotoolbox` were not run.

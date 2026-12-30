@@ -78,6 +78,8 @@ type HEVCLibx265EncodeQPConfig struct {
 	// first one rounds to (frameIndexTimestamps): the encode starts at 0 wherever its input's video
 	// starts. sptenc's pipeline sets it.
 	FromZero bool
+	// OwnPriority leaves ffmpeg at the priority of this process, for the encodes of a probe (see EncodeTrial).
+	OwnPriority bool
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // stderr error output, stats output will be send in FFMPEGStatsReport
@@ -222,8 +224,10 @@ func HEVCLibx265EncodeQP(ctx context.Context, config HEVCLibx265EncodeQPConfig) 
 		stderrForwarder(stderrPipe, config.RuntimeError)
 		close(stderrDone)
 	}()
-	if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
-		config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+	if !config.OwnPriority {
+		if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
+			config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+		}
 	}
 	<-progressDone
 	<-stderrDone
@@ -274,6 +278,8 @@ type HEVCNVEncEncodeQPConfig struct {
 	// first one rounds to (frameIndexTimestamps): the encode starts at 0 wherever its input's video
 	// starts. sptenc's pipeline sets it.
 	FromZero bool
+	// OwnPriority leaves ffmpeg at the priority of this process, for the encodes of a probe (see EncodeTrial).
+	OwnPriority bool
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // stderr error output, stats output will be send in FFMPEGStatsReport
@@ -532,8 +538,10 @@ func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err
 		stderrForwarder(stderrPipe, config.RuntimeError)
 		close(stderrDone)
 	}()
-	if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
-		config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+	if !config.OwnPriority {
+		if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
+			config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+		}
 	}
 	<-progressDone
 	<-stderrDone
@@ -578,6 +586,8 @@ type HEVCVAAPIEncodeQPConfig struct {
 	// first one rounds to (frameIndexTimestamps): the encode starts at 0 wherever its input's video
 	// starts. sptenc's pipeline sets it.
 	FromZero bool
+	// OwnPriority leaves ffmpeg at the priority of this process, for the encodes of a probe (see EncodeTrial).
+	OwnPriority bool
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // stderr error output, stats output will be send in FFMPEGStatsReport
@@ -698,8 +708,10 @@ func HEVCVAAPIEncodeQP(ctx context.Context, config HEVCVAAPIEncodeQPConfig) (err
 		stderrForwarder(stderrPipe, config.RuntimeError)
 		close(stderrDone)
 	}()
-	if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
-		config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+	if !config.OwnPriority {
+		if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
+			config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+		}
 	}
 	<-progressDone
 	<-stderrDone
@@ -753,8 +765,8 @@ type HEVCD3D12VAEncodeQPConfig struct {
 	// first one rounds to (frameIndexTimestamps): the encode starts at 0 wherever its input's video
 	// starts. sptenc's pipeline sets it.
 	FromZero bool
-	// ownPriority leaves ffmpeg at the priority of this process, for the short encodes of HEVCD3D12VABFramesProbe.
-	ownPriority bool
+	// OwnPriority leaves ffmpeg at the priority of this process, for the encodes of a probe (see EncodeTrial).
+	OwnPriority bool
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // stderr error output, stats output will be send in FFMPEGStatsReport
@@ -893,7 +905,7 @@ func HEVCD3D12VAEncodeQP(ctx context.Context, config HEVCD3D12VAEncodeQPConfig) 
 		stderrForwarder(stderrPipe, config.RuntimeError)
 		close(stderrDone)
 	}()
-	if !config.ownPriority {
+	if !config.OwnPriority {
 		if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
 			config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
 		}
@@ -941,6 +953,8 @@ type HEVCVideoToolboxEncodeQPConfig struct {
 	// first one rounds to (frameIndexTimestamps): the encode starts at 0 wherever its input's video
 	// starts. sptenc's pipeline sets it.
 	FromZero bool
+	// OwnPriority leaves ffmpeg at the priority of this process, for the encodes of a probe (see EncodeTrial).
+	OwnPriority bool
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // stderr error output, stats output will be send in FFMPEGStatsReport
@@ -1177,8 +1191,10 @@ func HEVCVideoToolboxEncodeQP(ctx context.Context, config HEVCVideoToolboxEncode
 		stderrForwarder(stderrPipe, config.RuntimeError)
 		close(stderrDone)
 	}()
-	if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
-		config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+	if !config.OwnPriority {
+		if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
+			config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+		}
 	}
 	<-progressDone
 	<-stderrDone

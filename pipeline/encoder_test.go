@@ -243,6 +243,10 @@ func d3d12vaNoBFramesHere(t *testing.T, encoder ffmpeg.Encoder) bool {
 	if encoder != ffmpeg.HEVCEncoderD3D12VA {
 		return false
 	}
+	// where ffmpeg does not have it, the probe would wait before it says so
+	if encoders, err := ffmpeg.GetEncoders(t.Context()); err != nil || !encoders.Has(string(encoder)) {
+		t.Skipf("%s not available (%v)", encoder, err)
+	}
 	answer, err := ffmpeg.HEVCD3D12VABFramesProbe(t.Context(), ffmpeg.HEVCD3D12VABFramesProbeConfig{Dir: t.TempDir()})
 	if err != nil {
 		t.Skip(err)
@@ -270,6 +274,93 @@ func TestEncoderAdapter_D3D12VANoBFrames(t *testing.T) {
 				t.Errorf("without B-frames %t: want %q in\n%s", noBFrames, want, command)
 			}
 		}
+	}
+}
+
+// TestEncoderAdapter_Trial tries every encoder that works on the machine: 320x192 passes, with the very command of
+// the encode of a segment at that QP but for its files, on the adapter's PQ source as on another; and sizes
+// and a frame rate that encoders do not take are refused, with the cause: a width above libsvtav1's largest, more
+// frames a second than it takes, pictures under the smallest of NVENC, and an odd size,
+// which it encodes larger.
+func TestEncoderAdapter_Trial(t *testing.T) {
+	for _, bin := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	type refused struct {
+		width, height int
+		rate          string
+		cause         ffmpeg.EncodeTrialCause
+	}
+	refusals := map[ffmpeg.Encoder][]refused{
+		ffmpeg.AV1EncoderSVTAV1: {{16386, 64, "24", ffmpeg.EncodeTrialCauseTooLarge}, {320, 192, "300", ffmpeg.EncodeTrialCauseFrameRate}},
+		ffmpeg.HEVCEncoderNVEnc: {{64, 64, "24", ffmpeg.EncodeTrialCauseTooSmall}, {321, 193, "24", ffmpeg.EncodeTrialCauseOtherSize}},
+		ffmpeg.AV1EncoderNVEnc:  {{64, 32, "24", ffmpeg.EncodeTrialCauseTooSmall}, {321, 193, "24", ffmpeg.EncodeTrialCauseOtherSize}},
+	}
+	for _, encoder := range []ffmpeg.Encoder{
+		ffmpeg.HEVCEncoderLibx265, ffmpeg.HEVCEncoderNVEnc, ffmpeg.HEVCEncoderVAAPI, ffmpeg.HEVCEncoderVideoToolbox,
+		ffmpeg.AV1EncoderLibaom, ffmpeg.AV1EncoderSVTAV1, ffmpeg.AV1EncoderNVEnc, ffmpeg.AV1EncoderVAAPI,
+	} {
+		t.Run(string(encoder), func(t *testing.T) {
+			work := t.TempDir()
+			// the command of an encode among debug lines, its files left out
+			command := func(lines []string) string {
+				for _, line := range lines {
+					if _, after, found := strings.Cut(line, "Encode with: "); found {
+						for _, file := range []string{"clip.mkv", "encode.mkv"} {
+							start := strings.Index(after, work)
+							end := strings.Index(after, file)
+							if start < 0 || end < start {
+								t.Fatalf("want %s of %s in %q", file, work, line)
+							}
+							after = after[:start] + "FILE" + after[end+len(file):]
+						}
+						return after
+					}
+				}
+				t.Fatalf("no encode in %q", lines)
+				return ""
+			}
+			for _, pq := range []bool{false, true} {
+				adapter := &EncoderAdapter{Encoder: encoder, VAAPIRendererPath: ffmpeg.VAAPIDefaultDevice, SourcePQ: pq}
+				var trial, segment []string
+				clip := filepath.Join(work, "clip.mkv")
+				runFFmpeg(t, "-f", "lavfi", "-i", "color=black:size=320x192:rate=24000/1001", "-frames:v", "2", "-c:v", "ffv1", "-pix_fmt", "yuv420p10le", clip)
+				qpMin, qpMax, _ := adapter.QPRange()
+				if err := adapter.Encode(t.Context(), clip, filepath.Join(work, "encode.mkv"), (qpMin+qpMax)/2, core.VideoStream{}, nil,
+					func(msg string) { segment = append(segment, msg) }, nil); err != nil {
+					t.Skipf("%s does not encode on this machine: %s", encoder, err)
+				}
+				answer, err := adapter.Trial(t.Context(), 320, 192, "24000/1001", work, nil, func(msg string) { trial = append(trial, msg) })
+				if err != nil {
+					t.Fatal(err)
+				}
+				if answer != (ffmpeg.EncodeTrialAnswer{}) {
+					t.Errorf("want it to pass at once, got %+v", answer)
+				}
+				if tried, want := command(trial), command(segment); tried != want {
+					t.Errorf("PQ %t: want the command of a segment\n%s\ngot\n%s", pq, want, tried)
+				}
+				for _, file := range []string{"clip.mkv", "encode.mkv"} {
+					if err = os.Remove(filepath.Join(work, file)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if left, _ := os.ReadDir(work); len(left) != 0 {
+					t.Errorf("the trial left %v", left)
+				}
+			}
+			for _, tc := range refusals[encoder] {
+				_, err := (&EncoderAdapter{Encoder: encoder}).Trial(t.Context(), tc.width, tc.height, tc.rate, work, nil, nil)
+				var refusal *ffmpeg.EncodeTrialError
+				if !errors.As(err, &refusal) || refusal.Cause != tc.cause {
+					t.Errorf("%dx%d at %s fps: want a refusal of cause %d, got %v", tc.width, tc.height, tc.rate, tc.cause, err)
+				} else {
+					t.Logf("%s", err)
+				}
+			}
+		})
 	}
 }
 

@@ -1859,8 +1859,8 @@ func TestEncodeHDRNVEnc(t *testing.T) {
 }
 
 // checkNVEncLookahead requires every hevc_nvenc encode command line of an encode --debug log (its
-// "Encode with:" lines) to give -rc-lookahead the values want, none for nil, and the log to hold at
-// least one such line.
+// "Encode with:" lines) to give -rc-lookahead the values want, none for nil, that of the encoder's
+// trial included, and the log to hold at least one such line of a segment.
 func checkNVEncLookahead(t *testing.T, what, log string, want []string) {
 	t.Helper()
 	encodes := 0
@@ -1868,7 +1868,9 @@ func checkNVEncLookahead(t *testing.T, what, log string, want []string) {
 		if !strings.Contains(line, "Encode with:") || !strings.Contains(line, " hevc_nvenc ") {
 			continue
 		}
-		encodes++
+		if !strings.Contains(line, "encode-trial-") {
+			encodes++
+		}
 		var depths []string
 		args := strings.Fields(line)
 		for i, arg := range args {

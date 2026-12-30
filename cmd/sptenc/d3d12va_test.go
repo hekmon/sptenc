@@ -222,7 +222,7 @@ func TestProbeD3D12VABFramesCancelled(t *testing.T) {
 	adapter := &pipeline.EncoderAdapter{Encoder: ffmpeg.HEVCEncoderD3D12VA}
 	video, dir := &ffmpeg.FFProbeBinaryStream{Width: 320, Height: 192}, t.TempDir()
 	cancelWhileHeld(t, &ffmpeg.FFMPEGBinary, func(ctx context.Context) {
-		if err := probeD3D12VABFrames(ctx, &out, adapter, video, dir, false); !errors.Is(err, context.Canceled) {
+		if err := probeD3D12VABFrames(ctx, &out, adapter, video, "", dir, false); !errors.Is(err, context.Canceled) {
 			t.Errorf("want the cancellation, got %v", err)
 		}
 	})
@@ -234,7 +234,7 @@ func TestProbeD3D12VABFramesCancelled(t *testing.T) {
 		if encoder == string(ffmpeg.HEVCEncoderD3D12VA) {
 			continue
 		}
-		if err := probeD3D12VABFrames(t.Context(), &out, &pipeline.EncoderAdapter{Encoder: ffmpeg.Encoder(encoder)}, video, dir, false); err != nil {
+		if err := probeD3D12VABFrames(t.Context(), &out, &pipeline.EncoderAdapter{Encoder: ffmpeg.Encoder(encoder)}, video, "", dir, false); err != nil {
 			t.Errorf("%s was probed: %s", encoder, err)
 		}
 	}

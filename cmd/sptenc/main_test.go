@@ -308,6 +308,9 @@ func TestMain(m *testing.M) {
 	if spec := os.Getenv(fakeD3D12VAEnv); spec != "" && !slices.Contains(os.Args[1:], "--"+ffmpegPathFlagName) {
 		d3d12vaFFmpeg(spec)
 	}
+	if spec := os.Getenv(fakeTrialEnv); spec != "" && !slices.Contains(os.Args[1:], "--"+ffmpegPathFlagName) {
+		trialFFmpeg(spec)
+	}
 	if value := os.Getenv(sptencHoldThreadsEnv); value != "" {
 		holdThreads(value)
 	}

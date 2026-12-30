@@ -17,7 +17,8 @@ import (
 
 // fakeD3D12VAEncodesEnv says what the encodes of fakeFFmpegD3D12VA do: the first with B-frames, the ones
 // without, then the next ones with B-frames, separated by \x1f. Each is fakeD3D12VAPass, fakeD3D12VAHang,
-// fakeD3D12VAPriority, or the text the encode prints on its standard error before it fails.
+// fakeD3D12VAPriority, or the text the encode prints on its standard error before it fails. The one without can hold
+// several, separated by \x1e, one for each of its encodes, the last for those after them.
 const (
 	fakeD3D12VAEncodesEnv = "SPTENC_TEST_FAKE_D3D12VA_ENCODES"
 	fakeD3D12VAPass       = "pass"
@@ -71,7 +72,8 @@ func runFakeD3D12VA(dir string, args []string) int {
 		}
 		switch {
 		case args[slices.Index(args, "-bf")+1] == "0":
-			does = encodes[1]
+			withouts := strings.Split(encodes[1], "\x1e")
+			does = withouts[min(strings.Count(string(commands), " -bf 0 "), len(withouts))-1]
 		case strings.Count(string(commands), " -bf 2 ") == 1: // this one
 			does = encodes[0]
 		default:
@@ -116,6 +118,7 @@ func useFakeD3D12VA(t *testing.T, withBFrames, without, again string) (dir strin
 	t.Cleanup(func() { FFProbeBinary = probe })
 	FFProbeBinary = FFMPEGBinary
 	t.Setenv(fakeD3D12VAEncodesEnv, strings.Join([]string{withBFrames, without, again}, "\x1f"))
+	shortProbeWaits(t)
 	return dir
 }
 
@@ -139,17 +142,22 @@ func fakeD3D12VACommands(t *testing.T, dir string) (commands, encodes []string) 
 // B-frames passing, their encode alone is made; with them failing or not ending, the same without is, and then
 // the first once more, whose success keeps the B-frames and whose failure turns them off, with its cause. The
 // cause is said to be the one of NVIDIA's drivers for their words alone. With the encode without B-frames failing
-// too, the error holds ffmpeg's, the GPU and the size asked, and what it means for a Matroska file that can not be
+// too, both are made again after each wait, told before it, unless ffmpeg's words or a timeout say that it is no use, and
+// a later success is an answer as the first would be. Where they still fail, the error holds ffmpeg's, the GPU and the size asked, and what it means for a Matroska file that can not be
 // written. The encodes are those of a segment on the GPU given, but for their B-frames, the pictures have the
 // size given, and nothing is left in the directory given, where the pictures were. They run at the priority of
 // the process that asks.
 func TestHEVCD3D12VABFramesProbe(t *testing.T) {
-	const memory = "[hevc_d3d12va @ 000001] Failed to create encoder heap: out of memory"
+	const (
+		memory = "[hevc_d3d12va @ 000001] Failed to create encoder heap: out of memory"
+		closed = "[D3D12VA @ 000001] Failed to create Direct 3D 12 device (8007000e)\nDevice creation failed: -1313558101." // E_OUTOFMEMORY
+	)
 	for _, tc := range []struct {
 		name                 string
 		with, without, again string
 		bFrames              []string // the -bf of the encodes made
 		want                 HEVCD3D12VABFrames
+		waits                int
 		refused, notesOld    bool
 		says                 string
 	}{
@@ -164,8 +172,16 @@ func TestHEVCD3D12VABFramesProbe(t *testing.T) {
 			want: HEVCD3D12VABFrames{Off: true, Cause: "Failed to create encoder heap: out of memory"}},
 		{name: "hangs, passes without", with: fakeD3D12VAHang, without: fakeD3D12VAPass, again: fakeD3D12VAHang, bFrames: []string{"2", "0", "2"},
 			want: HEVCD3D12VABFrames{Off: true, Cause: "its encode did not end within 5s"}},
-		{name: "fails twice", with: d3d12vaDriverError, without: "[d3d12va @ 000001] no device", bFrames: []string{"2", "0"},
-			refused: true, says: "[d3d12va @ 000001] no device"},
+		{name: "fails without too", with: d3d12vaDriverError, without: "[d3d12va @ 000001] no device", again: d3d12vaDriverError, bFrames: []string{"2", "0", "2", "0", "2", "0"}, waits: 2,
+			refused: true, says: "with B-frames and without, 3 times\n[d3d12va @ 000001] no device"},
+		{name: "fails without for a moment", with: memory, without: memory, again: fakeD3D12VAPass, bFrames: []string{"2", "0", "2"}, waits: 1},
+		{name: "fails without for a moment, then passes without alone", with: memory, without: memory + "\x1e" + fakeD3D12VAPass, again: d3d12vaDriverError,
+			bFrames: []string{"2", "0", "2", "0", "2"}, waits: 1, want: HEVCD3D12VABFrames{Off: true, Cause: d3d12vaDriverCause, NVIDIADriver: true}},
+		{name: "a size without a level", with: "[hevc_d3d12va @ 000001] Invalid level 255.", without: "[hevc_d3d12va @ 000001] Invalid level 255.", bFrames: []string{"2", "0"},
+			refused: true, says: "with B-frames and without\n[hevc_d3d12va @ 000001] Invalid level 255."},
+		{name: "an adapter without video", with: fakeD3D12VADeviceFails, without: fakeD3D12VADeviceFails, bFrames: []string{"2", "0"},
+			refused: true, says: "with B-frames and without\n" + fakeD3D12VADeviceFails},
+		{name: "a GPU that does not open for a moment", with: closed, without: closed, again: fakeD3D12VAPass, bFrames: []string{"2", "0", "2"}, waits: 1},
 		{name: "fails, hangs without", with: d3d12vaDriverError, without: fakeD3D12VAHang, bFrames: []string{"2", "0"},
 			refused: true, says: "its encode did not end within 5s"},
 		{name: "ffmpeg before 9.1", with: d3d12vaHeaderError, without: d3d12vaHeaderError, bFrames: []string{"2", "0"},
@@ -180,7 +196,17 @@ func TestHEVCD3D12VABFramesProbe(t *testing.T) {
 			if tc.with == fakeD3D12VAHang || tc.without == fakeD3D12VAHang {
 				config.Timeout = 5 * time.Second // the default one is left to the stand-ins that end by themselves
 			}
+			var waited []time.Duration
+			config.Waiting = func(failure string, wait time.Duration) {
+				if want := probeFailureLine(errors.New(strings.Split(tc.without, "\x1e")[0])); failure != want {
+					t.Errorf("want a wait for %q, got %q", want, failure)
+				}
+				waited = append(waited, wait)
+			}
 			answer, err := HEVCD3D12VABFramesProbe(t.Context(), config)
+			if !slices.Equal(waited, probeWaits[:tc.waits]) {
+				t.Errorf("want the waits %v, got %v", probeWaits[:tc.waits], waited)
+			}
 			if (err != nil) != tc.refused {
 				t.Fatalf("want an error: %t, got %v", tc.refused, err)
 			}

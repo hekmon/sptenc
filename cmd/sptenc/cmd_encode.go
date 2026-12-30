@@ -447,8 +447,9 @@ var encodeCommand = &cli.Command{
 			if err = warnAudioRefused(ctx, bypass, inputPath, sourceStats, cmd.Bool(debugFlagName)); err != nil {
 				return
 			}
-			// Whether hevc_d3d12va encodes here, and with B-frames, before the first long step
-			if err = probeD3D12VABFrames(ctx, bypass, encoderAdapter, videoStream, workingDir, cmd.Bool(debugFlagName)); err != nil {
+			// Whether the encoder takes these pictures here, before the first long step
+			encoderAdapter.SourcePQ = hdr.pq // the NVENC encoders go without a lookahead (see ffmpeg.HEVCNVEncEncodeQP)
+			if err = tryEncoder(ctx, bypass, encoderAdapter, videoStream, "", workingDir, cmd.Bool(debugFlagName)); err != nil {
 				return
 			}
 			// Detect scenes on the original file to take advantage of hw decoding
@@ -635,13 +636,17 @@ var encodeCommand = &cli.Command{
 			}
 		}
 		if inputInfos.IsDir() {
-			// Whether hevc_d3d12va encodes here, and with B-frames, before the segments are decoded (a file
-			// had it asked before its scenes were detected)
-			if err = probeD3D12VABFrames(ctx, bypass, encoderAdapter, videoStream, workingDir, cmd.Bool(debugFlagName)); err != nil {
+			// Whether the encoder takes these pictures here, before the segments are decoded (a file had it
+			// tried before its scenes were detected)
+			encoderAdapter.SourcePQ = hdr.pq
+			segment := segmentsPaths[0]
+			if segmentsMasters {
+				segment = ""
+			}
+			if err = tryEncoder(ctx, bypass, encoderAdapter, videoStream, segment, workingDir, cmd.Bool(debugFlagName)); err != nil {
 				return
 			}
 		}
-		encoderAdapter.SourcePQ = hdr.pq // the NVENC encoders go without a lookahead (see ffmpeg.HEVCNVEncEncodeQP)
 		encoderAdapter.VMAFModel = setup.model
 		encoderAdapter.VMAFModelCAMBI = setup.modelCAMBI
 		encoderAdapter.VMAFScore = setup.score

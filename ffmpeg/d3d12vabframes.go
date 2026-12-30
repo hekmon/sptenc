@@ -6,12 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
-
-	"github.com/hekmon/sptenc/childprocess"
 )
 
 const (
@@ -30,6 +26,11 @@ const (
 	// matroskaHeaderMarker is what ffmpeg says of an encoder giving the container no parameter sets:
 	// hevc_d3d12va before ffmpeg 9.1.
 	matroskaHeaderMarker = "Could not write header"
+	// hevcD3D12VALevelMarker is what it says of a size no level of HEVC holds, whatever the GPU: seen at 8192x8192.
+	hevcD3D12VALevelMarker = "Invalid level"
+	// hevcD3D12VANoVideoMarker is what it says of an adapter that opens and has no video interface, as Windows' software
+	// one. The number tells it from a GPU that does not open, which may be for a moment (see WHY IT WAITS BEFORE IT REFUSES).
+	hevcD3D12VANoVideoMarker = "Device creation failed: -22."
 	// hevcD3D12VADriverMarker is what ffmpeg says of a B-frame that loses an NVIDIA GPU, after the failure
 	// of an upload it was making meanwhile, if any: often at 3840x2160 and above.
 	hevcD3D12VADriverMarker = "Encode failed: Unknown error occurred"
@@ -44,8 +45,9 @@ type HEVCD3D12VABFramesProbeConfig struct {
 	// Dir is a directory the probe writes its files in, removed before it returns; empty, the temporary
 	// directory of the system.
 	Dir     string
-	Timeout time.Duration    // of each encode, HEVCD3D12VAProbeTimeout when 0
-	Debug   func(msg string) // Optional debug logger: the command lines, and what each encode ended on
+	Timeout time.Duration                            // of each encode, HEVCD3D12VAProbeTimeout when 0
+	Waiting func(failure string, wait time.Duration) // Optional: called before each wait, with the first line of the failure
+	Debug   func(msg string)                         // Optional debug logger: the command lines, and what each encode ended on
 }
 
 // HEVCD3D12VABFrames is the answer of HEVCD3D12VABFramesProbe.
@@ -64,9 +66,11 @@ type HEVCD3D12VABFrames struct {
 // HEVCD3D12VABFramesProbe tells whether hevc_d3d12va encodes with B-frames on a GPU, by encoding: a few
 // black frames with them; if that fails, the same without; and if this one passes, the first again, B-frames
 // being off once they failed twice. An encode that does not end within the timeout is stopped and has
-// failed. When the encode without B-frames fails too, the encoder does not work there, and the error says
-// so, with ffmpeg's own. A context done during the probe is returned as its error, never taken for an
-// answer.
+// failed. When the encode without B-frames fails too, both are made again 5 s later, then 15 s after, and if they
+// still fail the encoder does not work there: the error says so, with ffmpeg's own. A failure that lasts, an ffmpeg too
+// old, a size HEVC has no level for or an adapter without video, is not waited for, nor is a timeout. A context done
+// during the probe is returned as its error, never taken for an answer. Pictures that can not be made are an error wrapping
+// ErrProbePictures.
 //
 // # WHY A PROBE
 //
@@ -87,6 +91,14 @@ type HEVCD3D12VABFrames struct {
 // The whole run follows the answer, and an encode also fails for what does not last: the memory of a GPU
 // another program fills, a machine too busy for the timeout. The second try comes last, so that an encoder
 // that does not work costs two encodes, not three.
+//
+// # WHY IT WAITS BEFORE IT REFUSES
+//
+// For the same reason, as EncodeTrial does (see its WHY OTHER TRIES). ffmpeg's words do not tell a GPU without memory
+// from a size it does not take: "Failed to create encoder heap" is said of 128x128 pictures by an RTX 5090.
+// They do tell an adapter without Direct3D 12's video interface, "Device creation failed: -22", from one that does not
+// open, for lack of memory for instance, whose number is that of AVERROR_UNKNOWN (d3d12va_device_init and
+// d3d12va_device_create in libavutil/hwcontext_d3d12va.c, read in 9.1): only the second can pass a moment later.
 //
 // # WHY AT SPTENC'S OWN PRIORITY
 //
@@ -111,36 +123,36 @@ func HEVCD3D12VABFramesProbe(ctx context.Context, config HEVCD3D12VABFramesProbe
 		return answer, fmt.Errorf("failed to create the directory of the %s probe: %w", HEVCEncoderD3D12VA, err)
 	}
 	defer os.RemoveAll(dir)
-	clip := filepath.Join(dir, "clip.mkv")
-	args := []string{
-		"-y", "-loglevel", "error", "-nostdin",
-		"-f", "lavfi", "-i", fmt.Sprintf("color=black:size=%dx%d:rate=24", config.Width, config.Height),
-		"-frames:v", strconv.Itoa(hevcD3D12VAProbeFrames),
-		"-map", "0:V:0",
-		"-c:v", "ffv1", "-pix_fmt", "yuv420p10le",
-		clip,
-	}
-	if config.Debug != nil {
-		config.Debug(fmt.Sprintf("Make the pictures of the %s probe with: %s", HEVCEncoderD3D12VA, getPrintableCMDLine(FFMPEGBinary, args)))
-	}
-	output, err := childprocess.CommandContext(ctx, FFMPEGBinary, args...).CombinedOutput()
-	if ctx.Err() != nil {
-		return answer, ctx.Err()
-	}
+	clip, err := makeProbeClip(ctx, dir, string(HEVCEncoderD3D12VA)+" probe", config.Width, config.Height, "24", hevcD3D12VAProbeFrames, config.Debug)
 	if err != nil {
-		return answer, fmt.Errorf("failed to make the pictures of the %s probe: %w\n%s\n%s", HEVCEncoderD3D12VA, err,
-			strings.TrimSpace(string(output)), getPrintableCMDLine(FFMPEGBinary, args))
+		return answer, err
 	}
-	if hevcD3D12VAProbeEncode(ctx, config, clip, false) == nil {
-		return answer, nil
-	}
-	// A context done stops the next encodes at their start, and is told from a failure after them
-	if failure := hevcD3D12VAProbeEncode(ctx, config, clip, true); failure != nil {
+	for tries := 1; ; tries++ {
+		if hevcD3D12VAProbeEncode(ctx, config, clip, false) == nil {
+			return answer, nil
+		}
+		// A context done stops the next encodes at their start, and is told from a failure after them
+		failure := hevcD3D12VAProbeEncode(ctx, config, clip, true)
+		if failure == nil {
+			break
+		}
 		if ctx.Err() != nil {
 			return answer, ctx.Err()
 		}
+		tooOld := strings.Contains(failure.Error(), matroskaHeaderMarker)
+		lasts := tooOld || strings.Contains(failure.Error(), hevcD3D12VALevelMarker) ||
+			strings.Contains(failure.Error(), hevcD3D12VANoVideoMarker) || errors.Is(failure, errProbeTimeout)
+		if !lasts && tries <= len(probeWaits) {
+			if err = probeWait(ctx, probeWaits[tries-1], failure, config.Waiting); err != nil {
+				return answer, err
+			}
+			continue
+		}
 		meaning := "with B-frames and without"
-		if strings.Contains(failure.Error(), matroskaHeaderMarker) {
+		if tries > 1 {
+			meaning = fmt.Sprintf("%s, %d times", meaning, tries)
+		}
+		if tooOld {
 			meaning = "this ffmpeg can not write its encodes into Matroska, it takes ffmpeg 9.1 or newer"
 		}
 		return answer, fmt.Errorf("%s failed on the GPU of index %d, on %dx%d pictures: %s\n%w",
@@ -159,63 +171,26 @@ func HEVCD3D12VABFramesProbe(ctx context.Context, config HEVCD3D12VABFramesProbe
 	return HEVCD3D12VABFrames{Off: true, Cause: probeFailureLine(failure)}, nil
 }
 
-// hevcD3D12VAProbeEncode encodes the clip of a probe as a segment, within the timeout, and returns what it
-// failed on: what ffmpeg printed, or the end of the time it had.
+// hevcD3D12VAProbeEncode encodes the clip of a probe as a segment, and returns what it failed on (see
+// probeEncode).
 func hevcD3D12VAProbeEncode(ctx context.Context, config HEVCD3D12VABFramesProbeConfig, clip string, noBFrames bool) (failure error) {
-	ctx, cancel := context.WithTimeout(ctx, config.Timeout)
-	defer cancel()
-	var (
-		access sync.Mutex // the lines come from two readers
-		lines  []string
-	)
-	err := HEVCD3D12VAEncodeQP(ctx, HEVCD3D12VAEncodeQPConfig{
-		Input:        clip,
-		Device:       config.Device,
-		NoBFrames:    noBFrames,
-		Quantization: (HEVCD3D12VAQPMin + HEVCD3D12VAQPMax) / 2,
-		Output:       filepath.Join(filepath.Dir(clip), fmt.Sprintf("encode_no_b_frames_%t.mkv", noBFrames)),
-		FromZero:     true,
-		ownPriority:  true,
-		Debug:        config.Debug,
-		RuntimeError: func(err error) {
-			access.Lock()
-			defer access.Unlock()
-			// what an ffmpeg that failed or was killed leaves of its progress says nothing
-			if line := strings.TrimSpace(err.Error()); line != "" && !strings.HasPrefix(line, "error reading ffmpeg progress") {
-				lines = append(lines, line)
-			}
-		},
+	var err error
+	failure = probeEncode(ctx, config.Timeout, func(ctx context.Context, runtimeError func(error)) error {
+		err = HEVCD3D12VAEncodeQP(ctx, HEVCD3D12VAEncodeQPConfig{
+			Input:        clip,
+			Device:       config.Device,
+			NoBFrames:    noBFrames,
+			Quantization: (HEVCD3D12VAQPMin + HEVCD3D12VAQPMax) / 2,
+			Output:       filepath.Join(filepath.Dir(clip), fmt.Sprintf("encode_no_b_frames_%t.mkv", noBFrames)),
+			FromZero:     true,
+			OwnPriority:  true,
+			Debug:        config.Debug,
+			RuntimeError: runtimeError,
+		})
+		return err
 	})
-	if err == nil {
-		return nil
-	}
-	access.Lock()
-	defer access.Unlock()
-	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		failure = fmt.Errorf("its encode did not end within %s", config.Timeout)
-	case len(lines) > 0:
-		failure = errors.New(strings.Join(lines, "\n"))
-	default:
-		line, _, _ := strings.Cut(err.Error(), "\n")
-		failure = errors.New(line)
-	}
-	if config.Debug != nil {
+	if failure != nil && config.Debug != nil {
 		config.Debug(fmt.Sprintf("The %s probe failed (without B-frames: %t): %s\n%s", HEVCEncoderD3D12VA, noBFrames, failure, err))
 	}
 	return failure
-}
-
-// probeFailureLine returns the first line of what a probe failed on, without what ffmpeg puts before its
-// words ("[hevc_d3d12va @ 0000014d02b28a80] "), which means nothing outside its log, nor a final full stop.
-func probeFailureLine(failure error) string {
-	line, _, _ := strings.Cut(failure.Error(), "\n")
-	for strings.HasPrefix(line, "[") {
-		_, words, found := strings.Cut(line, "] ")
-		if !found {
-			break
-		}
-		line = words
-	}
-	return strings.TrimSuffix(line, ".")
 }

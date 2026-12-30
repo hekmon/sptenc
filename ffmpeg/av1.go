@@ -57,6 +57,8 @@ type AV1LibaomEncodeQPConfig struct {
 	// first one rounds to (frameIndexTimestamps): the encode starts at 0 wherever its input's video
 	// starts. sptenc's pipeline sets it.
 	FromZero bool
+	// OwnPriority leaves ffmpeg at the priority of this process, for the encodes of a probe (see EncodeTrial).
+	OwnPriority bool
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // stderr error output, stats output will be send in FFMPEGStatsReport
@@ -186,8 +188,10 @@ func AV1LibaomEncodeQP(ctx context.Context, config AV1LibaomEncodeQPConfig) (err
 		stderrForwarder(stderrPipe, config.RuntimeError)
 		close(stderrDone)
 	}()
-	if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
-		config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+	if !config.OwnPriority {
+		if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
+			config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+		}
 	}
 	<-progressDone
 	<-stderrDone
@@ -243,6 +247,8 @@ type AV1SVTAV1EncodeQPConfig struct {
 	// first one rounds to (frameIndexTimestamps): the encode starts at 0 wherever its input's video
 	// starts. sptenc's pipeline sets it.
 	FromZero bool
+	// OwnPriority leaves ffmpeg at the priority of this process, for the encodes of a probe (see EncodeTrial).
+	OwnPriority bool
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // stderr error output, stats output will be send in FFMPEGStatsReport
@@ -352,8 +358,10 @@ func AV1SVTAV1EncodeQP(ctx context.Context, config AV1SVTAV1EncodeQPConfig) (err
 		stderrForwarder(stderrPipe, config.RuntimeError)
 		close(stderrDone)
 	}()
-	if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
-		config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+	if !config.OwnPriority {
+		if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
+			config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+		}
 	}
 	<-progressDone
 	<-stderrDone
@@ -405,6 +413,8 @@ type AV1NVEncEncodeQPConfig struct {
 	// first one rounds to (frameIndexTimestamps): the encode starts at 0 wherever its input's video
 	// starts. sptenc's pipeline sets it.
 	FromZero bool
+	// OwnPriority leaves ffmpeg at the priority of this process, for the encodes of a probe (see EncodeTrial).
+	OwnPriority bool
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // stderr error output, stats output will be send in FFMPEGStatsReport
@@ -559,8 +569,10 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 		stderrForwarder(stderrPipe, config.RuntimeError)
 		close(stderrDone)
 	}()
-	if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
-		config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+	if !config.OwnPriority {
+		if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
+			config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+		}
 	}
 	<-progressDone
 	<-stderrDone
@@ -610,6 +622,8 @@ type AV1VAAPIEncodeQPConfig struct {
 	// first one rounds to (frameIndexTimestamps): the encode starts at 0 wherever its input's video
 	// starts. sptenc's pipeline sets it.
 	FromZero bool
+	// OwnPriority leaves ffmpeg at the priority of this process, for the encodes of a probe (see EncodeTrial).
+	OwnPriority bool
 	// Reporting
 	Debug             func(msg string)
 	RuntimeError      func(err error) // stderr error output, stats output will be send in FFMPEGStatsReport
@@ -734,8 +748,10 @@ func AV1VAAPIEncodeQP(ctx context.Context, config AV1VAAPIEncodeQPConfig) (err e
 		stderrForwarder(stderrPipe, config.RuntimeError)
 		close(stderrDone)
 	}()
-	if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
-		config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+	if !config.OwnPriority {
+		if err = processpriority.Set(cmd.Process.Pid, ProcessPriority); err != nil && config.RuntimeError != nil {
+			config.RuntimeError(fmt.Errorf("Failed to lower %s process priority: %w", FFMPEGBinary, err))
+		}
 	}
 	<-progressDone
 	<-stderrDone

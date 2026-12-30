@@ -70,6 +70,8 @@ type EncoderAdapter struct {
 	// Hardware decoder of the run (see ffmpeg.ResolveHWDecoder): applied by the ffmpeg functions
 	// to every input whose codec it can decode, software decode for the others (FFV1 segments).
 	HWDecoder ffmpeg.HWDecoderConfig
+	// ownPriority leaves the encodes at the priority of this process: those of Trial.
+	ownPriority bool
 }
 
 // noBFramesMarker follows the name of hevc_d3d12va encoding without B-frames, see Name.
@@ -112,6 +114,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Quantization:      qp,
 			Output:            output,
 			FromZero:          true,
+			OwnPriority:       e.ownPriority,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),
@@ -126,6 +129,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Quantization:      qp,
 			Output:            output,
 			FromZero:          true,
+			OwnPriority:       e.ownPriority,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),
@@ -137,6 +141,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Quantization:      qp,
 			Output:            output,
 			FromZero:          true,
+			OwnPriority:       e.ownPriority,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),
@@ -149,6 +154,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Quantization:      qp,
 			Output:            output,
 			FromZero:          true,
+			OwnPriority:       e.ownPriority,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),
@@ -159,6 +165,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Quantization:      qp,
 			Output:            output,
 			FromZero:          true,
+			OwnPriority:       e.ownPriority,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),
@@ -171,6 +178,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Quantization:      qp,
 			Output:            output,
 			FromZero:          true,
+			OwnPriority:       e.ownPriority,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),
@@ -183,6 +191,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Quantization:      qp,
 			Output:            output,
 			FromZero:          true,
+			OwnPriority:       e.ownPriority,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),
@@ -196,6 +205,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Quantization:      qp,
 			Output:            output,
 			FromZero:          true,
+			OwnPriority:       e.ownPriority,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),
@@ -207,6 +217,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Quantization:      qp,
 			Output:            output,
 			FromZero:          true,
+			OwnPriority:       e.ownPriority,
 			Debug:             debug,
 			RuntimeError:      runtimeError,
 			FFMPEGStatsReport: adaptProgress(progress),
@@ -218,6 +229,34 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 		debug(fmt.Sprintf("Segment encoded in %s", time.Since(start).Round(time.Second)))
 	}
 	return err
+}
+
+// Trial tells whether the encoder of the adapter works on this machine on pictures of a size and a frame rate
+// (ffmpeg.EncodeTrial): two black ones go through Encode, with every argument the fields of the adapter give, at
+// the middle of its QP range. SourcePQ is to be set before; ContentLight need not be, being measured on a PQ source
+// later than the answer is wanted. For every encoder but hevc_d3d12va, whose ffmpeg.HEVCD3D12VABFramesProbe tells
+// it too, and D3D12VANoBFrames with it. dir is a directory for its files, which it removes. waiting, if not nil, is
+// called before each wait for another try, with what failed.
+func (e *EncoderAdapter) Trial(ctx context.Context, width, height int, frameRate, dir string, waiting func(failure string, wait time.Duration),
+	debug func(string)) (ffmpeg.EncodeTrialAnswer, error) {
+	qpMin, qpMax, found := e.QPRange()
+	if !found {
+		return ffmpeg.EncodeTrialAnswer{}, fmt.Errorf("unsupported encoder: %q", string(e.Encoder))
+	}
+	trial := *e
+	trial.ownPriority = true
+	return ffmpeg.EncodeTrial(ctx, ffmpeg.EncodeTrialConfig{
+		Encoder:   e.Encoder,
+		Width:     width,
+		Height:    height,
+		FrameRate: frameRate,
+		Encode: func(ctx context.Context, input, output string, debug func(string), runtimeError func(error)) error {
+			return trial.Encode(ctx, input, output, (qpMin+qpMax)/2, core.VideoStream{}, nil, debug, runtimeError)
+		},
+		Dir:     dir,
+		Waiting: waiting,
+		Debug:   debug,
+	})
 }
 
 // ComputeVMAF measures a distorted segment against its reference using ffmpeg libvmaf, in a

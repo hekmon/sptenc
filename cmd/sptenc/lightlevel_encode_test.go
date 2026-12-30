@@ -95,7 +95,8 @@ const (
 )
 
 // testCheckMeasuredOutput checks the output of an encode whose light level was measured as want:
-// declared in its container and on its first keyframe, every encode's command line declaring it,
+// declared in its container and on its first keyframe, the command line of every encode of a segment
+// declaring it, and that of the encoder's trial, made before the measure and once, declaring none,
 // the end check reading every keyframe and saying nothing, and the tag naming the method as tag.
 func testCheckMeasuredOutput(t *testing.T, ctx context.Context, name, log, output string, want ffmpeg.LightLevel, tag string) {
 	t.Helper()
@@ -104,17 +105,23 @@ func testCheckMeasuredOutput(t *testing.T, ctx context.Context, name, log, outpu
 		t.Errorf("%s: want the output declaring the measured light level %s, got %s", name, &want, got.LightLevel)
 	}
 	option := fmt.Sprintf(" -content_light %d,%d ", want.MaxContent, want.MaxAverage)
-	var encodes int
+	var encodes, trials int
 	for line := range strings.SplitSeq(log, "\n") {
 		if strings.Contains(line, " -c:v libx265") {
+			if strings.Contains(line, "encode-trial-") {
+				if trials++; strings.Contains(line, " -content_light ") {
+					t.Errorf("%s: want the trial of the encoder declaring no light level: %s", name, line)
+				}
+				continue
+			}
 			encodes++
 			if !strings.Contains(line, option) {
 				t.Errorf("%s: want every encode declaring %q: %s", name, option, line)
 			}
 		}
 	}
-	if encodes == 0 {
-		t.Errorf("%s: want the encodes' command lines in the log, got\n%s", name, log)
+	if encodes == 0 || trials != 1 {
+		t.Errorf("%s: want the encodes' command lines in the log, and one of a trial, got %d and %d in\n%s", name, encodes, trials, log)
 	}
 	for _, read := range []string{"List the keyframes", "Read every keyframe's mastering display and light level"} {
 		if !strings.Contains(log, read) {

@@ -198,6 +198,25 @@ func keepsOnGPU(ctx context.Context, dec HWDecoderConfig, input string, video *F
 	return video.AppliedCropping() == FFProbeCropping{} && dec.decoding(ctx, input, video, debug, runtimeError).Enabled()
 }
 
+// EncodeInputSize returns the size of the pictures encoder codes of video, of the file at input, given to its function as
+// it is: DecodedSize, or the size before the rotation of its container where that function leaves the pictures on
+// the GPU (see keepsOnGPU).
+func EncodeInputSize(ctx context.Context, encoder Encoder, input string, video *FFProbeBinaryStream, debug func(string)) (width, height int) {
+	if video.Orientation().SwapsSides() {
+		var dec HWDecoderConfig
+		switch encoder {
+		case HEVCEncoderNVEnc, AV1EncoderNVEnc:
+			dec.NVDec = true
+		case HEVCEncoderVAAPI, AV1EncoderVAAPI:
+			dec.VAAPIDec = true
+		}
+		if dec.Enabled() && keepsOnGPU(ctx, dec, input, video, debug, nil) {
+			return video.Width, video.Height
+		}
+	}
+	return video.DecodedSize()
+}
+
 // ChromaShifts returns how many times the chroma of the pictures of ffprobe's pixel format (pix_fmt) is halved
 // along each axis: 1 and 1 in 4:2:0, 1 and 0 in 4:2:2, 0 and 1 in 4:4:0, 2 and 0 in 4:1:1, 2 and 2 in 4:1:0, 0
 // and 0 for every other (4:4:4, RGB, gray, XYZ) and for one that is not known. It knows every YUV format of

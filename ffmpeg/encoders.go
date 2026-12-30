@@ -104,19 +104,18 @@ func GetCPURelative(encoder Encoder) (cpuRelative Encoder, alreadyCPU bool) {
 //     frames, and the size asked for as a hint decoders leave aside.
 //   - libaom-av1 keeps the size, and loses the last column or row of chroma.
 //
-// A rule and not an encode to try: the size of the output would not tell of libaom-av1, and for HEVC no
-// encoder can change it.
+// A rule and not left to EncodeTrial, which sees the size of an encode: it would not tell of libaom-av1, and for
+// HEVC no encoder can change the answer.
 //
 // The size to give is the one the pictures are decoded to (FFProbeBinaryStream.DecodedSize): the crop of a container
 // makes an odd size even, and an even one odd.
 //
 // # LIMITS
 //
-//   - av1_vaapi was not run: its odd sizes are let through. If it adds a line too, libvmaf refuses its
-//     first encode.
+//   - av1_vaapi was not run: its odd sizes are let through. If it adds a line too, EncodeTrial refuses it.
 //   - The rule on the two AV1 encoders is what was measured, and nothing reads their version: once one of
 //     them is corrected, it still refuses. TestEncodersOddSizes fails then.
-//   - The largest and the smallest pictures of an encoder are not looked at.
+//   - The largest and the smallest pictures of an encoder are not looked at: EncodeTrial tells.
 func CheckEncodeSize(encoder Encoder, width, height int) error {
 	if width%2 == 0 && height%2 == 0 {
 		return nil

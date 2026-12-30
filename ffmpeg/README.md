@@ -42,6 +42,7 @@ What every encoder function does, and a new one must do:
 - **Number the frames first** in its filter chain (`encodeTimestamps`), and write each once (`-fps_mode passthrough`): see [Frames numbered by their index](#frames-numbered-by-their-index).
 - **Declare the chroma location** of its input in its bitstream: see [Chroma locations](#chroma-locations).
 - **Encode in 10 bits**, 4:2:0.
+- **Lower ffmpeg's priority**, unless `OwnPriority` is set, by [the trial](#the-trial-of-an-encoder).
 - **Start ffmpeg through `childprocess`**, as every start of the module. Only the constructor of the command is that package's; the arguments stay in the function.
 
 The other places a new encoder touches are listed in [pipeline/README.md](../pipeline/README.md#the-adapter).
@@ -52,30 +53,57 @@ The other places a new encoder touches are listed in [pipeline/README.md](../pip
 
 Rejected:
 
-- **An encode to try, at the start.** For HEVC the answer can not change, and `libaom-av1` gives the right size with wrong pictures.
+- **Leaving it to [the trial](#the-trial-of-an-encoder).** For HEVC the answer can not change, and `libaom-av1` gives the right size with wrong pictures.
 - **A container's crop on a larger HEVC encode.** ffmpeg crops by whole chroma samples: a 322x182 video its container crops to 321x181 is decoded to 320x180 in software, and to 322x182 by NVDEC.
 - **Cropping or padding in sptenc.** The output would not hold the pictures of the source, or would hold more.
 
 Limits:
 
-- `av1_vaapi` was not run, and is let through. `TestEncodersOddSizes` tells on a machine that has it.
-- [The largest and smallest pictures](../BENCHMARKS.md#the-largest-and-smallest-pictures-of-the-encoders) of an encoder are checked for `hevc_d3d12va` alone, by [its probe](#d3d12va). With the others, the first segment fails.
+- `av1_vaapi` was not run, and is let through: the trial refuses it if it pads the size. `TestEncodersOddSizes` tells on a machine that has it.
 
 ### The size of the pictures
 
-**The size of a video's pictures is `DecodedSize`, not the width and the height of ffprobe.** Those are the sizes before the crop and the rotation its container can declare: the `PixelCrop` of Matroska or the clean aperture of MP4 and MOV, and a display matrix. ffmpeg applies both to the pictures it decodes into memory, the crop first and by whole chroma samples ([measured](../BENCHMARKS.md#sources-cropped-by-their-container)): the master, the encodes and the inputs of libvmaf have the size they leave. The rule on odd sizes, the probe of `hevc_d3d12va`, the sizes libvmaf takes and the raw frames of the light level go by it.
+**The size of a video's pictures is `DecodedSize`, not the width and the height of ffprobe.** Those are the sizes before the crop and the rotation its container can declare: the `PixelCrop` of Matroska or the clean aperture of MP4 and MOV, and a display matrix. ffmpeg applies both to the pictures it decodes into memory, the crop first and by whole chroma samples ([measured](../BENCHMARKS.md#sources-cropped-by-their-container)): the master, the encodes and the inputs of libvmaf have the size they leave. The rule on odd sizes, the trial, the sizes libvmaf takes and the raw frames of the light level go by it.
 
 `AppliedCropping` and `Orientation` say what ffmpeg makes of each, so that two declarations are compared by the pictures they give. The scale and the translation of a matrix count for nothing.
 
 **The pictures a decoder leaves on the GPU have neither** (`keepsOnGPU`):
 
 - **a cropped input is decoded in software** by the functions of NVENC and VA-API, or its encode would have the size before the crop. NVDEC was seen to; VA-API was not run;
-- **a turned one stays on the GPU**: ffmpeg writes its encode as it is coded, declaring the matrix, and it is shown as the input is.
+- **a turned one stays on the GPU**: ffmpeg writes its encode as it is coded, declaring the matrix, and it is shown as the input is. `EncodeInputSize` gives the size of what is encoded, for the trial.
 
 Limits:
 
 - The VMAF model is still chosen by the height ffprobe gives: a 3840x2160 video its container crops to 3840x1600 is scored with the model of 2160p, where a 3840x1600 one has that of 1080p.
 - Both are read from the stream. A frame can hold a display matrix too, from its bitstream, which ffmpeg obeys as well: it is not read.
+
+### The trial of an encoder
+
+**Whether an encoder works here, on pictures of this size, is asked of the encoder** (`EncodeTrial`, called by `EncoderAdapter.Trial`): two black pictures, at the size the encodes will be given and the rate of the source, go through the function and the arguments of a segment, before anything long. ffmpeg starts an encoder whatever the size and fails at the first picture, which was at the first segment, once the master is written.
+
+- **Two pictures**: one coded alone, one predicted from it. Every encoder run answers on them, the end of the input flushing those that hold pictures back. `hevc_d3d12va` needs eight, for its B-frames.
+- **The size of the encode is read back**: an encoder that pads a size says nothing of it, and libvmaf refuses its first encode. It costs one ffprobe. The number of its frames is not: the search counts those of every encode.
+- **A failure that may pass is tried again 5 s later, then 15 s after** (`probeWaits`), and refuses the run only after the third. Other encodes holding every session of an NVIDIA GPU, or its memory filled, refuse an encoder for a moment, and the first segment of a file comes after its detection and its master: the run would have worked. A second try at once meets the same lack ([measured](../BENCHMARKS.md#the-trial-of-the-encoders)).
+- **A failure that lasts refuses at once**: a size, a rate, no GPU, a wrong index, told by ffmpeg's words (`encodeTrialCauses`), the text of each having been seen. Whatever is not known to last is waited for. The advice says no more than those words.
+- **A timeout refuses nothing**: a slow machine encodes all the same. The probe of `hevc_d3d12va` counts one as a failure, having another encode to turn to.
+- **Pictures that can not be made refuse a run only where it needs FFV1 itself**, for its masters. A directory whose segments are encoded as they are does not: it goes on, untried, with a line saying so (`ErrProbePictures`).
+- **At sptenc's own priority** (`OwnPriority`), as every short call: at the idle one, a busy machine would make it time out.
+- **`hevc_d3d12va` keeps its own probe**, which answers another question too, and only the making of the pictures and the run of an encode within a timeout are common to both (`makeProbeClip`, `probeEncode`).
+
+Rejected:
+
+- **Raw video for the pictures, to ask nothing of FFV1.** Matroska takes none without an option of its own and NUT, which does, is one more thing ffmpeg can lack; two pictures of 7680x4320 are 199 MB there, 1 MB in FFV1.
+- **ffmpeg's warnings in the trial**, which name what an NVIDIA GPU lacks ("Width 8194 exceeds 8192") where its errors do not: the command would no longer be that of a segment.
+- **A table of the limits.** They follow the encoder's version, its preset, the GPU and its driver, and say nothing of a missing driver.
+- **Another preset of `libsvtav1` for 8K.** The run would not be the one asked, nor its statistics those of the others.
+- **The first pictures of the source.** Decoding, converting and measuring them would delay the answer, and fail for what is not the encoder.
+- **A timeout that refuses**, for a driver that hangs: nothing tells it from a slow machine.
+
+Limits:
+
+- The pictures declare no colours and come from FFV1: the hardware decoding of a pre-split segment, the conversion of its pixel format, the light level and the mastering display of a PQ source are not tried.
+- The memory of a whole segment, and that of several at a time, are not either.
+- `hevc_vaapi`, `av1_vaapi` and `hevc_videotoolbox` were not run.
 
 ## NVENC
 
@@ -158,7 +186,7 @@ Limit: an output made without these colours and one made with them can be merged
 
 `HEVCD3D12VAEncodeQP` was run on an NVIDIA GPU alone: the runs are in [BENCHMARKS.md](../BENCHMARKS.md#hevc_d3d12va-on-an-nvidia-gpu).
 
-- **B-frames are asked of the GPU, by an encode** (`HEVCD3D12VABFramesProbe`): eight black frames of the source's size through the encoder's own function, with B-frames, then without if that fails, then with them once more. `-bf` is always written out, 2 or 0. Do not turn them off for all, nor leave them on unasked. See [the driver](#b-frames-and-the-driver).
+- **B-frames are asked of the GPU, by an encode** (`HEVCD3D12VABFramesProbe`): eight black frames of the source's size through the encoder's own function, with B-frames, then without if that fails, then with them once more. Where it fails without them too, it waits before it refuses, as [the trial](#the-trial-of-an-encoder) does. `-bf` is always written out, 2 or 0. Do not turn them off for all, nor leave them on unasked. See [the driver](#b-frames-and-the-driver).
 - **Every picture goes through memory**, in 10 bits, then `hwupload`, whichever decoder gave it. Kept on the GPU, the pictures of a decoder fail the encoder at the sizes their stream codes larger than it shows, 1080p from `hevc_nvenc` among them. `scale_d3d12`, which would convert the 8-bit ones there, changes their colours.
 - **ffmpeg 9.1 at least**: an older one can not write a segment into Matroska and says `Could not write header`. The probe writes one, so it tells of it before a master is made.
 
@@ -187,6 +215,8 @@ Rejected:
 Limits:
 
 - Only an NVIDIA GPU was run. The case where B-frames pass was run there with an ffmpeg built for it.
+- `Failed to create encoder heap` is what ffmpeg says of a size the GPU does not take (128x128 and 8194x256 on an RTX 5090) as of a GPU without memory: such a size is refused after 20 s of waits, like the second.
+- `Device creation failed: -22` is not waited for. ffmpeg 9.1 ends with it on an adapter that opens without Direct3D 12's video interface (`d3d12va_device_init` in `libavutil/hwcontext_d3d12va.c`), as Windows' software one, and an adapter has that interface or not. A GPU that does not open, as one without memory, ends with another number (`AVERROR_UNKNOWN`, -1313558101), and is waited for.
 - B-frames that fail at both tries for another reason than the driver, as a lack of memory that lasts, are turned off for the run all the same. The run says what was seen, and names NVIDIA's drivers for their error alone.
 - ffmpeg leaves the B-frames out by itself on a driver that announces no reference for them (`ff_hw_base_init_gop_structure`), and says it in its verbose log only: the probe passes, and the output has none.
 
