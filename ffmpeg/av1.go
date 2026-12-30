@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/hekmon/sptenc/childprocess"
@@ -425,7 +427,105 @@ type AV1NVEncEncodeQPConfig struct {
 // A gray input in limited range is encoded as full range pictures, wrongly: give its master (see
 // LimitedGrayToMasterFilter, WHO APPLIES IT).
 // An input of an odd width or height comes out a column or a row larger (see CheckEncodeSize).
+//
+// An encode of which the driver cuts a packet short is made again without B-frames, and RuntimeError
+// told of it. It takes noisy pictures at a low QP: every other encode is made once. The frames of the
+// file are not counted: a packet lost without a word of ffmpeg (one cut exactly between two pictures)
+// is for the caller to find, with CountFrames.
+//
+// # WHY WITHOUT B-FRAMES
+//
+// AV1 puts the pictures a B-frame needs from later on in the packet of that B-frame: up to three
+// pictures were seen in one. The driver writes a packet into a buffer of its own, about 25 bits per
+// pixel for 10-bit pictures, whatever the packet holds, and cuts there without an error. A picture
+// alone fits, the most extreme noise at QP 1 included, by 0.3%, and without B-frames every packet holds
+// one: should one be cut all the same, the encode fails. No argument of ffmpeg enlarges the buffer.
+// Where the defect is, the versions it was seen with, a command telling whether it is still there and
+// what to remove once it is not: ffmpeg/README.md, The packets av1_nvenc cuts short.
+//
+// # WHY THE LINES OF FFMPEG
+//
+// ffmpeg finds out as it reads the packet, and may not fail: where the packet goes through a bitstream
+// filter first, as that of an input with a known chroma location does, it is left out of the file with
+// an error line, and ffmpeg ends with status 0. So the lines decide, whatever the status.
+//
+// # WHY ONLY THEN
+//
+// Without B-frames, a file is larger. And not from a QP known in advance: how much a packet holds is
+// the content's to say, and the encoder's, which chooses its B-frames.
 func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err error) {
+	// The lines ffmpeg writes from the one telling of a cut packet on are kept until the encode ends:
+	// they are no error of the file that replaces it.
+	encode := func(noBFrames bool) (held []error, err error) {
+		var access sync.Mutex // the output and the errors of ffmpeg are read by a goroutine each
+		once := config
+		once.RuntimeError = func(err error) {
+			access.Lock()
+			if len(held) > 0 || av1NVEncPacketCut(err.Error()) {
+				held = append(held, err)
+				access.Unlock()
+				return
+			}
+			access.Unlock()
+			if config.RuntimeError != nil {
+				config.RuntimeError(err)
+			}
+		}
+		err = av1NVEncEncodeQP(ctx, once, noBFrames)
+		return
+	}
+	say := func(lines ...error) {
+		if config.RuntimeError != nil {
+			for _, line := range lines {
+				config.RuntimeError(line)
+			}
+		}
+	}
+	held, err := encode(false)
+	if len(held) == 0 {
+		return
+	}
+	if ctx.Err() != nil {
+		say(held...)
+		if err == nil { // stopped once ffmpeg had ended, with status 0: the file lacks pictures all the same
+			err = ctx.Err()
+		}
+		return
+	}
+	if config.Debug != nil {
+		for _, line := range held {
+			config.Debug(fmt.Sprintf("ffmpeg: %s", line))
+		}
+	}
+	say(fmt.Errorf("the NVIDIA driver cut short a packet of the encode at QP %d, too large for its buffer: encoding again without B-frames",
+		config.Quantization))
+	held, err = encode(true)
+	say(held...)
+	if err == nil && len(held) > 0 {
+		err = errors.New("a packet is cut short again")
+	}
+	if err != nil {
+		err = fmt.Errorf("without B-frames, a packet being cut short with them: %w", err)
+	}
+	return
+}
+
+// av1NVEncPacketCut tells whether a line of ffmpeg's errors is that of an AV1 packet shorter than what
+// it says it holds. av1_metadata, which reads the packet first, says "Invalid OBU length: 3902404, but
+// only 2321831 bytes remaining in fragment.", or, cut in the few bytes before a picture, "Invalid OBU:
+// fragment too short" or "Invalid leb128 at obu_size", then "Failed to read temporal unit from packet."
+// after any of them. Without it (an input whose chroma location is not known), Matroska's muxer says "Error when reformatting data of a packet from stream 0.", and ffmpeg fails. With
+// a version of ffmpeg saying it otherwise no encode is made again, and TestAV1NVEncEncodesNoise fails.
+func av1NVEncPacketCut(line string) bool {
+	if strings.Contains(line, "av1_metadata") {
+		return strings.Contains(line, "Invalid OBU") || strings.Contains(line, "Invalid leb128") ||
+			strings.Contains(line, "Failed to read temporal unit from packet")
+	}
+	return strings.Contains(line, "Error when reformatting data of a packet")
+}
+
+// av1NVEncEncodeQP is one encode of AV1NVEncEncodeQP, with the B-frames the encoder chooses or without.
+func av1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig, noBFrames bool) (err error) {
 	// Validate inputs
 	if config.Input == "" {
 		return errors.New("input path cannot be empty")
@@ -522,6 +622,10 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 	// neither a mastering display nor a light level, the defect's subject, into its stream.
 	if !pq {
 		args = append(args, "-rc-lookahead", strconv.Itoa(nvEncLookahead))
+	}
+	// Only for an encode made again (see AV1NVEncEncodeQP, WHY ONLY THEN)
+	if noBFrames {
+		args = append(args, "-bf", "0")
 	}
 	// // the chroma location of the pictures, in the bitstream: DO NOT REMOVE
 	// av1_nvenc writes chroma_sample_position 0, unknown, whatever its frames declare and with

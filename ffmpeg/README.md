@@ -146,6 +146,70 @@ The frames NVDEC decodes stay on the GPU, where `scale_cuda` brings them to 10 b
 
 Limit: the VA-API functions upload the same way. Which formats their `scale_vaapi` takes was not measured.
 
+### The packets `av1_nvenc` cuts short
+
+**An encode of which a packet is cut short is made again without B-frames** (`-bf 0`, in `AV1NVEncEncodeQP`), and said. Every other encode is made once, by the command it always had.
+
+**What happens.** In AV1, the later pictures a B-frame refers to travel in its packet: up to three pictures in one. NVIDIA's driver writes a packet into a buffer sized by the picture alone, about 25 bits per pixel in 10 bits, and cuts there what does not fit. It reports a success, with the size of the buffer as that of the packet. Noise coded at a low QP gets there; the pictures themselves are not damaged, and a packet that fits is whole ([figures](../BENCHMARKS.md#packets-av1_nvenc-cuts-short)).
+
+`hevc_nvenc` puts one picture in a packet, and **with a constant QP, all sptenc asks of it, is free of the defect**: the most extreme noise (every sample at 0 or 1023, at random) takes 81% of the buffer at QP 0. **Its lossless mode (`HEVCLossless`, for programs importing the package) is not**: that noise is cut, 15 to 20 dB from its source, and nothing tells of it. ffmpeg ends with status 0 without a line, every picture is there, and decoding them makes no error. Only comparing the pictures with the source's finds it. Uniform noise comes out exact, as did every other content tried. It is said over `HEVCNVEncEncodeQP` and not worked around.
+
+**Why it matters more than a failure.** ffmpeg sees that the packet is shorter than it says, then does one of two things:
+
+- a bitstream filter reads it first, which is the case of every 4:2:0 input declaring its chroma location: the packet is **left out of the file, and ffmpeg ends with status 0**. Pictures are missing, and only an error line tells of it;
+- otherwise Matroska's muxer refuses it, and ffmpeg fails.
+
+So `av1NVEncPacketCut` goes by ffmpeg's lines, not by its status. A packet cut exactly between two pictures gives no line: the function does not see it, but the search counts the frames of every encode, and fails the segment.
+
+**Why without B-frames.** Every packet then holds one picture, which fits: uniform noise at the lowest QP takes 91% of the buffer, and the most extreme noise 99.7%, a content nobody films. Should one be cut there too, the function fails. The segment is still encoded at the QP asked, counted and measured, so a search goes on and the floor holds. It costs size on that encode alone: 0.2% to 11% on those measured.
+
+**The search does not see two kinds of encode.** Where packets were cut, the fidelity of the encode made instead was 100 on every picture, and the size kept falling as the QP rose ([figures](../BENCHMARKS.md#what-the-encode-without-b-frames-costs)). So the QPs the caches learn are not moved, and the name of the encoder in theirs needs no mark, where that of `hevc_d3d12va` without B-frames has one.
+
+Rejected:
+
+- **`-bf 0` for all**, or under some QP: a larger file for contents that never fill the buffer. No QP tells them apart: strong grain was cut at QP 6, light grain not at QP 1.
+- **A higher lowest QP** for `av1_nvenc`: a segment that needs less would end as a best effort under its floor, though the encoder can reach it.
+- **Fewer B-frames** (`-bf 1`): two pictures in a packet are cut too.
+- **ffmpeg's other arguments**: none of those tried enlarges the buffer.
+- **`-xerror`**, which makes ffmpeg fail where it leaves a packet out: it stops at the errors of decoding too, and encodes nothing more.
+
+**Where the defect is.** In the driver, behind `nvEncLockBitstream`: it returns `NV_ENC_SUCCESS` for a packet it cut. ffmpeg can not see it there, and could avoid it: with `maxEncodeWidth` and `maxEncodeHeight` set above the size of the picture, which `nvenc_setup_encoder` (`libavcodec/nvenc.c`) leaves at 0, the driver allocates a larger buffer and the same packets come out whole. That a filter's error lets ffmpeg end with status 0 is in `mux_packet_filter` (`fftools/ffmpeg_mux.c`). Seen on an RTX 5090 with driver 621.47, and ffmpeg 9.0.2, 9.1 (Windows) and N-130592-g2f9b44c128.
+
+**Is it still there?** Ask the encoder without the correction:
+
+```bash
+ffmpeg -v error -y -f lavfi -i "testsrc2=size=320x192:rate=24:duration=1,noise=alls=60:allf=t+u,format=yuv420p10le" \
+  -c:v av1_nvenc -rc constqp -qp 1 -f matroska /dev/null; echo $?
+```
+
+- **Still there**: `Error when reformatting data of a packet from stream 0.`, and a status that is not 0 (183).
+- **Gone**: nothing but `0`. Add `-bf 0` to see that answer today. Any other error (no GPU, no session) says nothing of it.
+- On Windows, `NUL` in place of `/dev/null`, and the status is -1094995529.
+
+`TestAV1NVEncEncodesNoise` asks the same through the function, and is skipped with a line saying so where no packet is cut.
+
+For the lossless mode of `hevc_nvenc`, compare an encode of the most extreme noise with its source:
+
+```bash
+ffmpeg -v error -y -f lavfi -i "color=size=320x192:rate=24:duration=0.5,format=yuv420p10le,geq='1023*gt(random(0),0.5)':'1023*gt(random(1),0.5)':'1023*gt(random(2),0.5)'" \
+  -c:v ffv1 noise.mkv -c:v hevc_nvenc -tune lossless lossless.mkv
+ffmpeg -i lossless.mkv -i noise.mkv -lavfi psnr -f null - 2>&1 | grep -o "average:[^ ]*"
+```
+
+- **Still there**: a number, `average:19.756448` on the GPU above.
+- **Gone**: `average:inf`, the answer uniform noise gives today (`1023*random(0)` in place of `1023*gt(random(0),0.5)`, and so for the two others).
+
+**What to remove once it is gone**, for the oldest driver and ffmpeg sptenc is to run with, not only the machine at hand:
+
+- in `av1.go`: the body of `AV1NVEncEncodeQP`, `av1NVEncPacketCut`, and the `noBFrames` of `av1NVEncEncodeQP`, which becomes `AV1NVEncEncodeQP` again; the end of its comment, from "An encode of which the driver cuts"; the imports `strings` and `sync`;
+- in `hevc.go`: the paragraph on lossless over `HEVCNVEncEncodeQP` and its line at `HEVCLossless`, once the second command says so;
+- the tests: `av1nvenccut_test.go`, and `fakeTrialSays` in `encodetrial_test.go`, its case and its mention in the comment of `fakeTrialEncodesEnv`;
+- this section, the line of `AGENTS.md` and the paragraph of the manual.
+
+The measurements in `BENCHMARKS.md` stay: they say what was seen, and when.
+
+Limits: one GPU and one driver were run. The buffer may have another size elsewhere: the correction needs it to hold one picture.
+
 ## VideoToolbox
 
 The reasons and the figures are in `HEVCVideoToolboxEncodeQP`; the runs are in [BENCHMARKS.md](../BENCHMARKS.md#videotoolbox).

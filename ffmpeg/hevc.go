@@ -18,6 +18,7 @@ import (
 const (
 	// HEVCLossless is a special QP value accepted by HEVC encode configs to request lossless mode.
 	// Rejected by encoders that do not support it (hevc_vaapi).
+	// With hevc_nvenc, extreme noise comes out damaged without an error: see HEVCNVEncEncodeQP.
 	HEVCLossless = -1
 )
 
@@ -310,6 +311,15 @@ func scaleCUDATakes(pixFmt string) bool { return slices.Contains(scaleCUDAFormat
 // A gray input in limited range is encoded as full range pictures, wrongly: give its master (see
 // LimitedGrayToMasterFilter, WHO APPLIES IT).
 // An input of an odd width or height comes out a column or a row larger (see CheckEncodeSize).
+//
+// HEVCLossless is not lossless on extreme noise: a picture taking more than about 25 bits per pixel is
+// cut short by the driver, as a packet of av1_nvenc is (see AV1NVEncEncodeQP), and nothing tells of it.
+// The function returns no error, RuntimeError gets no line, the file holds every picture and decodes
+// without an error, but the pictures cut are wrong (samples at 0 or 1023 at random: 15 to 20 dB from the
+// input). Counting the frames does not find it: a caller that must be sure compares the decoded pictures
+// with the input's, or encodes with HEVCLibx265EncodeQP. Uniform noise fits, and so did every other
+// content tried. The same extreme noise fits at QP 0, whose pictures are the largest of any QP: no encode
+// of sptenc, which asks for no lossless one, is concerned (BENCHMARKS.md, Packets av1_nvenc cuts short).
 func HEVCNVEncEncodeQP(ctx context.Context, config HEVCNVEncEncodeQPConfig) (err error) {
 	// Validate inputs
 	if config.Input == "" {

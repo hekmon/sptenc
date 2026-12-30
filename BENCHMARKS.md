@@ -51,6 +51,7 @@ The measurements behind the quality, banding, search time, file size and disk sp
 47. [Gray sources in limited range](#gray-sources-in-limited-range)
 48. [`hevc_d3d12va` on an NVIDIA GPU](#hevc_d3d12va-on-an-nvidia-gpu)
 49. [Odd picture sizes](#odd-picture-sizes)
+50. [Packets `av1_nvenc` cuts short](#packets-av1_nvenc-cuts-short)
 
 ## Setup
 
@@ -3287,3 +3288,97 @@ What `encode` adds before its first long step: two black pictures made in FFV1, 
 - **While other encodes hold every session of the GPU**, `hevc_nvenc` on 30 s of 640x360. The driver of the RTX 5090 gives 12: with 11 held the trial passes, with 12 it fails (`OpenEncodeSessionEx failed: incompatible client key (21)`). Held for 2.5 s more, they stop a trial that tries again at once, where `158383c`, which tries nothing, completes: its first encode comes once they have ended. With the waits, 5 s then 15 s, the run completes at the second try; at the third, held for 16.5 s more; and is refused, held for 41.5 s more.
 
 What these runs do not settle: one GPU, whose limits are not those of older ones; `hevc_vaapi`, `av1_vaapi` and `hevc_videotoolbox` were not run.
+
+## Packets `av1_nvenc` cuts short
+
+What the NVIDIA driver does with an AV1 packet larger than its buffer, why it happens and what the encode sptenc makes instead costs ([the decision](ffmpeg/README.md#the-packets-av1_nvenc-cuts-short)). On the first machine, driver 621.47, ffmpeg `N-130592-g2f9b44c128-20261223` unless said otherwise, 2026-12-30. The encodes are ffmpeg's with sptenc's arguments (10 bits, `-tune hq -rc constqp`, both adaptive quantizations off, `-rc-lookahead 32`), their packets written as they come and read OBU by OBU. Generated clips alone: no film was used.
+
+### The size of the buffer
+
+`testsrc2` under strong noise (`noise=alls=60:allf=t+u`) at QP 1, `-b_adapt 0` so that every group has its B-frames. Every packet cut in a run has the same size, and its last OBU says it holds more than what is left:
+
+| Pictures | Size of the packets cut (bytes) | Bits per pixel |
+|---|---|---|
+| 640x360 | 770,048 | 26.7 |
+| 1280x720 | 3,076,096 | 26.7 |
+| 1920x800 | 4,993,024 | 26.0 |
+| 1920x1080 | 6,529,024 | 25.2 |
+| 2560x1440 | 11,780,096 | 25.6 |
+| 3840x2160 | 26,116,096 | 25.2 |
+| 1920x1080, encoded in 8 bits | 5,226,496 | 20.2 |
+
+That is 25 bits per pixel (20 in 8 bits) of the size rounded up to a multiple of 64, and 1 to 4 KiB.
+
+- **At 1920x1080, these change nothing**: `-tile-columns 2 -tile-rows 2`, `-split_encode_mode` 2, 3 and 15 (off), `-surfaces 64`, `-multipass fullres`, `-level 6.3 -tier 1`, `-tune uhq`, `-delay 0`, `-highbitdepth 1`, `-b_ref_mode disabled`, `-bf` 1, 3 and 7, presets `p1`, `p4` and `p7`. **With `-bf 0`, no packet is cut**: each holds one picture, of 4.2 MB there.
+- **One picture alone fits**: uniform noise over the whole 10-bit range, `-bf 0`, QP 1, took 5,956,431 bytes at most at 1920x1080 (91% of the buffer), 655,890 at 640x360 (85%). The most extreme noise, every sample at 0 or 1023 at random on the three planes, took 6,508,905 at 1920x1080 and 26,029,313 at 3840x2160, 99.7% of the buffer both, nothing cut and every picture above 65 dB.
+- **What the driver says of a packet it cuts**, read between ffmpeg and the driver's library: `NV_ENC_SUCCESS`, `hwEncodeStatus` 2 as for the others, and the size of the buffer in `bitstreamSizeInBytes`. `maxEncodeWidth` and `maxEncodeHeight` at 3840x2160, for the same 1920x1080 encode, and no packet is cut: the largest takes 11,767,905 bytes. The `size` of the buffers ffmpeg asks for, which the header calls deprecated, changes nothing.
+- **`hevc_nvenc` at a constant QP** is not cut. The two noises at QP 0, 1 and 2, with the lookahead, and at QP 0 without it and with four B-frames, at 320x192, 1920x1080 and 3840x2160: 20.6 bits per pixel at most, 5,290,903 bytes at 1920x1080, every picture above 52 dB.
+- **`hevc_nvenc` in lossless** (`-tune lossless`, which sptenc does not use) is cut on the extreme noise, its largest packet being the buffer of the table:
+
+| Pictures | Largest packet (bytes) | The worst picture against its source (dB) |
+|---|---|---|
+| 320x192 | 196,608 | 17.3 |
+| 640x360 | 770,048 | 19.5 |
+| 1920x1080 | 6,529,024 | 15.3 |
+| 3840x2160 | 26,116,096 | 16.4 |
+
+At 640x360, through the package's function: no error, no line of ffmpeg, the 12 pictures there, and a decode with `-xerror -err_detect explode` ending with status 0. Uniform noise (6,125,366 bytes at 1920x1080), strong gaussian noise and black and white static in the luma come out equal to their source.
+
+### No packet is damaged without being cut
+
+The same noise fading in over 40 s of 640x360, at QP 1, 3, 5 and 7, so that the packets grow through the size of the buffer, and over 6 s of 1920x1080 at QP 1; each encode made with the driver's buffer and with the larger one, the data of the tiles compared byte by byte:
+
+- the 3,547 packets that fit are the same in both, the closest 451 bytes under the buffer;
+- the 437 cut are the beginning of the packet the larger buffer holds whole.
+
+### What ffmpeg makes of it
+
+24 pictures of that noise at 320x192, QP 1, 11 packets cut:
+
+| Input | ffmpeg | The file |
+|---|---|---|
+| declares its chroma location (`av1_metadata` in the command) | `Invalid OBU length: 116443, but only 70240 bytes remaining in fragment.`, **status 0** | **13 pictures of 24** |
+| declares none | `Error when reformatting data of a packet from stream 0.`, status 183 | cut at the first one |
+
+The same with ffmpeg 9.0.2, and with 9.1 on Windows, whose status is -1094995529 for 183. With `-xerror`, the first ends with status 183.
+
+A whole packet of three pictures, cut by hand and given to the filter and to the muxer: both tell of every cut tried, inside a picture and inside the few bytes before it that give its size, but of one exactly between two pictures, where neither says a word and a picture is missing.
+
+### From which noise and which QP
+
+36 pictures of 1920x1080, a detailed picture panning by 4 pixels under gaussian grain drawn again on each, in 10 bits, preset `p7`. The grain is given by its standard deviation on the 8-bit scale, as drawn (white) or blurred over 3x3 pixels at the same deviation (soft). QP 1 to 6 were tried, then the even ones up to 22:
+
+| Grain | FFV1 (kB per picture) | Highest QP cut, lookahead 32 | Highest QP cut, no lookahead |
+|---|---|---|---|
+| white, 2 | 1,968 | none (81% of the buffer at QP 1) | none (81%) |
+| white, 4 | 2,361 | none (99.8%) | none (99.8%) |
+| white, 8 | 2,775 | 4 | 4 |
+| white, 16 | 3,249 | none (59%, no B-frame) | 8 |
+| white, 32 | 3,685 | 6 | 18 |
+| soft, 4 | 1,950 | none (70%) | none (70%) |
+| soft, 8 | 2,355 | none (33%, no B-frame) | none (91%) |
+| soft, 16 | 2,769 | none (42%, no B-frame) | 3 |
+| soft, 32 | 3,181 | none (52%, no B-frame) | 8 |
+
+- With the lookahead, the encoder chooses its B-frames, and gave some of these clips none: nothing is cut there. Without it, as for a PQ input, every group has its three levels. `testsrc2` under `noise=alls=60:allf=t` (a deviation of 35) was cut at QP 20 without the lookahead, and not at 30.
+- A default search is far from there: `encode` on 24 pictures of 1280x720 each of soft 1, white 4 and white 8 kept QP 22, 26 and 35.
+
+### A run that reached it
+
+The same three segments, `--vmaf-min 99.99`. Without the second encode, the run stopped: `failed to produce QP 1: the encode has 20 frames instead of 24, twice`. With it, that QP was encoded again without B-frames and passed, the search went on to QP 9, and the output held its 72 pictures. At the default thresholds, where nothing is cut, the video of the two outputs is the same, byte for byte.
+
+### What the encode without B-frames costs
+
+The size of the encode sptenc makes instead, against the one the driver would have given with the larger buffer, and the PSNR of both, on the clips above:
+
+| Grain | QP | With B-frames (bytes) | Without | Difference | PSNR with, without (dB) |
+|---|---|---|---|---|---|
+| white, 8 | 1 | 97,257,799 | 107,671,113 | +10.7% | 61.1, 58.6 |
+| white, 8 | 2 | 90,280,343 | 100,338,218 | +11.1% | 61.7, 58.7 |
+| white, 8 | 3 | 85,122,650 | 93,095,216 | +9.4% | 61.7, 60.6 |
+| white, 32 | 1 | 165,983,700 | 166,391,590 | +0.2% | 67.8, 67.8 |
+| white, 32 | 5 | 135,022,481 | 135,503,955 | +0.4% | 62.6, 62.7 |
+
+The PSNR can fall as the QP does, from an encode with B-frames to one without. Fidelity, which the search goes by, does not: `testsrc2` and gradients at 640x360, under `noise` of 14, 24 and 40 (`allf=t`), every QP from 1 to 14 through sptenc's function (1 to 6 for the gradients under 40, of which none was cut). The 40 encodes made again without B-frames are at 100 on every picture, and the size falls from each QP to the next, across the change too.
+
+What these runs do not settle: one GPU and one driver; real grain, whose shape and strength follow the film; sizes above 1920x1080 but for the buffer itself.

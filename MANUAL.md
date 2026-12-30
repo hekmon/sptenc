@@ -762,6 +762,8 @@ ffmpeg [...] -i 'INPUT' -vf 'setpts=…,hwupload,scale_cuda=format=p010le' -map 
 
 `-rc-lookahead 32` is left out for a PQ source, as with `hevc_nvenc`.
 
+`ERROR: the NVIDIA driver cut short a packet of the encode at QP …`, after `[worker N]` with several segments at a time, is said when very noisy pictures at a very low QP overflow a buffer of the driver. That encode is made again with `-bf 0`, then measured like any other: in spite of its `ERROR:`, nothing is to be done, and the segment is held to the same thresholds ([figures](BENCHMARKS.md#packets-av1_nvenc-cuts-short)).
+
 **av1_vaapi**
 ```bash
 ffmpeg [...] -i 'INPUT' -vf 'setpts=…,hwupload,scale_vaapi=format=p010le' -map '0:V:0' -c:v 'av1_vaapi' -profile:v 'main' -rc_mode 'CQP' -global_quality 'X' [...]

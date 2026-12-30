@@ -15,8 +15,8 @@ import (
 )
 
 // fakeTrialEncodesEnv says what the encodes of fakeFFmpegTrial do, in their order, separated by \x1f. Each is
-// fakeTrialPass, fakeTrialHang, fakeTrialPriority, fakeTrialSize and a size, or the text the encode prints on its
-// standard error before it fails.
+// fakeTrialPass, fakeTrialHang, fakeTrialPriority, fakeTrialSize and a size, fakeTrialSays and a text, or the text the
+// encode prints on its standard error before it fails.
 const (
 	fakeTrialEncodesEnv = "SPTENC_TEST_FAKE_TRIAL_ENCODES"
 	fakeTrialPass       = "pass"
@@ -25,6 +25,8 @@ const (
 	fakeTrialPriority = "priority"
 	// fakeTrialSize passes, its pictures of the size that follows it.
 	fakeTrialSize = "size "
+	// fakeTrialSays passes, having printed the text that follows it on its standard error.
+	fakeTrialSays = "says "
 	// fakeTrialLog and fakeTrialHeld are files of the fake in its directory: its command lines but those of
 	// ffprobe, one a line, and the mark of an encode holding still.
 	fakeTrialLog  = "commands.log"
@@ -89,11 +91,16 @@ func runFakeTrial(dir string, args []string) int {
 	if other, found := strings.CutPrefix(does, fakeTrialSize); found {
 		does, size = fakeTrialPass, []byte(other)
 	}
+	if text, found := strings.CutPrefix(does, fakeTrialSays); found {
+		fmt.Fprintln(os.Stderr, text)
+		does = fakeTrialPass
+	}
 	switch does {
 	case fakeTrialPass:
 		if err := os.WriteFile(last, size, 0o644); err != nil {
 			return fail(err)
 		}
+		fmt.Println("progress=end")
 		return 0
 	case fakeTrialHang:
 		if err := os.WriteFile(filepath.Join(dir, fakeTrialHeld), nil, 0o644); err != nil {
