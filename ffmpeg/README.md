@@ -46,6 +46,12 @@ What every encoder function does, and a new one must do:
 
 The other places a new encoder touches are listed in [pipeline/README.md](../pipeline/README.md#the-adapter).
 
+### The size of the pictures
+
+**ffprobe gives the size of a video's pictures before the crop and the rotation its container can declare**, the `PixelCrop` of Matroska or the clean aperture of MP4 and MOV, and a display matrix. ffmpeg applies both to the pictures it decodes into memory, the crop first: `DecodedSize` is the size they leave. `AppliedCropping` and `Orientation` say what ffmpeg makes of each, so that two declarations are compared by the pictures they give: a crop is made of whole chroma samples, and the scale and the translation of a matrix count for nothing.
+
+Both are read from the stream. A frame can hold a display matrix too, from its bitstream, which ffmpeg obeys as well: it is not read.
+
 ## NVENC
 
 `hevc_nvenc` and `av1_nvenc` follow the same rules. The full reasons are over the flags, in `HEVCNVEncEncodeQP`.

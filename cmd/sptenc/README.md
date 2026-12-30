@@ -104,7 +104,7 @@ A directory is what a source becomes when its scenes are cut, or its pictures up
 Every segment must declare what the first one declares. The checks run in this order, and a directory is refused on the first rule it breaks, the segment named:
 
 1. a video stream, at the same index among its streams;
-2. RGB or YUV, the codec, the picture size, the pixel format;
+2. RGB or YUV, the codec, the picture size, the pixel format, the crop and the rotation their containers declare;
 3. the colour range, matrix, primaries and transfer; the chroma location, on the axes the pixel format subsamples;
 4. for PQ segments, the mastering display, the light level, Dolby Vision and HDR10+; what [refuses a source](#hdr-sources) (side data that can not be read, a Dolby Vision base layer that is not HDR10) refuses any of them;
 5. the frame rate, within 1e-4 of the first segment's (`core.SameFrameRate`);
@@ -117,10 +117,11 @@ The last point is read only where the merge of the segments is the reference of 
 
 - a segment of another pixel format or codec header, or holding its video at another index, makes a wrong reference. The run then completes with status 0 and a wrong score in its tags ([pixel format](../../BENCHMARKS.md#pre-split-segments-differing-in-another-property), [index](../../BENCHMARKS.md#pre-split-segments-holding-their-video-at-another-index), [headers](../../BENCHMARKS.md#pre-split-segments-differing-in-their-codec-headers)), or fails after the whole search on a frame count;
 - another [picture size](../../BENCHMARKS.md#pre-split-segments-of-different-picture-sizes) gives a corrupt output, or a failure naming no segment;
+- another crop gives pictures of two sizes in one output, another rotation pictures shown turned, or a wrong score ([figures](../../BENCHMARKS.md#files-declaring-another-crop-or-rotation));
 - another range, matrix or [chroma location](../../BENCHMARKS.md#pre-split-segments-declaring-another-chroma-location) is lost, and its pictures are shown wrong. No score sees a label;
 - a segment cut on a keyframe of an open GOP, or between two keyframes, decodes to fewer frames alone than in the merge ([figures](../../BENCHMARKS.md#pre-split-segments-that-do-not-decode-alone-to-what-their-merge-holds)).
 
-**How they are compared.** Two labels of one thing count as equal, as everywhere in the code: `unknown` and `reserved` are not declared, a missing range is limited, but for gray, `smpte170m` and `bt470bg` are one matrix. For the matrix, the primaries, the transfer and the chroma location, "not declared" is a value of its own: what a decoder assumes is not ffmpeg's rule alone. A comparison is off when the first segment does not tell its own value.
+**How they are compared.** Two labels of one thing count as equal, as everywhere in the code: `unknown` and `reserved` are not declared, a missing range is limited, but for gray, `smpte170m` and `bt470bg` are one matrix. For the matrix, the primaries, the transfer and the chroma location, "not declared" is a value of its own: what a decoder assumes is not ffmpeg's rule alone. A crop and a rotation are compared by [the pictures ffmpeg makes of them](../../ffmpeg/README.md#the-size-of-the-pictures) (`geometryDifference`), here and by `concat`: a column cropped on the left or on the right of 4:2:0 pictures gives the same ones. Segments that get masters (RGB, 4:4:4, limited range gray) are held to it too, though each is cropped and turned in its own master, before the merge: two crops leaving one size, or a half turn on one segment, would come out right. One rule for every directory is easier to state than an exception for these. A comparison is off when the first segment does not tell its own value.
 
 **Gray segments are compared on [the range their stream and pictures declare](../../ffmpeg/README.md#sources-that-are-converted)**, where "not declared" is a value of its own too: ffmpeg reads such gray as full range. Limited and undeclared segments taken together would come out with two contrasts, and nothing would tell. Reading the undeclared ones as the others is a guess, so the directory is refused and the message says how to declare the range. Segments read alike whose containers declare two ranges are refused too, as other segments are.
 
@@ -151,7 +152,7 @@ At the same rate the counts must be equal. At another one, the durations must ag
 
 The choices:
 
-- **A warning, not a refusal.** The original can be another version of the content, or the segments trimmed on purpose. The warning says by how much the audio is off at the end.
+- **A warning, not a refusal.** The original can be another version of the content, or the segments trimmed on purpose. The warning says by how much the audio is off at the end. A crop or a rotation that the original declares and the segments do not, or the reverse, is a warning for the same reason (`originalGeometryWarning`): the output has the segments' pictures. The masters of `split` hold those of the original already cropped and turned, and give none, but for an FFV1 original whose rotation leaves the size as it was: they are then of its size and its codec, as copies that lost the rotation would be, and the warning says when it does not count.
 - **Frames are counted by decoding, never as packets.** A cut can hold packets that decode to nothing.
 - **The sum of the segments, not a merge of them.** Each encode must hold the frames of its segment, so the sum is what the output holds.
 - **The check of the output never fails the run**: it is written.

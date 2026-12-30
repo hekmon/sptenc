@@ -1052,6 +1052,20 @@ Locations along one axis, run with both builds on a 4:4:4 `testsrc2` clip of 320
 
 4:2:2 is subsampled horizontally alone and 4:4:0 vertically alone, so a location tells only its place along that axis. The files at bottom left and bottom read back from Matroska as `unspecified`, Matroska's chroma siting having no bottom place; the four others as written.
 
+### Files declaring another crop or rotation
+
+Two files of 12 frames at 640x360 and 24 fps, 4:2:0, H.264 or FFV1 in Matroska: one of them, or both, given a crop by `mkvpropedit` or a rotation by a stream copy of ffmpeg (`-display_rotation`). Run on 2026-12-29 on the first machine of [Setup](#setup), with N-130592 and sptenc at `158383c`, before it compared either.
+
+| The two files | `encode`, a directory of them | `concat` |
+|---|---|---|
+| no crop, then a crop to 624x328; the reverse; two crops to 624x328; two crops to other sizes | `libx265`, and `hevc_nvenc` on FFV1: status 0, a final VMAF of 0.98 (harmonic mean of the original score, half of the frames at 0). `hevc_nvenc` on H.264: fails at the first VMAF | status 0, the first file's crop declared for all |
+| no rotation, then 180 or 90 degrees | `libx265` on both, `hevc_nvenc` on FFV1: status 0, a final VMAF of 0.98. `hevc_nvenc` on H.264: status 0, 93.54, the second file's pictures shown as if it declared none | status 0, no rotation declared |
+| the same crop on both | `libx265`, and `hevc_nvenc` on FFV1: status 0, 92.89 to 93.30. `hevc_nvenc` on H.264: fails at the first VMAF, a defect of its own | status 0, that crop declared |
+
+The rotation by 90 degrees was run on H.264 alone.
+
+A crop or a rotation declared by the original file alone, or by the segments alone, changes nothing of an output but what the segments give: with `libx265` and `hevc_nvenc`, an uncropped directory whose original declares a crop to 624x328 came out at 640x360, and a cropped one whose original declares none at 624x328. The same for a rotation by 90 degrees. The segments ffmpeg's segment muxer and mkvmerge's `--split` cut from such an original, in Matroska, declare what it declares.
+
 ### Files of a concat differing in their codec headers
 
 Files declaring the same video but holding other codec headers, what a container holds of the encoder's settings apart from the packets (libavformat's extradata), through the `concat` command before it compared them. Run on 2026-12-26 on the AMD Ryzen 9 9950X3D under WSL2, with ffmpeg's master build of 2026-12 (`N-130592-g2f9b44c128-20261223`), everything in software.

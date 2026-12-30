@@ -41,7 +41,7 @@ var encodeCommand = &cli.Command{
 		"  * Directory of pre-split video files: every file is treated as an already-segmented scene.\n" +
 		"    Files are processed in alphabetical order — name them accordingly (e.g. seg_01.mkv,\n" +
 		"    seg_02.mkv) to preserve scene order. All files must hold a video stream, at the same index\n" +
-		"    among their streams, declare the same codec, picture size, pixel format, color range,\n" +
+		"    among their streams, declare the same codec, picture size, pixel format, crop, rotation, color range,\n" +
 		"    matrix, primaries, transfer, chroma location and frame rate, and, for PQ ones, the same HDR\n" +
 		"    metadata, and none may be interlaced: a directory that disagrees is refused before anything\n" +
 		"    is encoded, naming the file and both values. YUV 4:2:0 and 4:2:2 segments must also decode\n" +
@@ -540,7 +540,7 @@ var encodeCommand = &cli.Command{
 			// Calculate total duration of all segments for accurate progress bar, refusing a
 			// directory whose segments do not go together: RGB pictures among YUV ones or the
 			// reverse, a segment holding no video stream, an interlaced one, and a segment
-			// declaring another codec, picture size, pixel format, color range, matrix,
+			// declaring another codec, picture size, pixel format, crop, rotation, color range, matrix,
 			// primaries, transfer, chroma location, HDR metadata (PQ segments) or frame rate than
 			// the first, and, where their merge is the reference of the final VMAF, a segment whose
 			// video packets that merge would not decode to what the segment decodes to alone, or
@@ -603,6 +603,12 @@ var encodeCommand = &cli.Command{
 			warnAlpha(bypass, "the first segment, "+shellescape.Quote(filepath.Base(segmentsPaths[0]))+",", videoStream)
 			if err = warnAudioRefused(ctx, bypass, cmd.String(originalFileFlagName), originalStats, cmd.Bool(debugFlagName)); err != nil {
 				return
+			}
+		}
+		// A crop or a rotation the original declares and the segments do not, or the reverse
+		if inputInfos.IsDir() {
+			if warning := originalGeometryWarning(originalStats.VideoTrackSkippingCovers(), videoStream); warning != "" {
+				fmt.Fprintln(bypass, warning)
 			}
 		}
 		// The dynamic metadata of the original file of a directory of PQ segments, which the

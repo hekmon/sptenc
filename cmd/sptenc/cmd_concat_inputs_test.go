@@ -717,7 +717,7 @@ func TestConcatInterlaced(t *testing.T) {
 // TestConcatRefusalOrder checks that one condition decides a refusal, the first that holds in the
 // order of the chain: a file with no video stream before anything else, the frame rate against the
 // original file before the comparisons with the first file, those in the order index of the video
-// stream, codec, picture size, pixel format, color range, matrix, primaries, transfer, chroma
+// stream, codec, picture size, pixel format, crop, rotation, color range, matrix, primaries, transfer, chroma
 // location, HDR metadata of PQ files, frame rate, time base, and the frame rate between the files
 // before the scan type. The ends of the chain are checked by running the command, the comparisons
 // between them on probe reports, each declaring another value than the first file from the step
@@ -769,7 +769,9 @@ func TestConcatRefusalOrder(t *testing.T) {
 	breaking := func(step int) *ffmpeg.FFProbeBinaryStream {
 		video := &ffmpeg.FFProbeBinaryStream{CodecName: "mpeg4", Width: 48, Height: 48, PixFmt: "yuv422p",
 			ColorRange: "pc", ColorSpace: "bt709", ColorPrimaries: "smpte170m", ColorTransfer: "smpte170m",
-			RFrameRate: "25/1"}
+			RFrameRate: "25/1", SideDataList: []ffmpeg.FFProbeBinaryDataType{
+				{SideDataType: ffmpeg.SideDataDisplayMatrix, DisplayMatrix: ffmpeg.FFProbeDisplayMatrix{-1, 0, 0, 0, -1, 0, 0, 0, 1}},
+				{SideDataType: ffmpeg.SideDataCropping, Cropping: ffmpeg.FFProbeCropping{Left: 2}}}}
 		if step > 1 {
 			video.CodecName = first.CodecName
 		}
@@ -780,15 +782,21 @@ func TestConcatRefusalOrder(t *testing.T) {
 			video.PixFmt = first.PixFmt
 		}
 		if step > 4 {
-			video.ColorRange = first.ColorRange
+			video.SideDataList = video.SideDataList[:1]
 		}
 		if step > 5 {
-			video.ColorSpace = first.ColorSpace
+			video.SideDataList = nil
 		}
 		if step > 6 {
-			video.ColorPrimaries = first.ColorPrimaries
+			video.ColorRange = first.ColorRange
 		}
 		if step > 7 {
+			video.ColorSpace = first.ColorSpace
+		}
+		if step > 8 {
+			video.ColorPrimaries = first.ColorPrimaries
+		}
+		if step > 9 {
 			video.ColorTransfer = first.ColorTransfer
 		}
 		return video
@@ -803,7 +811,7 @@ func TestConcatRefusalOrder(t *testing.T) {
 		t.Errorf("want the index of the video stream refused first, got %v", err)
 	}
 	for step, refusal := range []string{
-		"the same video codec", "the same picture size", "the same pixel format", "the same color range",
+		"the same video codec", "the same picture size", "the same pixel format", "the same crop", "the same rotation", "the same color range",
 		"the same matrix", "the same primaries", "the same transfer", "the same frame rate",
 	} {
 		err := sameDeclarations(t, "b.mkv", "a.mkv", breaking(step+1), first)

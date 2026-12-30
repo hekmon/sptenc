@@ -132,12 +132,15 @@ The output holds one video track, which declares one value of each property, the
 
 - hold a video stream, at the same index among its streams (any index, as long as it is the same);
 - declare the same codec, picture size, pixel format, color range (for gray segments, in their containers and as sptenc [reads them](#gray-sources)), matrix, primaries, transfer and frame rate, and the same chroma location along the axes its chroma is subsampled on (4:2:2 at left and at top left is one location);
+- declare the same crop and the same rotation, if its container declares any (`pixel-crop-…` in Matroska, a clean aperture in MP4, a display matrix in both): crops that leave the same pictures count as one;
 - be RGB as all the others, or YUV as all the others, and not interlaced;
 - when it declares the PQ transfer, declare the same mastering display and content light level, and carry the same Dolby Vision and HDR10+ metadata, or none (see [HDR sources](#hdr-sources)).
 
-A segment that disagrees is refused before anything is encoded, naming the file and both values. Without that, an encode would complete with wrong pictures, wrong colors or a wrong final score, or fail after its whole search. BENCHMARKS.md has the runs: [picture sizes](BENCHMARKS.md#pre-split-segments-of-different-picture-sizes), [pixel formats, colors and scan type](BENCHMARKS.md#pre-split-segments-differing-in-another-property), [chroma locations](BENCHMARKS.md#pre-split-segments-declaring-another-chroma-location), [stream indexes](BENCHMARKS.md#pre-split-segments-holding-their-video-at-another-index).
+A segment that disagrees is refused before anything is encoded, naming the file and both values. Without that, an encode would complete with wrong pictures, wrong colors or a wrong final score, or fail after its whole search. BENCHMARKS.md has the runs: [picture sizes](BENCHMARKS.md#pre-split-segments-of-different-picture-sizes), [pixel formats, colors and scan type](BENCHMARKS.md#pre-split-segments-differing-in-another-property), [crops and rotations](BENCHMARKS.md#files-declaring-another-crop-or-rotation), [chroma locations](BENCHMARKS.md#pre-split-segments-declaring-another-chroma-location), [stream indexes](BENCHMARKS.md#pre-split-segments-holding-their-video-at-another-index).
 
 Only what the first video stream of each segment declares is compared: pictures that do not match their own declarations are not detected, and the other video streams of a segment are ignored.
+
+The original file can declare a crop or a rotation its segments lack, or the reverse: a tool that copied its packets can have lost it. The output has the pictures of the segments, as they declare them, and `encode` says so before the search. The masters `split` writes hold the pictures of the source already cropped and turned: nothing is said of them, but for an FFV1 source whose rotation leaves the size as it was (a half turn, a flip, square pictures). Nothing tells its masters from copies of it that lost the rotation, and the warning says that it does not count if the pictures were turned when they were made.
 
 #### Segments that decode alone
 
@@ -601,6 +604,7 @@ The end of the run warns if the track or the bitstream declares another location
 The output holds one video track, which declares one value of each property, the first file's. So every file must:
 - hold a video stream, at the same index among its streams as the first file's;
 - declare the same video codec, picture size, pixel format, color range, matrix, primaries, transfer and frame rate, and the same chroma location along the axes its chroma is subsampled on;
+- declare the same crop and the same rotation, if its container declares any (see [BENCHMARKS](BENCHMARKS.md#files-declaring-another-crop-or-rotation));
 - count the timestamps of its video in the same time base, and not be interlaced;
 - when it declares PQ, declare the same mastering display, content light level and Dolby Vision configuration record, as each decodes (see [HDR sources](#hdr-sources)).
 

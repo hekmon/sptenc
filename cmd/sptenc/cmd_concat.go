@@ -36,7 +36,8 @@ var concatCommand = &cli.Command{
 		"The frames of each file follow those of the file before it, one frame apart at the frame rate the\n" +
 		"files declare, whatever streams the files hold beside their video.\n" +
 		"Their packets are copied as they are, so every file must declare what the first one declares: its\n" +
-		"video codec, its picture size, its pixel format, its color range, matrix, primaries and transfer,\n" +
+		"video codec, its picture size, its pixel format, the crop and the rotation its container declares (by\n" +
+		"the pictures they leave), its color range, matrix, primaries and transfer,\n" +
 		"its chroma location where its pixel format subsamples the chroma, for files declaring the PQ\n" +
 		"transfer the mastering display and content light level each decodes with and its Dolby Vision\n" +
 		"configuration record, its frame rate, and the time base its video counts its timestamps in (the\n" +
@@ -422,8 +423,8 @@ var concatCommand = &cli.Command{
 
 // concatSameDeclarations compares what a file declares with what the first file of the directory
 // declares, and returns why the two can not be concatenated, nil when they agree: the index of its
-// video stream among its streams, its video codec, its picture size, its pixel format, its color
-// range, matrix, primaries and transfer, its chroma location where the pixel format subsamples the
+// video stream among its streams, its video codec, its picture size, its pixel format, its crop and its
+// rotation (see geometryDifference), its color range, matrix, primaries and transfer, its chroma location where the pixel format subsamples the
 // chroma, the HDR metadata of files declaring the PQ transfer (the mastering display and the
 // content light level each file decodes with, and a Dolby Vision configuration record), its frame
 // rate, and the time base of its video. video and first are the first video stream of each file,
@@ -564,6 +565,7 @@ func concatSameDeclarations(ctx context.Context, path, firstPath string, video, 
 		firstColors = declaredColors(first)
 	)
 	sameRate, rateErr := core.SameFrameRate(video.RFrameRate, first.RFrameRate)
+	geometry, declared, firstDeclared := geometryDifference(video, first)
 	grayDifference := sync.OnceValue(func() error {
 		return concatGrayDifference(ctx, path, firstPath, video, first, firstFrame)
 	})
@@ -606,6 +608,10 @@ func concatSameDeclarations(ctx context.Context, path, firstPath string, video, 
 	case first.PixFmt != "" && video.PixFmt != first.PixFmt:
 		return fmt.Errorf("%s holds %s where %s holds %s: the files of a directory must all hold the same pixel format",
 			name, pictures(video.PixFmt), firstName, pictures(first.PixFmt))
+	// what ffmpeg makes of the pictures of both, which are of one size and pixel format by now
+	case geometry != "":
+		return fmt.Errorf("%s declares %s where %s declares %s: the files of a directory must all declare the same %s",
+			name, declared, firstName, firstDeclared, geometry)
 	// gray files, by the ranges of their pictures (see concatGrayDifference)
 	case grayDifference() != nil:
 		return grayDifference()

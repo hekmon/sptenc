@@ -1254,8 +1254,8 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // the first one is the kind of the directory. Every segment
 // must also hold its video stream at the index the first one holds its own at, and declare what the
 // first one declares, as the encode command requires of a pre-split directory: its video codec, its
-// picture size, its pixel format, its color range, matrix, primaries and transfer, its chroma
-// location where the pixel format subsamples the chroma, the HDR metadata of a directory of PQ
+// picture size, its pixel format, its crop and its rotation (see geometryDifference), its color range,
+// matrix, primaries and transfer, its chroma location where the pixel format subsamples the chroma, the HDR metadata of a directory of PQ
 // segments (see segmentHDRMetadata), and its frame rate, which the search compares again with the
 // original file's. None of them may hold no video stream at all, or be
 // interlaced. Where the merge of the segments is the reference of the final VMAF (a directory of
@@ -1270,7 +1270,7 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 //
 // The comparisons are one chain, so that a directory breaking two rules is refused on the first of
 // them: per segment, no video stream, the index of its video stream, the kind of pictures (RGB or
-// YUV), the codec, the picture size, the pixel format, the color range (of gray segments, the one
+// YUV), the codec, the picture size, the pixel format, the crop, the rotation, the color range (of gray segments, the one
 // ffmpeg.ReadGrayRange gives, a missing one a range of its own, then their containers'), the matrix, the
 // primaries, the transfer, the chroma location where the pixel format subsamples the chroma, the mastering
 // display, the content light level, Dolby Vision and HDR10+ (a directory of PQ segments), and the
@@ -1354,6 +1354,13 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 // 4:2:0 (fidelity 93.435746), because a full chroma segment gives every segment of the directory a
 // master, all 10-bit 4:2:0, so the reference becomes those masters: it is refused all the same, one
 // rule on the pixel format rather than a rule depending on what the directory happens to contain.
+//
+// # WHY ANOTHER CROP OR ROTATION IS REFUSED
+//
+// Neither is in the packets, and that merge declares the first segment's for all, as the merge of the encodes does the first
+// encode's. Two segments of 640x360, one of which its container crops, gave status 0 with libx265 and an output whose
+// second half was garbage, the final VMAF at a harmonic mean of 0.98; one turned by 180 degrees was shown upside down with
+// hevc_nvenc (BENCHMARKS.md, Files declaring another crop or rotation). See geometryDifference.
 //
 // # WHY ANOTHER COLOR DESCRIPTION, AN INTERLACED SEGMENT OR NO VIDEO STREAM IS REFUSED
 //
@@ -1608,7 +1615,9 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, firstFram
 				hdr, readErr = segmentHDRMetadata(ctx, path, video, firstFrameOf)
 				return
 			})
+			var geometry, declared, firstDeclared string // see geometryDifference
 			if video != nil && first != nil {
+				geometry, declared, firstDeclared = geometryDifference(video, first)
 				colors = declaredColors(video)
 				sameRate, rateErr = core.SameFrameRate(video.RFrameRate, first.RFrameRate)
 			}
@@ -1649,6 +1658,10 @@ func probePreSplitSegments(ctx context.Context, segmentPaths []string, firstFram
 			case first.PixFmt != "" && video.PixFmt != first.PixFmt:
 				err = fmt.Errorf("segment %s holds %s pictures where %s holds %s ones: the segments of a directory must all hold the same pixel format",
 					name, video.PixFmt, firstName, first.PixFmt)
+			// what ffmpeg makes of the pictures of both, which are of one size and pixel format by now
+			case geometry != "":
+				err = fmt.Errorf("segment %s declares %s where %s declares %s: the segments of a directory must all declare the same %s",
+					name, declared, firstName, firstDeclared, geometry)
 			// gray segments, every one of the first one's pixel format by now, by the ranges of their
 			// pictures: one declaring none is read as full range, not as limited, and among limited
 			// ones, which are converted as what they are, it would come out with another contrast

@@ -735,6 +735,10 @@ type FFProbeBinaryDataType struct {
 	DOVIRecord FFProbeDOVIRecord `json:"-"`
 	// DOVIMetadata is filled for a SideDataDOVIMetadata entry.
 	DOVIMetadata FFProbeDOVIMetadata `json:"-"`
+	// Cropping is filled for a SideDataCropping entry, which is not one of HDR.
+	Cropping FFProbeCropping `json:"-"`
+	// DisplayMatrix is filled for a SideDataDisplayMatrix entry, which is not one of HDR either.
+	DisplayMatrix FFProbeDisplayMatrix `json:"-"`
 	// kindError is why the fields of the entry's HDR kind could not be read, for ReadHDRSideData.
 	kindError error
 }
@@ -801,6 +805,9 @@ type FFProbeDOVIMetadata struct {
 // read from the entries of its kind, the keys of the other types are not looked at. And every
 // command probes its files, HDR or not: an entry of an HDR kind printed otherwise than sptenc reads
 // it fails the reading of the HDR metadata, which only the commands reading it do, not the probe.
+//
+// The crop of a container (SideDataCropping) and the matrix of its display (SideDataDisplayMatrix) are not such kinds:
+// every command goes by the pictures they give, and one that can not be read fails the probe.
 func (d *FFProbeBinaryDataType) UnmarshalJSON(data []byte) (err error) {
 	type plain FFProbeBinaryDataType
 	if err = json.Unmarshal(data, (*plain)(d)); err != nil {
@@ -815,6 +822,16 @@ func (d *FFProbeBinaryDataType) UnmarshalJSON(data []byte) (err error) {
 		d.kindError = json.Unmarshal(data, &d.DOVIRecord)
 	case SideDataDOVIMetadata:
 		d.kindError = json.Unmarshal(data, &d.DOVIMetadata)
+	case SideDataCropping:
+		return json.Unmarshal(data, &d.Cropping)
+	case SideDataDisplayMatrix:
+		var printed struct {
+			Matrix string `json:"displaymatrix"`
+		}
+		if err = json.Unmarshal(data, &printed); err == nil {
+			d.DisplayMatrix, err = parseDisplayMatrix(printed.Matrix)
+		}
+		return
 	}
 	return nil
 }

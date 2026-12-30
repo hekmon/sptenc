@@ -760,11 +760,8 @@ func declaredChromaLocation(stream *ffmpeg.FFProbeBinaryStream) string {
 
 // chromaSubsampling reports along which axes the pictures of ffprobe's pixel format (pix_fmt) have
 // their chroma subsampled, horizontally (4:2:0, 4:2:2, 4:1:1, 4:1:0) and vertically (4:2:0, 4:4:0,
-// 4:1:0): the axes along which their chroma location places their chroma. The lists hold every YUV
-// pixel format of ffmpeg's master build of 2026-12 (N-130592) and of 9.0.2 whose log2_chroma_w or
-// log2_chroma_h is above 0 (ffprobe -show_pixel_formats, hwaccel ones left out), which
-// TestChromaSubsamplingMatchesFFprobe holds against the ffprobe it runs. Any other pixel format has
-// no subsampled axis: RGB, gray, 4:4:4, and XYZ (xyz12, xyzp12, of a chroma resolution equal to the
+// 4:1:0): the axes along which their chroma location places their chroma (see ffmpeg.ChromaShifts).
+// Any other pixel format has no subsampled axis: RGB, gray, 4:4:4, and XYZ (xyz12, xyzp12, of a chroma resolution equal to the
 // luma's), on which a chroma location changes nothing of the pictures. Measured with both builds:
 // the same 4:4:4 frames labelled left and center read as identical RGB, and so do the 4:2:0 masters
 // subsampled from them on the left (see ffmpeg.FullChromaToMasterFilter); and the master build
@@ -775,24 +772,8 @@ func chromaSubsampling(pixFmt string) (horizontal, vertical bool) {
 	if pixFmt == "" {
 		return true, true
 	}
-	has := func(prefixes ...string) bool {
-		for _, prefix := range prefixes {
-			if strings.HasPrefix(pixFmt, prefix) {
-				return true
-			}
-		}
-		return false
-	}
-	switch {
-	case has("yuv420", "yuvj420", "yuva420", "nv12", "nv21", "p010", "p012", "p016", "yuv410"):
-		return true, true
-	case has("yuv422", "yuvj422", "yuva422", "nv16", "nv20", "p210", "p212", "p216", "y210", "y212", "y216",
-		"uyvy422", "yuyv422", "yvyu422", "yuv411", "yuvj411", "uyyvyy411"):
-		return true, false
-	case has("yuv440", "yuvj440"):
-		return false, true
-	}
-	return false, false
+	x, y := ffmpeg.ChromaShifts(pixFmt)
+	return x > 0, y > 0
 }
 
 // sameChromaLocation reports whether two chroma locations, as declaredChromaLocation reads them,
