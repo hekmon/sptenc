@@ -379,6 +379,20 @@ func useFakeFFmpeg(t *testing.T, fake, path string) {
 	t.Setenv(fakeFFmpegPathEnv, path)
 }
 
+// useFakeFrames makes FFProbeBinary a fake whose every run writes the JSON given, for the rest of the test: frames, for
+// an input that is no file and of which nothing is known but them, ffprobe telling no stream.
+func useFakeFrames(t *testing.T, json string) {
+	t.Helper()
+	frames := filepath.Join(t.TempDir(), "frames.json")
+	if err := os.WriteFile(frames, []byte(json), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ffmpegBinary, ffprobeBinary := FFMPEGBinary, FFProbeBinary
+	useFakeFFmpeg(t, fakeFFmpegOutput, frames)
+	FFMPEGBinary, FFProbeBinary = ffmpegBinary, FFMPEGBinary
+	t.Cleanup(func() { FFProbeBinary = ffprobeBinary })
+}
+
 // useFakeFFprobe makes FFProbeBinary the fake named, for the rest of the test, given the path of
 // the real ffprobe, looked up in the PATH as FFProbeBinary is; the test is skipped without one.
 func useFakeFFprobe(t *testing.T, fake string) {

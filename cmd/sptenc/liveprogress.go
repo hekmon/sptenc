@@ -651,6 +651,7 @@ type LiveQPSearch struct {
 	Context     context.Context
 	PrintDebug  bool
 	Concurrency int
+	leftOut     sync.Map // what warnLeftOut told of, without its causes
 	// Global progress
 	globalProgressBar    *liveprogress.Bar
 	globalNbSegmentsDone int
@@ -771,10 +772,28 @@ func (to *LiveQPSearch) Warning(workerID int, format string, a ...any) {
 	}
 }
 
+// warnLeftOut prints on w, for an error telling of the static metadata an encode goes without
+// (ffmpeg.ErrHDRStaticLeftOut), a warning, the encode being good, and once for each value left out: every encode of a
+// source tells the same, and its cause, after the text of ErrHDRStaticLeftOut, may name the files of that encode (a file
+// that can not be renamed). It tells whether err is such a one.
+func (to *LiveQPSearch) warnLeftOut(w io.Writer, err error) bool {
+	if !errors.Is(err, ffmpeg.ErrHDRStaticLeftOut) {
+		return false
+	}
+	what, _, _ := strings.Cut(err.Error(), ffmpeg.ErrHDRStaticLeftOut.Error())
+	if _, said := to.leftOut.LoadOrStore(what, nil); !said && to.Context.Err() == nil {
+		fmt.Fprintf(w, "WARNING: %s\n", err)
+	}
+	return true
+}
+
 // Error prints nothing once the run is cancelled (see printRuntimeError): core reports through it
 // the progress pipe of an encode or of a VMAF pass the cancel killed, and the encode it could not
 // remove, which the removal of the working directory at the end of encode reports in its place.
 func (to *LiveQPSearch) Error(workerID int, err error) {
+	if to.warnLeftOut(liveprogress.Bypass(), err) {
+		return
+	}
 	if to.Concurrency > 1 {
 		printRuntimeError(to.Context, liveprogress.Bypass(), fmt.Sprintf("[worker %d] ", workerID), err)
 	} else {

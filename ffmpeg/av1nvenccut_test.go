@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -148,11 +149,11 @@ func TestAV1NVEncStoppedWhenCut(t *testing.T) {
 // TestAV1NVEncEncodesNoise encodes 24 pictures of strong noise at QP 1, whose packets of three pictures are larger than
 // the buffer the NVIDIA driver writes them in: the file must hold every picture, close to the input's, whether the
 // input declares a chroma location (the packet is read by a filter) or not (by the muxer). The same clip at QP 200, of
-// packets that fit, is encoded once, with B-frames. The clip at QP 1 is said to be PQ for its encode to go without a
-// lookahead: every group then has its B-frames, where with one the encoder may choose none, and cut nothing on a driver
-// that has the defect. Without the second encode, the first case holds 13 pictures and the second fails. Skipped without ffmpeg,
-// ffprobe or av1_nvenc. A driver or an ffmpeg that no longer cuts the packets skips the first part too: the second
-// encode is then of no use on this machine.
+// packets that fit, is encoded once, with B-frames. Without the second encode, the first case holds 13 pictures and the
+// second fails. The input declares a light level, which the keyframe of the encode kept holds, be it the first or the
+// second. Skipped without ffmpeg, ffprobe or av1_nvenc. A driver or an ffmpeg that no longer cuts the packets
+// skips the first part too: the second encode is then of no use on this machine. So would one choosing no B-frame
+// under the lookahead, which the message tells apart: on this clip the one it was written with (621.47) keeps them.
 func TestAV1NVEncEncodesNoise(t *testing.T) {
 	ctx := t.Context()
 	hevcColorsEncoders(t, ctx, "ffv1", AV1EncoderNVEnc)
@@ -179,10 +180,10 @@ func TestAV1NVEncEncodesNoise(t *testing.T) {
 		t.Run(test.location+", QP "+map[int]string{1: "1", 200: "200"}[test.qp], func(t *testing.T) {
 			dir := t.TempDir()
 			input, output := filepath.Join(dir, "input.mkv"), filepath.Join(dir, "encode.mkv")
-			hevcColorsFFmpeg(t, ctx, "-f", "lavfi", "-i", "testsrc2=size=320x192:rate=24,noise=alls=60:allf=t+u,format=yuv420p10le,setparams=chroma_location="+test.location,
+			hevcColorsFFmpeg(t, ctx, "-content_light:v:0", "7,3", "-f", "lavfi", "-i", "testsrc2=size=320x192:rate=24,noise=alls=60:allf=t+u,format=yuv420p10le,setparams=chroma_location="+test.location,
 				"-frames:v", "24", "-c:v", "ffv1", input)
 			var commands, said []string
-			if err := AV1NVEncEncodeQP(ctx, AV1NVEncEncodeQPConfig{Input: input, Output: output, PQ: test.qp == 1, Preset: NVEncPresetP7, Quantization: test.qp, FromZero: true,
+			if err := AV1NVEncEncodeQP(ctx, AV1NVEncEncodeQPConfig{Input: input, Output: output, Preset: NVEncPresetP7, Quantization: test.qp, FromZero: true,
 				Debug: func(msg string) {
 					if strings.HasPrefix(msg, "Encode with: ") {
 						commands = append(commands, msg)
@@ -194,6 +195,11 @@ func TestAV1NVEncEncodesNoise(t *testing.T) {
 			if filter := strings.Contains(commands[0], "av1_metadata"); filter != (test.location == "left") {
 				t.Errorf("want a filter declaring the chroma location: %t, got %s", !filter, commands[0])
 			}
+			keyframes, err := KeyframesHDRSideData(ctx, KeyframesHDRSideDataConfig{Path: output, Codec: CodecVideoAV1})
+			if err != nil || len(keyframes) != 1 {
+				t.Fatalf("want one keyframe, got %v (%v)", keyframes, err)
+			}
+			checkKeyframes(t, output, []HDRSideData{keyframes[0].Data}, []HDRSideData{{LightLevel: &LightLevel{MaxContent: 7, MaxAverage: 3}}})
 			if test.qp == 200 {
 				if len(commands) != 1 || strings.Contains(commands[0], "-bf") || len(said) > 0 {
 					t.Errorf("want one encode, its B-frames the encoder's, and nothing said, got %q and %q", commands, said)
@@ -215,12 +221,52 @@ func TestAV1NVEncEncodesNoise(t *testing.T) {
 				}
 			}
 			if len(commands) == 1 {
-				t.Skip("the driver cut no packet short: the defect AV1NVEncEncodeQP works around does not show with this driver and this ffmpeg " +
-					"(ffmpeg/README.md, The packets av1_nvenc cuts short, says what to remove once it is gone everywhere)")
+				if !av1PacketOfSeveralPictures(t, output) {
+					t.Skip("the encoder chose no B-frame for this clip, under its lookahead: no packet holds several pictures, and none could be cut short. " +
+						"This says nothing of the defect AV1NVEncEncodeQP works around")
+				}
+				t.Skip("the driver cut no packet short, some holding several pictures: the defect AV1NVEncEncodeQP works around does not show with this driver " +
+					"and this ffmpeg (ffmpeg/README.md, The packets av1_nvenc cuts short, says what to remove once it is gone everywhere)")
 			}
 			if len(commands) != 2 || len(said) != 1 {
 				t.Errorf("want two encodes and one line, got %d and %q", len(commands), said)
 			}
 		})
+	}
+}
+
+// av1PacketOfSeveralPictures tells whether a packet of a Matroska file holds more than one picture, as those of an
+// encode with B-frames do.
+func av1PacketOfSeveralPictures(t *testing.T, path string) (several bool) {
+	t.Helper()
+	file, err := openMatroska(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.close()
+	for {
+		id, body, err := file.next()
+		if err == io.EOF {
+			return
+		}
+		if err == nil && id == mkvCluster {
+			err = eachMatroskaFrame(body, func(_ uint32, _ []byte, block *matroskaBlock, _ func([]byte) []byte) error {
+				if block == nil {
+					return nil
+				}
+				units, err := cutAV1Units(block.frame)
+				pictures := 0
+				for _, unit := range units {
+					if unit.obuType == obuFrame || unit.obuType == obuFrameHeader {
+						pictures++
+					}
+				}
+				several = several || pictures > 1
+				return err
+			})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }

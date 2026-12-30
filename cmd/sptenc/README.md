@@ -252,14 +252,15 @@ A new property to compare goes in `concatSameDeclarations`, with a run showing w
 3. **HDR side data that can not be read**: the mastering display, the light level or the Dolby Vision record.
 4. **Dolby Vision without an HDR10 base layer** (compatibility 0; profile 5, told by its RPU where the file holds no record).
 5. **A light level to measure on pictures that can not be read exactly** (see [below](#the-content-light-level)).
-6. **An encoder outside `hdrStaticEncoders`.** `libx265`, `hevc_nvenc` and `libsvtav1` were measured keeping the mastering display and the light level in the bitstream of every keyframe ([figures](../../BENCHMARKS.md#static-metadata-through-the-encoders)). `av1_nvenc` writes them in the container alone, ffmpeg hands them to neither VideoToolbox nor D3D12VA, and the VA-API ones were not measured.
+6. **An encoder outside `hdrStaticEncoders`.** `libx265`, `hevc_nvenc`, `hevc_d3d12va`, `libsvtav1` and `av1_nvenc` were measured holding the mastering display and the light level in the bitstream of every keyframe ([figures](../../BENCHMARKS.md#static-metadata-through-the-encoders)), those of the hardware ones [written by sptenc](../../ffmpeg/README.md#the-static-metadata-of-the-hardware-encoders). `hevc_videotoolbox`, `hevc_vaapi` and `av1_vaapi` get the same writing, and none of their files was read: it depends on how each cuts its stream into packets. On a machine that has one, `go test -count=1 -v -run TestHardwareEncodersKeepHDRStaticMetadata ./ffmpeg` reads them: **an encoder it passes on, run and not skipped, joins the list**, and the texts naming the list follow. The encoder functions need no change.
+   With `libsvtav1` and `av1_nvenc`, a mastering display declared in part is left out of the output, with a line before anything long (`leaveOutMasteringDisplay`): an AV1 stream has no way to say that the rest is missing, and the zeros `libsvtav1` writes there are primaries at 0,0.
 7. **An SDR model forced on it.**
 
 Nothing more is read of an SDR source, and an HDR model forced on it is refused. A forced model sptenc does not know is told apart by libvmaf itself (`vmafModelIsHDR`), not by its name: only libvmaf knows which pictures a model takes. An ffmpeg that can not run the HDR models is refused with what it lacks.
 
 **What the output carries:**
 
-- **The mastering display and the light level**, which ffmpeg passes from the source to the encoders. A mastering display is never invented.
+- **The mastering display and the light level**, which ffmpeg passes from the source to `libx265` and `libsvtav1`, and sptenc writes in the encodes of the hardware encoders. A mastering display is never invented.
 - **Dolby Vision and HDR10+** where they [can be kept](#carrying-dynamic-metadata). Where not, the output is HDR10: one warning names what is dropped, the enhancement layer too when the source declares one, and the tag `sptenc_hdr_dynamic_metadata_dropped` names Dolby Vision, HDR10+ or both.
 
 `verifyHDRMetadata` compares the output with the source at the end: what its container declares and the metadata [of every keyframe](../../ffmpeg/README.md#reading-hdr-side-data-and-packets). Every keyframe, because the segments are encoded one by one and an encoder can lose the metadata in some of them only. The colours are compared by `verifyColorMetadata`, as for an SDR source, in the container and on the first keyframe: the matrix, the transfer and the primaries with the source's, the range with the encodes', a full range source coming out limited.
@@ -293,7 +294,7 @@ What is measured, and in integers, is in the package doc of `lightlevel`. Here:
 - **A file is measured by the ffmpeg writing its master**, which decodes every frame already and writes them a second time, [as decoded](../../ffmpeg/README.md#raw-frames). A decode of its own would cost more ([figures](../../BENCHMARKS.md#measured-content-light-levels)).
 - **The segments of a directory are decoded one by one before the search** (`liveMeasureSegmentsLightLevel`), the largest of each value kept. That decode counts their frames too.
 - **The measure must have seen every frame counted**, or the run fails.
-- **It is declared on every encode** by ffmpeg's `-content_light` option (`pipeline.EncoderAdapter.ContentLight`), which the three encoders a PQ source is taken with accept. An ffmpeg without it, before 9.0, is refused before anything long (`checkContentLightOption`).
+- **It is declared on every encode** by ffmpeg's `-content_light` option (`pipeline.EncoderAdapter.ContentLight`), and by sptenc's own writing on the keyframes of the hardware encoders. An ffmpeg without it, before 9.0, is refused before anything long (`checkContentLightOption`).
 - **Pictures that can not be read exactly are refused**, not left without a value: float samples, a pixel format ffmpeg changes when it writes planes, an unknown matrix or chroma location. The user can declare a light level in the file.
 - **The tag `sptenc_hdr_content_light_level` names the method, not the values**: the container and the bitstream hold those, and a tag could contradict them.
 

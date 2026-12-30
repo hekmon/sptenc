@@ -77,7 +77,7 @@ func trialFFmpeg(spec string) {
 // scenes are detected or the frames of the segments decoded; a failure that may pass is said, tried again
 // after a wait, and the run goes on once it has. One that lasts, or three, refuse the run there, with ffmpeg's words and what to do about a cause they name, and it
 // leaves nothing: no output, no statistics, no temporary directory. The trial of a PQ source is the encode of one, NVENC
-// without its lookahead. A source refused for what it is, an HLG one or an odd size, is refused before.
+// with its lookahead, as for any other. A source refused for what it is, an HLG one or an odd size, is refused before.
 // The size is that after the crop and the rotation of the container, but for the turned segments NVENC is given from
 // NVDEC, which stay as they are coded. An ffmpeg without FFV1 can not try: a file, which needs it for its master, is
 // refused, as are the segments that get masters, and those encoded as they are go on, with a line saying so.
@@ -196,8 +196,8 @@ func TestEncodeTrialInARun(t *testing.T) {
 						t.Errorf("want %q, in %s, got\n%s", want, work, line)
 					}
 				}
-				if tc.hdr && strings.Contains(log, "-rc-lookahead") {
-					t.Errorf("want a PQ source tried without a lookahead, got\n%s", log)
+				if tc.hdr && !strings.Contains(log, " -rc-lookahead 32 ") {
+					t.Errorf("want a PQ source tried with a lookahead of 32, got\n%s", log)
 				}
 				if !tc.refused {
 					return

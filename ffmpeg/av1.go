@@ -241,6 +241,9 @@ type AV1SVTAV1EncodeQPConfig struct {
 	// input carries: ffmpeg's -content_light input option (9.0 and newer), which the decoder gives
 	// every frame and the encoder writes in its stream and its container (see ContentLightOption).
 	ContentLight *LightLevel
+	// NoMastering leaves the mastering display of the input out of the encode, its stream and its
+	// container (see noMasteringFilter): for one declared in part, which AV1 has no way to say.
+	NoMastering bool
 	// Output
 	Preset       int    // 1 (slowest, best compression) to 13 (fastest), if unset it will be set automatically to AV1SVTAV1PresetDefault
 	Quantization int    // AV1Lossless is rejected: SVT-AV1 has no lossless mode
@@ -296,7 +299,7 @@ func AV1SVTAV1EncodeQP(ctx context.Context, config AV1SVTAV1EncodeQPConfig) (err
 	args = append(args,
 		"-i", config.Input,
 		"-map", "0:V:0", // the video alone: see HEVCLibx265EncodeQP
-		"-vf", encodeTimestamps(config.FromZero), // every frame once on the frame grid: see encodeTimestamps
+		"-vf", encodeTimestamps(config.FromZero)+noMasteringFilter(config.NoMastering), // every frame once on the frame grid: see encodeTimestamps
 		"-c:v", "libsvtav1",
 		"-pix_fmt", "yuv420p10le", // force 10-bit output (wrapper only supports yuv420p/yuv420p10le anyway)
 		"-preset", strconv.Itoa(config.Preset),
@@ -371,7 +374,8 @@ func AV1SVTAV1EncodeQP(ctx context.Context, config AV1SVTAV1EncodeQPConfig) (err
 		err = fmt.Errorf("error during %s execution: %w\n%s", FFMPEGBinary, err, getPrintableCMDLine(FFMPEGBinary, args))
 		return
 	}
-	return
+	// // the sequence header of the stream, in the track
+	return correctAV1TrackHeader(config.Output, config.RuntimeError)
 }
 
 /*
@@ -397,20 +401,32 @@ const (
 	AV1NVEncQPMax = 255
 )
 
+// noMasteringFilter gives what follows the first filter of a chain for the encoder to be given no mastering
+// display: ffmpeg's sidedata filter takes it off every frame, and the container then declares none either (read back with
+// libsvtav1 and av1_nvenc, ffmpeg 9.0.2 and its master build of 2026-12). Empty where it is kept.
+func noMasteringFilter(without bool) string {
+	if !without {
+		return ""
+	}
+	return ",sidedata=mode=delete:type=MASTERING_DISPLAY_METADATA"
+}
+
 // AV1NVEncEncodeQPConfig holds the configuration for AV1 encoding using NVIDIA NVENC.
 type AV1NVEncEncodeQPConfig struct {
 	// Input
 	Input  string
 	Device int // NVIDIA GPU index, see CUDADefaultDevice
-	// PQ tells that the input is coded with the PQ transfer (smpte2084): it is then encoded
-	// without a lookahead, every other input with one, as HEVC NVENC. As there, the transfer the
-	// probe of the input reads also counts, and a failed probe leaves PQ alone to say it (see
-	// HEVCNVEncEncodeQPConfig and HEVCNVEncEncodeQP).
-	PQ bool
+	// ContentLight, when not nil, is the content light level the encode declares, in place of any its
+	// input carries: ffmpeg's -content_light input option (9.0 and newer), for its container (see
+	// ContentLightOption), and what sptenc writes in its stream.
+	ContentLight *LightLevel
+	// NoMastering leaves the mastering display of the input out of the encode, as
+	// AV1SVTAV1EncodeQPConfig's.
+	NoMastering bool
 	// Output
 	Preset       NVEncEncodingPreset // shared with HEVC NVENC, if unset it will be set automatically to NVEncPresetP4
 	Quantization int                 // AV1Lossless is rejected: NVENC AV1 lossless bit-exactness unverified
-	Output       string              // .mkv (Matroska) file recommended: the most permissive container for stream copy
+	Output       string              // .mkv or .webm (Matroska) file: the only ones taken where there is static HDR metadata to write (see ErrHDRStaticLeftOut)
 	// FromZero numbers the frames from 0 (frameIndexTimestampsFromZero), not from the tick the
 	// first one rounds to (frameIndexTimestamps): the encode starts at 0 wherever its input's video
 	// starts. sptenc's pipeline sets it.
@@ -453,7 +469,21 @@ type AV1NVEncEncodeQPConfig struct {
 //
 // Without B-frames, a file is larger. And not from a QP known in advance: how much a packet holds is
 // the content's to say, and the encoder's, which chooses its B-frames.
+//
+// The mastering display and the light level of an HDR input are written in the file once ffmpeg has made it, which
+// limits the output and adds errors: see ErrHDRStaticLeftOut.
 func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err error) {
+	// The mastering display and the light level the encode kept is to hold: read and checked before the first one is made
+	var static *hdrStatic
+	planned := false
+	plan := func(video *FFProbeBinaryStream) (err error) {
+		if !planned {
+			planned = true
+			static, err = planHDRStatic(ctx, hdrStaticEncode{Input: config.Input, Video: video, ContentLight: config.ContentLight,
+				Output: config.Output, Codec: CodecVideoAV1, NoMastering: config.NoMastering, Debug: config.Debug, RuntimeError: config.RuntimeError})
+		}
+		return
+	}
 	// The lines ffmpeg writes from the one telling of a cut packet on are kept until the encode ends:
 	// they are no error of the file that replaces it.
 	encode := func(noBFrames bool) (held []error, err error) {
@@ -471,7 +501,7 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 				config.RuntimeError(err)
 			}
 		}
-		err = av1NVEncEncodeQP(ctx, once, noBFrames)
+		err = av1NVEncEncodeQP(ctx, once, noBFrames, plan)
 		return
 	}
 	say := func(lines ...error) {
@@ -483,6 +513,9 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 	}
 	held, err := encode(false)
 	if len(held) == 0 {
+		if err == nil {
+			err = static.write(ctx) // in every keyframe: DO NOT REMOVE (see planHDRStatic)
+		}
 		return
 	}
 	if ctx.Err() != nil {
@@ -505,9 +538,9 @@ func AV1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig) (err e
 		err = errors.New("a packet is cut short again")
 	}
 	if err != nil {
-		err = fmt.Errorf("without B-frames, a packet being cut short with them: %w", err)
+		return fmt.Errorf("without B-frames, a packet being cut short with them: %w", err)
 	}
-	return
+	return static.write(ctx) // of this encode too: DO NOT REMOVE (see planHDRStatic)
 }
 
 // av1NVEncPacketCut tells whether a line of ffmpeg's errors is that of an AV1 packet shorter than what
@@ -524,8 +557,9 @@ func av1NVEncPacketCut(line string) bool {
 	return strings.Contains(line, "Error when reformatting data of a packet")
 }
 
-// av1NVEncEncodeQP is one encode of AV1NVEncEncodeQP, with the B-frames the encoder chooses or without.
-func av1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig, noBFrames bool) (err error) {
+// av1NVEncEncodeQP is one encode of AV1NVEncEncodeQP, with the B-frames the encoder chooses or without. plan is given the
+// video of the input as ffprobe reads it, nil when it could not, before ffmpeg starts, and its error ends the encode.
+func av1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig, noBFrames bool, plan func(video *FFProbeBinaryStream) error) (err error) {
 	// Validate inputs
 	if config.Input == "" {
 		return errors.New("input path cannot be empty")
@@ -550,20 +584,19 @@ func av1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig, noBFra
 	default:
 		return fmt.Errorf("invalid preset: %q", preset)
 	}
-	// Auto-detect NVDEC compatibility from input codec, and whether the input is PQ, which config.PQ
-	// may say already: either one is enough to go without a lookahead (see the lookahead below)
+	if err = validContentLight(config.ContentLight); err != nil {
+		return
+	}
+	// Auto-detect NVDEC compatibility from input codec
 	// The same probe gives the chroma location of the input (see the bitstream filter below)
 	nvdec := false
 	pixFmt := ""
-	pq := config.PQ
 	chromaLocation := ""
+	var video *FFProbeBinaryStream // nil when the probe fails
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
-		if video := stats.VideoTrackSkippingCovers(); video != nil {
+		if video = stats.VideoTrackSkippingCovers(); video != nil {
 			nvdec = keepsOnGPU(ctx, HWDecoderConfig{NVDec: true}, config.Input, video, config.Debug, config.RuntimeError)
 			pixFmt = video.PixFmt
-			if video.ColorTransfer == nvEncPQTransfer {
-				pq = true
-			}
 			chromaLocation = EncodeChromaLocation(video)
 		}
 	} else if config.RuntimeError != nil {
@@ -585,13 +618,16 @@ func av1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig, noBFra
 			"-hwaccel_device", "nv",
 		)
 	}
+	if config.ContentLight != nil { // the light level declared: see ContentLightOption
+		args = append(args, "-content_light", ContentLightOption(*config.ContentLight))
+	}
 	args = append(args, "-i", config.Input)
 	if nvdec {
-		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",scale_cuda=format=p010le") // convert to 10bits if necessary while staying on CUDA device between nvdec and nvenc
+		args = append(args, "-vf", encodeTimestamps(config.FromZero)+noMasteringFilter(config.NoMastering)+",scale_cuda=format=p010le") // convert to 10bits if necessary while staying on CUDA device between nvdec and nvenc
 	} else if !scaleCUDATakes(pixFmt) {
-		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",format=p010le,hwupload") // converted on the CPU, what is uploaded being what nvenc takes (see scaleCUDATakes)
+		args = append(args, "-vf", encodeTimestamps(config.FromZero)+noMasteringFilter(config.NoMastering)+",format=p010le,hwupload") // converted on the CPU, what is uploaded being what nvenc takes (see scaleCUDATakes)
 	} else {
-		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",hwupload,scale_cuda=format=p010le") // perform the 10bits conversion in CUDA for performance (as we are going to use nvenc)
+		args = append(args, "-vf", encodeTimestamps(config.FromZero)+noMasteringFilter(config.NoMastering)+",hwupload,scale_cuda=format=p010le") // perform the 10bits conversion in CUDA for performance (as we are going to use nvenc)
 	}
 	//// flux selection
 	args = append(args,
@@ -614,15 +650,10 @@ func av1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig, noBFra
 		"-spatial-aq", strconv.Itoa(nvEncSpatialAQ),
 		"-temporal-aq", strconv.Itoa(nvEncTemporalAQ),
 	)
-	// The lookahead for every input but a PQ one, as for HEVC NVENC (see HEVCNVEncEncodeQP, which
-	// gives the reasons, the measurements and when the exception goes). Measured on av1_nvenc on
-	// two animated excerpts alone: without it their outputs came out 0.3% and 0.4% smaller at the
-	// default profile (BENCHMARKS.md, NVENC lookahead). A PQ input goes without it by the rule of
-	// the two NVENC encoders, though encode refuses av1_nvenc for every PQ source: it writes
-	// neither a mastering display nor a light level, the defect's subject, into its stream.
-	if !pq {
-		args = append(args, "-rc-lookahead", strconv.Itoa(nvEncLookahead))
-	}
+	// The lookahead, as for HEVC NVENC (see HEVCNVEncEncodeQP, which gives the reasons and the
+	// measurements). Measured on av1_nvenc on two animated excerpts alone: without it their outputs
+	// came out 0.3% and 0.4% smaller at the default profile (BENCHMARKS.md, NVENC lookahead).
+	args = append(args, "-rc-lookahead", strconv.Itoa(nvEncLookahead))
 	// Only for an encode made again (see AV1NVEncEncodeQP, WHY ONLY THEN)
 	if noBFrames {
 		args = append(args, "-bf", "0")
@@ -644,6 +675,10 @@ func av1NVEncEncodeQP(ctx context.Context, config AV1NVEncEncodeQPConfig, noBFra
 	// Prepare command
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Encode with: %s", getPrintableCMDLine(FFMPEGBinary, args)))
+	}
+	// The mastering display and the light level the encode is to hold
+	if err = plan(video); err != nil {
+		return
 	}
 	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
 	// Prepare output handling
@@ -719,9 +754,13 @@ type AV1VAAPIEncodeQPConfig struct {
 	// Input
 	Input  string
 	Device string // DRM render node, if unset it will be set automatically to VAAPIDefaultDevice
+	// ContentLight, when not nil, is the content light level the encode declares, in place of any its
+	// input carries: ffmpeg's -content_light input option (9.0 and newer), for its container (see
+	// ContentLightOption), and what sptenc writes in its stream.
+	ContentLight *LightLevel
 	// Output
 	Quantization int    // AV1Lossless is rejected: av1_vaapi has no lossless mode
-	Output       string // .mkv (Matroska) file recommended: the most permissive container for stream copy
+	Output       string // .mkv or .webm (Matroska) file: the only ones taken where there is static HDR metadata to write (see ErrHDRStaticLeftOut)
 	// FromZero numbers the frames from 0 (frameIndexTimestampsFromZero), not from the tick the
 	// first one rounds to (frameIndexTimestamps): the encode starts at 0 wherever its input's video
 	// starts. sptenc's pipeline sets it.
@@ -738,6 +777,8 @@ type AV1VAAPIEncodeQPConfig struct {
 // WARNING: currently untested
 // A gray input in limited range is encoded as full range pictures, wrongly: give its master (see
 // LimitedGrayToMasterFilter, WHO APPLIES IT).
+// The mastering display and the light level of an HDR input are written in the file once ffmpeg has made it, which
+// limits the output and adds errors: see ErrHDRStaticLeftOut.
 func AV1VAAPIEncodeQP(ctx context.Context, config AV1VAAPIEncodeQPConfig) (err error) {
 	// Validate inputs
 	if config.Input == "" {
@@ -755,12 +796,16 @@ func AV1VAAPIEncodeQP(ctx context.Context, config AV1VAAPIEncodeQPConfig) (err e
 	if config.Device == "" {
 		config.Device = VAAPIDefaultDevice
 	}
+	if err = validContentLight(config.ContentLight); err != nil {
+		return
+	}
 	// Auto-detect VA-API decode compatibility from input codec
 	// The same probe gives the chroma location of the input (see the bitstream filter below)
 	vaapidec := false
 	chromaLocation := ""
+	var video *FFProbeBinaryStream // nil when the probe fails
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
-		if video := stats.VideoTrackSkippingCovers(); video != nil {
+		if video = stats.VideoTrackSkippingCovers(); video != nil {
 			vaapidec = keepsOnGPU(ctx, HWDecoderConfig{VAAPIDec: true}, config.Input, video, config.Debug, config.RuntimeError)
 			chromaLocation = EncodeChromaLocation(video)
 		}
@@ -785,6 +830,9 @@ func AV1VAAPIEncodeQP(ctx context.Context, config AV1VAAPIEncodeQPConfig) (err e
 			"-init_hw_device", "vaapi=va:"+config.Device,
 			"-filter_hw_device", "va",
 		)
+	}
+	if config.ContentLight != nil { // the light level declared: see ContentLightOption
+		args = append(args, "-content_light", ContentLightOption(*config.ContentLight))
 	}
 	args = append(args, "-i", config.Input)
 	if vaapidec {
@@ -823,6 +871,12 @@ func AV1VAAPIEncodeQP(ctx context.Context, config AV1VAAPIEncodeQPConfig) (err e
 	// Prepare command
 	if config.Debug != nil {
 		config.Debug(fmt.Sprintf("Encode with: %s", getPrintableCMDLine(FFMPEGBinary, args)))
+	}
+	// The mastering display and the light level the encode is to hold, read and checked before it is made
+	static, err := planHDRStatic(ctx, hdrStaticEncode{Input: config.Input, Video: video, ContentLight: config.ContentLight,
+		Output: config.Output, Codec: CodecVideoAV1, Debug: config.Debug, RuntimeError: config.RuntimeError})
+	if err != nil {
+		return
 	}
 	cmd := childprocess.CommandContext(ctx, FFMPEGBinary, args...)
 	// Prepare output handling
@@ -863,7 +917,8 @@ func AV1VAAPIEncodeQP(ctx context.Context, config AV1VAAPIEncodeQPConfig) (err e
 		err = fmt.Errorf("error during %s execution: %w\n%s", FFMPEGBinary, err, getPrintableCMDLine(FFMPEGBinary, args))
 		return
 	}
-	return
+	//// the mastering display and the light level, in every keyframe: DO NOT REMOVE (see planHDRStatic)
+	return static.write(ctx)
 }
 
 /*

@@ -693,8 +693,8 @@ type KeyframesHDRSideDataConfig struct {
 // Each segment of an encode is encoded on its own, and an encoder can carry the metadata into some
 // segments and not into others: hevc_nvenc given a lookahead of 32 frames wrote a mastering display
 // and a light level of zeros on the keyframes it encoded in the last 28 frames of a segment, every
-// keyframe of a segment of 28 frames or fewer (see TestNVEncKeepsHDRStaticMetadata), and a reading
-// of the first keyframe alone sees the first segment.
+// keyframe of a segment of 28 frames or fewer (sptenc writes them itself, see ErrHDRStaticLeftOut),
+// and a reading of the first keyframe alone sees the first segment.
 //
 // # WHY THE BITSTREAM, AND NOT DECODED FRAMES
 //

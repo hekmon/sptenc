@@ -40,15 +40,14 @@ type EncoderAdapter struct {
 	// them: the answer of ffmpeg.HEVCD3D12VABFramesProbe on D3D12VAGPUIndex, to be set before Name is read.
 	// Read by that encoder alone.
 	D3D12VANoBFrames bool
-	// SourcePQ tells that the source is coded with the PQ transfer (the first segment of a
-	// pre-split directory standing for every one): the NVENC encoders then run without a lookahead
-	// (see ffmpeg.HEVCNVEncEncodeQP). Read by them alone.
-	SourcePQ bool
 	// ContentLight is the light level every encode declares (see
 	// ffmpeg.HEVCLibx265EncodeQPConfig.ContentLight): the one measured on a PQ source declaring
-	// none, nil to leave the encoders what their input declares. Read by libx265, hevc_nvenc and
-	// libsvtav1, the encoders a PQ source is taken with.
+	// none, nil to leave the encoders what their input declares. Read by every encoder but
+	// libaom-av1, which the CLI does not offer.
 	ContentLight *ffmpeg.LightLevel
+	// NoMastering leaves the mastering display of the source out of every encode (see
+	// ffmpeg.AV1SVTAV1EncodeQPConfig.NoMastering). Read by libsvtav1 and av1_nvenc alone.
+	NoMastering bool
 	// SegmentsGrayRange is the range of the segments when they are gray (see ffmpeg.ReadGrayRange), read
 	// once for all of them. Empty, every VMAF pass on a gray segment may read its first frame again. The
 	// encoders do not read it: they take gray pictures as full range ones.
@@ -124,7 +123,6 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 			Input:             input,
 			Device:            e.NVIDIAGPUIndex,
 			ContentLight:      e.ContentLight,
-			PQ:                e.SourcePQ,
 			Preset:            ffmpeg.NVEncPresetP7,
 			Quantization:      qp,
 			Output:            output,
@@ -138,6 +136,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 		err = ffmpeg.HEVCVAAPIEncodeQP(ctx, ffmpeg.HEVCVAAPIEncodeQPConfig{
 			Input:             input,
 			Device:            e.VAAPIRendererPath,
+			ContentLight:      e.ContentLight,
 			Quantization:      qp,
 			Output:            output,
 			FromZero:          true,
@@ -150,6 +149,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 		err = ffmpeg.HEVCD3D12VAEncodeQP(ctx, ffmpeg.HEVCD3D12VAEncodeQPConfig{
 			Input:             input,
 			Device:            e.D3D12VAGPUIndex,
+			ContentLight:      e.ContentLight,
 			NoBFrames:         e.D3D12VANoBFrames,
 			Quantization:      qp,
 			Output:            output,
@@ -162,6 +162,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 	case ffmpeg.HEVCEncoderVideoToolbox:
 		err = ffmpeg.HEVCVideoToolboxEncodeQP(ctx, ffmpeg.HEVCVideoToolboxEncodeQPConfig{
 			Input:             input,
+			ContentLight:      e.ContentLight,
 			Quantization:      qp,
 			Output:            output,
 			FromZero:          true,
@@ -187,6 +188,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 		err = ffmpeg.AV1SVTAV1EncodeQP(ctx, ffmpeg.AV1SVTAV1EncodeQPConfig{
 			Input:             input,
 			ContentLight:      e.ContentLight,
+			NoMastering:       e.NoMastering,
 			Preset:            ffmpeg.AV1SVTAV1PresetDefault,
 			Quantization:      qp,
 			Output:            output,
@@ -200,7 +202,8 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 		err = ffmpeg.AV1NVEncEncodeQP(ctx, ffmpeg.AV1NVEncEncodeQPConfig{
 			Input:             input,
 			Device:            e.NVIDIAGPUIndex,
-			PQ:                e.SourcePQ,
+			ContentLight:      e.ContentLight,
+			NoMastering:       e.NoMastering,
 			Preset:            ffmpeg.NVEncPresetP7,
 			Quantization:      qp,
 			Output:            output,
@@ -214,6 +217,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 		err = ffmpeg.AV1VAAPIEncodeQP(ctx, ffmpeg.AV1VAAPIEncodeQPConfig{
 			Input:             input,
 			Device:            e.VAAPIRendererPath,
+			ContentLight:      e.ContentLight,
 			Quantization:      qp,
 			Output:            output,
 			FromZero:          true,
@@ -233,7 +237,7 @@ func (e *EncoderAdapter) Encode(ctx context.Context, input, output string, qp in
 
 // Trial tells whether the encoder of the adapter works on this machine on pictures of a size and a frame rate
 // (ffmpeg.EncodeTrial): two black ones go through Encode, with every argument the fields of the adapter give, at
-// the middle of its QP range. SourcePQ is to be set before; ContentLight need not be, being measured on a PQ source
+// the middle of its QP range. ContentLight need not be set before, being measured on a PQ source
 // later than the answer is wanted. For every encoder but hevc_d3d12va, whose ffmpeg.HEVCD3D12VABFramesProbe tells
 // it too, and D3D12VANoBFrames with it. dir is a directory for its files, which it removes. waiting, if not nil, is
 // called before each wait for another try, with what failed.

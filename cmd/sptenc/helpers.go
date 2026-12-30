@@ -150,6 +150,9 @@ type hdrSource struct {
 	// does not carry (see planDynamicMetadata); false for a pre-split directory, whose packets are
 	// not read.
 	hdr10PlusSuffix bool
+	// masteringLeftOut is the warning of a mastering display declared in part, which an output in AV1 goes
+	// without (see leaveOutMasteringDisplay), empty for any other source.
+	masteringLeftOut string
 	// light is what encode does with the content light level of a PQ source (see planLightLevel):
 	// the one it declares kept, or one measured on its pictures.
 	light lightLevelPlan
@@ -264,6 +267,7 @@ func checkHDRSource(ctx context.Context, stream *ffmpeg.FFProbeBinaryStream, wha
 	if err = hdrStaticMetadataRefusal(what, encoder, source.sideData, source.light.measure); err != nil {
 		return hdrSource{}, err
 	}
+	source.leaveOutMasteringDisplay(what, encoder)
 	if forced.Description() != "" && !forced.IsHDR() {
 		err = fmt.Errorf("the VMAF model %s forced by --%s is an SDR model, whose scores on HDR pictures are not meaningful, and %s declares %s: an HDR model scores it (%s for its height)",
 			forced, vmafModelFlagName, what, describeHDRTransfer(stream.ColorTransfer), ffmpeg.SelectVMAFModel(stream.Height, true))
@@ -311,36 +315,29 @@ func hdrSideDataRefusal(what, where string, err error) error {
 }
 
 // hdrStaticEncoders are the encoders keeping in every segment the mastering display and the light
-// level of a PQ source, written in their stream from the frames they are given, with sptenc's own
-// arguments (no option of theirs asks for it):
-//   - libx265 (an SEI) and libsvtav1 (a metadata OBU): measured with ffmpeg's master build of
-//     2026-12 (N-130592), encode run whole on a PQ FFV1 clip of two scenes declaring both, the
-//     stream copied out of the output read frame by frame, its two keyframes carrying both. One
-//     source, two segments.
-//   - hevc_nvenc (an SEI), which encodes a PQ input without a lookahead (encode tells it the source
-//     is PQ, pipeline.EncoderAdapter.SourcePQ; see ffmpeg.HEVCNVEncEncodeQP): every keyframe of PQ
-//     clips of 1, 2, 12, 28, 29, 40 and 251 frames (two keyframes, the second on the last frame)
-//     carrying both, from FFV1 (sptenc's masters) and from HEVC decoded by NVDEC (the segments of a
-//     pre-split directory) at 1, 12 and 28 frames, with ffmpeg 9.0.2 and its master build of
-//     2026-12 (ffmpeg.TestNVEncKeepsHDRStaticMetadata, an RTX 5090, driver 621.47); and encode run
-//     whole on a PQ clip of segments of 1, 12 and 40 frames, the end check silent
-//     (TestEncodeHDRNVEnc, the master build). With a lookahead of 32 frames, which sptenc gives
-//     every other input, it wrote both as zeros on every keyframe its driver encoded once the end
-//     of the stream was signalled: the first of a segment of 28 frames or fewer, and one in the
-//     last 28 frames of a longer one, both builds, the tests above failing on exactly those (and
-//     TestEncodeHDRNVEnc when encode does not tell the adapter the source is PQ and the encoder
-//     does not read it from its input either). ffmpeg's
-//     nvenc.c hands the driver pointers to local variables of the function sending a frame, which
-//     the call ending the stream zeroes and does not fill (read in 9.0.2 and in the master build,
-//     the same code), and a lookahead has the driver read them after that call; no depth avoided it
-//     (a depth of 1 still zeroed a segment of 1 frame).
-var hdrStaticEncoders = []ffmpeg.Encoder{ffmpeg.HEVCEncoderLibx265, ffmpeg.HEVCEncoderNVEnc, ffmpeg.AV1EncoderSVTAV1}
+// level of a PQ source, with sptenc's own arguments, every keyframe of its encodes having been read:
+//   - libx265 (an SEI) and libsvtav1 (a metadata OBU) write them from the frames they are given.
+//   - hevc_nvenc, av1_nvenc and hevc_d3d12va do not, or not on every keyframe: the ffmpeg functions of
+//     the hardware encoders write them in the file of every encode (see ffmpeg/README.md, The static
+//     metadata of the hardware encoders).
+//
+// What was run for each is in BENCHMARKS.md, Static metadata through the encoders.
+//
+// # WHY NOT EVERY HARDWARE ENCODER
+//
+// The function of each writes them, hevc_videotoolbox's and the VA-API ones included, but no encode of
+// these three was read: what is written depends on how the encoder cuts its stream into packets, which
+// is its own. ffmpeg.TestHardwareEncodersKeepHDRStaticMetadata reads it, for every encoder of the
+// machine it runs on. An encoder it passes on, its part of the test run and not skipped, joins this list.
+var hdrStaticEncoders = []ffmpeg.Encoder{ffmpeg.HEVCEncoderLibx265, ffmpeg.HEVCEncoderNVEnc, ffmpeg.HEVCEncoderD3D12VA,
+	ffmpeg.AV1EncoderSVTAV1, ffmpeg.AV1EncoderNVEnc}
 
 // hdrStaticMetadataRefusal refuses, for a PQ source, an encoder that is not one of
 // hdrStaticEncoders: the output of every PQ source declares a content light level, the source's
 // (data, see ffmpeg.FrameThenStream) or the one measured on its pictures (measured, see
 // planLightLevel), and the mastering display the source declares. nil for an encoder of
-// hdrStaticEncoders.
+// hdrStaticEncoders, those of AV1 included for a mastering display declared in part, which their output
+// goes without (see leaveOutMasteringDisplay).
 //
 // # WHY EVERY PQ SOURCE
 //
@@ -349,23 +346,16 @@ var hdrStaticEncoders = []ffmpeg.Encoder{ffmpeg.HEVCEncoderLibx265, ffmpeg.HEVCE
 // an encoder losing it in some segments leaves a file whose light level changes from a keyframe to
 // the next.
 //
-// # WHY THE OTHER ENCODERS ARE REFUSED
-//
-//   - av1_nvenc writes them in the container alone, not in the AV1 stream (no metadata OBU), which a
-//     player reading the stream does not see: no OBU in encodes of PQ FFV1 clips of 1, 12 and 40
-//     frames declaring both, ffmpeg 9.0.2 and its master build of 2026-12, where the same count
-//     finds them in a libsvtav1 encode.
-//   - hevc_videotoolbox and hevc_d3d12va: ffmpeg does not hand them either (videotoolboxenc.c,
-//     d3d12va_encode_hevc.c and d3d12va_encode.c of ffmpeg 9.0.2 hold no reference to a content
-//     light level nor to a mastering display, read).
-//   - hevc_vaapi and av1_vaapi write them from the side data of the frames they are given
-//     (vaapi_encode_h265.c and vaapi_encode_av1.c of ffmpeg 9.0.2, read), on their keyframes: not
-//     measured keeping them in every segment with sptenc's arguments.
-//   - libaom-av1 (not offered by the CLI): not measured.
-//
 // Rejected: every encoder allowed and the difference warned of at the end, hours of encode for a
 // warning.
 func hdrStaticMetadataRefusal(what string, encoder ffmpeg.Encoder, data ffmpeg.HDRSideData, measured bool) error {
+	names := func(encoders []ffmpeg.Encoder) string {
+		var list []string
+		for _, encoder := range encoders {
+			list = append(list, string(encoder))
+		}
+		return strings.Join(list[:len(list)-1], ", ") + " or " + list[len(list)-1]
+	}
 	if slices.Contains(hdrStaticEncoders, encoder) {
 		return nil
 	}
@@ -385,19 +375,44 @@ func hdrStaticMetadataRefusal(what string, encoder ffmpeg.Encoder, data ffmpeg.H
 	default:
 		carried = "the content light level measured on its pictures"
 	}
-	var does string
-	switch encoder {
-	case ffmpeg.AV1EncoderNVEnc:
-		does = "av1_nvenc writes in the container only, not in the AV1 stream"
-	case ffmpeg.HEVCEncoderVideoToolbox, ffmpeg.HEVCEncoderD3D12VA:
-		does = "ffmpeg does not hand " + string(encoder)
-	case ffmpeg.HEVCEncoderVAAPI, ffmpeg.AV1EncoderVAAPI:
-		does = string(encoder) + " writes from the frames it is given but is not measured to keep in every segment"
-	default:
-		does = string(encoder) + " is not measured to keep in every segment"
+	return fmt.Errorf("%s is coded with the PQ transfer, and its output declares %s on every keyframe, which was never checked on an encode of %s: use %s for this source (MANUAL.md, HDR sources, says how to check another)",
+		what, carried, encoder, names(hdrStaticEncoders))
+}
+
+// leaveOutMasteringDisplay takes the mastering display of a source out of what its output is to declare, when it is
+// declared in part and the encoder is one of AV1, and keeps the warning of it.
+//
+// A source may declare the primaries of its mastering display without its luminances, or the reverse. HEVC
+// tells the missing ones by zeros, out of their range, which ffmpeg reads as not declared. AV1 has no such
+// value: zeros would be primaries at 0,0, or a display of no light. Without a mastering display a player goes by
+// the content light level, which every output declares, and by the pictures.
+func (source *hdrSource) leaveOutMasteringDisplay(what string, encoder ffmpeg.Encoder) {
+	declares, lacks := masteringDisplayInPart(encoder, source.sideData)
+	if declares == "" {
+		return
 	}
-	return fmt.Errorf("%s is coded with the PQ transfer, and its output declares %s on every keyframe, which %s: use %s, %s or %s for this source",
-		what, carried, does, ffmpeg.HEVCEncoderLibx265, ffmpeg.HEVCEncoderNVEnc, ffmpeg.AV1EncoderSVTAV1)
+	source.sideData.MasteringDisplay = nil
+	source.masteringLeftOut = fmt.Sprintf("WARNING: %s declares the %s of its mastering display and not its %s, which an AV1 stream has no way to say: the output declares no mastering display. To keep it, use an HEVC encoder, or declare its %s in the file",
+		what, declares, lacks, lacks)
+}
+
+// masteringDisplayInPart tells of a mastering display that encoder can not declare as data does, in part: what it
+// declares of its primaries and its luminances, and what it lacks. Both empty for one declared whole, for none, and for
+// an HEVC encoder.
+func masteringDisplayInPart(encoder ffmpeg.Encoder, data ffmpeg.HDRSideData) (declares, lacks string) {
+	display := data.MasteringDisplay
+	switch {
+	case !isAV1Encoder(encoder) || display.None() || display.HasPrimaries && display.HasLuminance:
+		return "", ""
+	case display.HasPrimaries:
+		return "primaries", "luminances"
+	}
+	return "luminances", "primaries"
+}
+
+// isAV1Encoder tells the encoders of AV1 from those of HEVC.
+func isAV1Encoder(encoder ffmpeg.Encoder) bool {
+	return slices.Contains([]ffmpeg.Encoder{ffmpeg.AV1EncoderLibaom, ffmpeg.AV1EncoderSVTAV1, ffmpeg.AV1EncoderNVEnc, ffmpeg.AV1EncoderVAAPI}, encoder)
 }
 
 // dynamicMetadataWarning returns the warning of a PQ source carrying dynamic metadata its output
@@ -1426,8 +1441,8 @@ func getSegmentsFromDir(inputDir string) (filePaths []string, err error) {
 //
 // # WHY THE HDR METADATA OF PQ SEGMENTS ARE COMPARED, FROM THEIR FIRST FRAME
 //
-// Each segment is encoded alone, and an encoder writes in its stream the mastering display and the
-// light level of the frames it is given (see hdrStaticEncoders): every encode carries its own
+// Each segment is encoded alone, and its stream declares the mastering display and the light level of
+// the frames the encoder is given (see hdrStaticEncoders): every encode carries its own
 // segment's, while the output's container declares the first encode's, and the end of the run
 // compares the output with the first segment alone (see verifyHDRMetadata). A segment declaring
 // other values would hold them in its part of the output with nothing said; one declaring none
@@ -2455,17 +2470,18 @@ func verifyChromaLocation(bypass io.Writer, outStream *ffmpeg.FFProbeBinaryStrea
 //
 // Copied to a raw stream, the video of the output keeps what its bitstream declares and nothing of
 // its Matroska container, and a decoded frame of the output shows the container's values where its
-// bitstream holds none (see ffmpeg.BitstreamSideData): read from a decoded frame, an av1_nvenc
-// encode, which writes them in the container alone, would pass. The container is read from the side
+// bitstream holds none (see ffmpeg.BitstreamSideData): read from a decoded frame, an encode holding
+// them in its container alone, as av1_nvenc writes it, would pass. The container is read from the side
 // data of the stream alone, the bitstream from the keyframes' own SEI messages or metadata OBUs,
 // and each is compared with the source.
 //
 // # WHY EVERY KEYFRAME
 //
 // The segments are encoded one by one and an encoder can keep the metadata in some and lose it in
-// others: hevc_nvenc given a lookahead of 32 frames wrote it as zeros on the keyframes it encoded in
-// the last 28 frames of a segment, every keyframe of a segment of 28 frames or fewer (see
-// hdrStaticEncoders), which a reading of the first keyframe, the first segment's, does not see.
+// others: hevc_nvenc given a lookahead of 32 frames writes it as zeros on the keyframes it encodes in
+// the last 28 frames of a segment, every keyframe of a segment of 28 frames or fewer (what sptenc
+// writes there itself, see ffmpeg/README.md, The static metadata of the hardware encoders), which a
+// reading of the first keyframe, the first segment's, does not see.
 //
 // # WHY A CANCELLATION IS RETURNED
 //
@@ -2479,8 +2495,8 @@ func verifyChromaLocation(bypass io.Writer, outStream *ffmpeg.FFProbeBinaryStrea
 //
 // A mastering display and a light level of zeros count as none (see ffmpeg.MasteringDisplay.None
 // and ffmpeg.LightLevel.None), but a warning says which one it read: hevc_nvenc given a lookahead
-// wrote a mastering display SEI of zeros, which ffprobe reads as an entry holding no value, and a
-// light level SEI of 0 and 0, where the source declared both (see hdrStaticEncoders); "none" says
+// writes a mastering display SEI of zeros, which ffprobe reads as an entry holding no value, and a
+// light level SEI of 0 and 0, where the source declares both; "none" says
 // the place holds no entry at all.
 func verifyHDRMetadata(ctx context.Context, outputPath string, hdr hdrSource, debug bool) error {
 	if !hdr.pq {

@@ -6,15 +6,16 @@ Why `ffmpeg` runs ffmpeg the way it does: what was chosen, what was rejected, wh
 2. [NVENC](#nvenc)
 3. [VideoToolbox](#videotoolbox)
 4. [D3D12VA](#d3d12va)
-5. [The master](#the-master)
-6. [Frames numbered by their index](#frames-numbered-by-their-index)
-7. [The streams a command reads](#the-streams-a-command-reads)
-8. [Putting segments back together](#putting-segments-back-together)
-9. [The remux](#the-remux)
-10. [VMAF](#vmaf)
-11. [Chroma locations](#chroma-locations)
-12. [Reading HDR side data and packets](#reading-hdr-side-data-and-packets)
-13. [Raw frames](#raw-frames)
+5. [The static metadata of the hardware encoders](#the-static-metadata-of-the-hardware-encoders)
+6. [The master](#the-master)
+7. [Frames numbered by their index](#frames-numbered-by-their-index)
+8. [The streams a command reads](#the-streams-a-command-reads)
+9. [Putting segments back together](#putting-segments-back-together)
+10. [The remux](#the-remux)
+11. [VMAF](#vmaf)
+12. [Chroma locations](#chroma-locations)
+13. [Reading HDR side data and packets](#reading-hdr-side-data-and-packets)
+14. [Raw frames](#raw-frames)
 
 The reasons are kept next to the code they explain, with the measurements behind them. This file gives the decisions and names the function to read.
 
@@ -117,19 +118,16 @@ They do hold banding down, but at a cost on every segment. The CAMBI gate measur
 
 Do not turn it on, nor tune it, without the size *at the gates* on real content. A better score at the same QP proves nothing, since the search moves the QP.
 
-### A lookahead of 32, except on PQ
+### A lookahead of 32
 
-Every input gets `-rc-lookahead 32`, except one coded with the PQ transfer, which gets none.
+Every input gets `-rc-lookahead 32`, whatever it holds. It is one choice for every content: on the animation measured it cost 3% at most; on the live action, all of it PQ, going without cost up to 12% ([figures](../BENCHMARKS.md#nvenc-lookahead)).
 
-**Why the lookahead.** It is one choice for every content. On the animation measured it cost 3% at most; on the live action, going without cost up to 12% ([figures](../BENCHMARKS.md#nvenc-lookahead)).
-
-**Why not on PQ.** With a lookahead, `hevc_nvenc` writes a mastering display and a light level of zeros on the keyframes it encodes in the last 28 frames of a segment. The cause seems to be in ffmpeg's wrapper, which gives the driver the addresses of local variables. This is a workaround and not a setting chosen for PQ, and it costs what the live action above shows, all of it PQ. Until ffmpeg is fixed, a lookahead on a PQ input brings the zeros back, and `TestNVEncKeepsHDRStaticMetadata` fails. How to tell it is fixed, and what to do then, is in the comment of the flag.
-
-**How a PQ input is told.** The caller says it (`PQ`, from `pipeline.EncoderAdapter.SourcePQ`), and the function also reads the transfer from the probe it makes of its input. Either is enough, which can only err towards no lookahead. The probe can fail, so `encode`, which knows its source, says it. `cmd/concurrency-check` does not, and relies on the probe. The histories of QPs do not mix: a PQ run has another VMAF model, whose name is in the file name.
+With a lookahead, `hevc_nvenc` writes a mastering display and a light level of zeros on the last keyframes of a segment. sptenc writes the right ones [itself](#the-static-metadata-of-the-hardware-encoders): **no HDR input gets a lookahead without that writing.**
 
 Rejected:
 
 - **No lookahead for any source**: up to 12% larger on live action.
+- **No lookahead for a PQ source**, whose keyframes are then all right: up to 12% larger, for a defect corrected in about a second for a segment of [half a gigabyte](../BENCHMARKS.md#where-the-values-are-lost).
 - **A setting per kind of content**: one choice for every content.
 - **`-b_qfactor`, `-b_qoffset`, `-init_qpB`**, which change how the QP is spread over the frame types. sptenc finds the QP a user would choose for an encoder with its own settings; it does not retune the encoder. Do not add them.
 
@@ -286,6 +284,92 @@ Limits:
 - B-frames that fail at both tries for another reason than the driver, as a lack of memory that lasts, are turned off for the run all the same. The run says what was seen, and names NVIDIA's drivers for their error alone.
 - ffmpeg leaves the B-frames out by itself on a driver that announces no reference for them (`ff_hw_base_init_gop_structure`), and says it in its verbose log only: the probe passes, and the output has none.
 
+## The static metadata of the hardware encoders
+
+**sptenc writes the mastering display and the content light level of an HDR10 stream into the file of every hardware encode** (`planHDRStatic` and what it returns, `hdrstatic.go`), on every keyframe, before the encode is counted and measured. A player reads them there, as two SEI messages in HEVC and two metadata OBUs in AV1. `libx265` and `libsvtav1` write them; no hardware encoder run here does, or not on every keyframe:
+
+| Encoder | On its keyframes | Why |
+|---|---|---|
+| `hevc_nvenc`, with a lookahead | zeros on the last ones of a segment, all of them up to 28 frames | [ffmpeg's wrapper](#hevc_nvenc-and-its-lookahead) |
+| `av1_nvenc` | nothing | [the driver](#av1_nvenc) |
+| `hevc_d3d12va` | nothing | [ffmpeg hands it none](#hevc_d3d12va-and-hevc_videotoolbox) |
+| `hevc_videotoolbox` | not run, nothing as read | the same |
+| `hevc_vaapi`, `av1_vaapi` | not run, both as read | |
+
+**How it is done:**
+
+- **In the encoder functions**, not in `pipeline` or in `encode`: a program calling `HEVCNVEncEncodeQP` on a PQ file gets no zeros either.
+- **The values are those of the first frame of the input**, or the light level the caller gives (`ContentLight`). A PQ or an HLG input is read for them, and any other whose container declares one of the two. The encode of an input declaring neither is left as ffmpeg made it.
+- **Read and checked before ffmpeg starts, written once it has ended.** An encode that would end in a refusal is not made.
+- **An input that is neither PQ nor HLG never fails for them.** They say nothing of how its pictures are shown, and such an input encoded before anything was written there. What can not be written is left out, the rest written, and a line says it (`ErrHDRStaticLeftOut`), once a run in `encode` for each value, whatever the files it names. For a PQ or an HLG input it is an error: its display reads these values.
+- **For every hardware encoder**, the ones that are right too: the same values in place of theirs change nothing, and no list of versions has to be kept.
+- **What the encoder wrote is replaced**, zeros included. A stream holding both would leave the choice to the player. In HEVC, the two messages are taken out of an SEI unit they share with others, which stay: ffmpeg's `hevc_vaapi` puts the captions of a picture in that unit (`ff_cbs_sei_add_message`, read in 9.0.2).
+- **The Matroska file is read by sptenc and written beside, then renamed** (`matroska.go`). It is read back first: every block must be the same less the units added. Whatever the code does not know is refused, never guessed: lacing, several tracks, an element of unknown size, a keyframe without its headers or that the container does not flag as one, a cluster whose checksum is wrong. The encode of a PQ or an HLG input then fails and its file is removed. The rewritten file has no index (`Cues`): the encode is only read whole.
+- **The renaming is tried again for up to 10 seconds on Windows** (`RenameFile`), which refuses it while another program has the file open. An antivirus or an indexer opens a file just closed, and a search renames one for each of its encodes.
+- **Where there is something to write, the output is a Matroska file** (`.mkv`, or `.webm` in AV1). Any other is refused.
+- **A mastering display declared in part** (its primaries without its luminances, or the reverse) can be said in HEVC, by zeros in the place of what is missing, which is what `libx265` writes and what ffmpeg reads as not declared. It can not be in AV1, where zeros are values: the functions of the hardware AV1 encoders refuse it for a PQ or an HLG input, and leave it out for another. `NoMastering`, which `encode` sets, has `av1_nvenc` encode such an input without it: ffmpeg's `sidedata` filter takes it off the frames, so that the container declares none either. `libsvtav1`, which writes its metadata by itself, has the same setting: left to it, the luminances alone come with primaries at 0,0, and the primaries alone are in the container and not in the stream.
+
+Rejected:
+
+- **An option or a bitstream filter of ffmpeg**: none writes them (read in 9.0.2 and in the master branch of 2026-12).
+- **Through a raw stream** muxed again: it loses the timestamps, which the check of a merge holds to the frame.
+- **At the end, on the output**: a file of tens of gigabytes would be written twice, and the programs importing the functions would get nothing.
+
+**An encoder no one has run joins those `encode` takes a PQ source with** (`hdrStaticEncoders`, `cmd/sptenc/helpers.go`) once this passes on a machine that has it, its part run and not skipped:
+
+```bash
+go test -count=1 -v -run TestHardwareEncodersKeepHDRStaticMetadata ./ffmpeg
+```
+
+It encodes clips of 1 to 300 frames with every encoder of the machine, with and without sptenc's writing, and reads every keyframe. It says which encoders are right by themselves.
+
+### Are these defects still there?
+
+One command for all, without sptenc. `ENCODER` is given in each section:
+
+```bash
+ffmpeg -mastering_display "G(13000,34000)B(7400,3100)R(33900,16100)WP(15600,16400)L(12340000,37)" -content_light 1234,321 \
+  -f lavfi -i "testsrc2=size=640x360:rate=24:duration=0.5,format=p010le" \
+  -c:v ENCODER -bsf:v trace_headers -f null - 2>&1 | grep -E "max_c|mastering_lum|luminance_m|video:"
+```
+
+On Windows, on one line, `findstr "max_c mastering_lum luminance_m video:"` in place of the `grep`.
+
+- **Still there**: `= 0` at the end of each line above the one holding `video:`, or no line but that one.
+- **Gone**: `max_content_light_level … = 1234`, `max_display_mastering_luminance … = 12340000` and `min_… = 37` in HEVC; `max_cll … = 1234`, `luminance_max … = 315904` and `luminance_min … = 61` in AV1. `libx265` and `libsvtav1` in place of `ENCODER` show these answers today.
+- **No line holding `video:`** says nothing: the encode failed. ffmpeg 9.0 at least is needed, for the two options.
+
+Then the test above, on every length: "the encoder alone" is skipped with a line saying so for an encoder that is right everywhere.
+
+**What to remove once one is gone**, for the oldest ffmpeg and driver sptenc is to run with, not only the machine at hand. Leaving it costs a rewriting of each PQ encode and nothing else.
+
+- **For one encoder**: in its function, the call of `planHDRStatic` and the writing at the end (`static.write(ctx)`), what its comments say of `ErrHDRStaticLeftOut`, then its line in the table and its section here. Its keyframes are still read by the test, whose part "the encoder alone" is then skipped with a line saying that sptenc no longer writes in its files.
+- **With the last one**: `hdrstatic.go` and its test, the rewriting in `matroska.go` (from `matroskaRewrite` on) and its tests, and what `encode` prints of it (`warnLeftOut`). `RenameFile` stays, `encode` naming its output with it, and so does what `av1trackheader.go` reads with. The compiler names what the other files, tests included, still use of the rest, and `grep -rn "planHDRStatic\|ErrHDRStaticLeftOut" .` the comments left.
+
+### `hevc_nvenc` and its lookahead
+
+`ENCODER` is `hevc_nvenc -rc-lookahead 32`: zeros today; `hevc_nvenc` alone shows the right values.
+
+**Where the defect is.** In ffmpeg's `libavcodec/nvenc.c`. `nvenc_send_frame` keeps the two metadata in variables of its own, and `nvenc_set_mastering_display_data` gives the driver their addresses with the picture. With a lookahead the driver holds the picture and reads the addresses later, when the function has returned: it finds what later calls left there, which is mostly the same values. Once the end of the stream is signalled, the function clears its variables and gives no picture, and the driver finds zeros.
+
+**It is proven, not only read**: with a library put between ffmpeg and the driver that copies the two structures where they last, the same ffmpeg writes the right values on every keyframe; with the same library copying nothing, the zeros ([the run](../BENCHMARKS.md#where-the-values-are-lost)). Seen with driver 621.47 and ffmpeg 9.0.2, 9.1 (Windows) and N-130592-g2f9b44c128.
+
+**The values are read late on the other keyframes too.** An input whose metadata change on the way can get those of a later frame. sptenc writes the first frame's on all.
+
+### `av1_nvenc`
+
+`ENCODER` is `av1_nvenc`: the line holding `video:` alone today.
+
+**Where the defect is.** In the driver, or in what it wants to be asked: ffmpeg gives it the addresses of both, for each picture as for HEVC, and it writes no metadata OBU, with a lookahead or without. Structures that last change nothing ([the run](../BENCHMARKS.md#where-the-values-are-lost)). Seen with driver 621.47 and the same three ffmpeg.
+
+### `hevc_d3d12va` and `hevc_videotoolbox`
+
+`ENCODER` is `hevc_d3d12va -bf 0`, with `-init_hw_device d3d12va` first and `-vf hwupload` before `-c:v`: the line holding `video:` alone today. Without `-bf 0`, the encode [fails on an NVIDIA GPU](#b-frames-and-the-driver). On a Mac, `hevc_videotoolbox -profile:v main10 -q:v 50`, a command that was not run.
+
+**Where the defect is.** In ffmpeg, which never gives them these metadata: `libavcodec/d3d12va_encode_hevc.c` and `libavcodec/videotoolboxenc.c` name neither (read in 9.0.2 and in the master branch of 2026-12). Seen for `hevc_d3d12va` with ffmpeg 9.1 on Windows and driver 621.47.
+
+**VA-API**: `vaapi_encode_h265.c` and `vaapi_encode_av1.c` write both from the frames (read in the same two). No machine here runs them.
+
 ## The master
 
 `FFV1VideoMaster` writes the lossless file every encode and every VMAF pass of a segment reads: FFV1, intra only, 10-bit 4:2:0, limited range.
@@ -388,11 +472,13 @@ The rejected ways are in the comments of `GenerateConcatList` and `Concat`: keep
 
 ### The sequence header of an AV1 track
 
-**The header in the track of a `libsvtav1` encode is not its stream's**: some coding tools the pictures use are declared off in it (`enable_cdef`, `enable_restoration` and others). `concat` and the remux copy it. [Matroska's AV1 mapping](https://github.com/ietf-wg-cellar/matroska-specification/blob/master/codec/av1.md) wants the stream's. Every keyframe holds the right one, the size, the depth, the level and the colours are the same in both, and the four decoders run (libdav1d, libaom, `av1_cuvid`, ffmpeg's `av1` on NVDEC) give the same pictures with either ([figures](../BENCHMARKS.md#the-sequence-header-in-the-track-of-an-av1-encode)), so it is left as it is. `av1_nvenc` writes the same header in both.
+**The header SVT-AV1 gives for the track is not its stream's**: some coding tools the pictures use are declared off in it (`enable_cdef`, `enable_restoration` and others). `concat` and the remux copy it. [Matroska's AV1 mapping](https://github.com/ietf-wg-cellar/matroska-specification/blob/master/codec/av1.md) wants the stream's. **So `AV1SVTAV1EncodeQP` puts the header of its first keyframe in the track** (`correctAV1TrackHeader`, `av1trackheader.go`), in place: the two are as long as each other, and nothing else of the file changes but the checksum of its tracks. `av1_nvenc` writes the same header in both.
+
+No decoder run needed it: every keyframe holds the right header, the size, the depth, the level and the colours are the same in both, and libdav1d, libaom, `av1_cuvid` and ffmpeg's `av1` on NVDEC give the same pictures with either ([figures](../BENCHMARKS.md#the-sequence-header-in-the-track-of-an-av1-encode)). That is why a track that can not be corrected, for headers of two lengths or a file it does not read, is left as it is and said (`RuntimeError`): the encode is good. Only a write that fails is an error, the file being in an unknown state.
 
 **Where the defect is.** In SVT-AV1: `svt_av1_enc_stream_header` (`Source/Lib/Globals/enc_handle.c`) writes the header from the settings of the sequence as they are when it is called, and `svt_aom_sig_deriv_pre_analysis_scs` (`Source/Lib/Codec/enc_mode_config.c`) sets these tools only later, called with the first picture (`resource_coordination_process.c`). ffmpeg calls the first right after `svt_av1_enc_init`, before any picture (`eb_enc_init`, `libavcodec/libsvtav1.c`), for a file format that wants the header at its start, as Matroska does. Read in SVT-AV1 v4.2.0 and ffmpeg 9.0.2. Seen with ffmpeg 9.0.2 (SVT-AV1 `v4.2.0-151`), 9.1 on Windows (`v4.3.0-139`) and N-130592-g2f9b44c128 (`v4.3.0-152`).
 
-**Is it still there?** Compare one of the tools in the two headers of an encode:
+**Is it still there?** Compare one of the tools in the two headers of an encode made without sptenc:
 
 ```bash
 ffmpeg -v error -f lavfi -i "testsrc2=size=640x360:rate=24:duration=1,format=yuv420p10le" -c:v libsvtav1 -preset 3 -qp 35 -f matroska - 2>/dev/null \
@@ -402,13 +488,15 @@ ffmpeg -v error -f lavfi -i "testsrc2=size=640x360:rate=24:duration=1,format=yuv
 - **Still there**: two lines, the track's ending with `0 = 0`, then the stream's with `1 = 1`.
 - **Gone**: `1 = 1` on both, the answer `-c:v av1_nvenc` gives today in place of `-c:v libsvtav1 -preset 3 -qp 35`. No line at all says nothing: an encoder is missing, or the filter words its lines otherwise.
 
-**What to change once it is gone**: nothing in the code, which does not work around it. This section goes, but for its last point, which another version of SVT-AV1 does not change by itself.
+`TestSVTAV1TrackHeader` asks the same: "the encoder alone" is skipped with a line saying so where the two are the same.
+
+**What to remove once it is gone**, for the oldest SVT-AV1 sptenc is to run with: `av1trackheader.go`, its test, and the last lines of `AV1SVTAV1EncodeQP`, which call it. This section goes too, but for its last point, which another version of SVT-AV1 does not change by itself.
 
 What was tried or weighed:
 
 - **`extract_extradata` alone does not correct it**: the Matroska muxer (`mkv_check_new_extra_data`, `libavformat/matroskaenc.c`) takes a new AV1 header only where the encoder gave none, and `-flags -global_header` does not stop ffmpeg from asking for it.
-- **Through the `tee` muxer it does**, `-f tee "[f=matroska:bsfs/v=extract_extradata]output"`, which asks the encoder for none. Rejected: the path of the output then has to be escaped, and the progress loses its size, for a difference nothing reads.
-- **A right header in the track would not be every segment's.** From preset 0 to 5, SVT-AV1 takes superblocks of 128 instead of 64 above a QP of 57, a field of the header (`super_block_size`, `enc_handle.c`), but under 165,120 pixels, where it stays at 64: seen from 640x360, not at 480x270. So an output whose segments are on both sides holds two headers, where the mapping wants those of all the blocks identical, whatever the track says. The decoders above take the change at the keyframe.
+- **Through the `tee` muxer it does**, `-f tee "[f=matroska:bsfs/v=extract_extradata]output"`, which asks the encoder for none. Rejected: the path of the output then has to be escaped, and the progress loses its size.
+- **What is left: the header in the track is not every segment's.** The merge keeps the first file's, and from preset 0 to 5, SVT-AV1 takes superblocks of 128 instead of 64 above a QP of 57, a field of the header (`super_block_size`, `enc_handle.c`), but under 165,120 pixels, where it stays at 64: seen from 640x360, not at 480x270. So an output whose segments are on both sides holds two headers, where the mapping wants those of all the blocks identical, whatever the track says. The decoders above take the change at the keyframe.
 
 ### How to check a change
 

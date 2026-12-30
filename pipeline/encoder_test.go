@@ -266,7 +266,11 @@ func TestEncoderAdapter_D3D12VANoBFrames(t *testing.T) {
 		var command string
 		adapter := &EncoderAdapter{Encoder: ffmpeg.HEVCEncoderD3D12VA, D3D12VAGPUIndex: 3, D3D12VANoBFrames: noBFrames}
 		if err := adapter.Encode(t.Context(), filepath.Join(dir, "segment.mkv"), filepath.Join(dir, "encode.mkv"), 26,
-			core.VideoStream{}, nil, func(msg string) { command = msg }, nil); err == nil {
+			core.VideoStream{}, nil, func(msg string) {
+				if strings.HasPrefix(msg, "Encode with: ") { // not the reading of the input's first frame
+					command = msg
+				}
+			}, nil); err == nil {
 			t.Error("want the start of ffmpeg failing, got no error")
 		}
 		for _, want := range []string{want, "d3d12va=d12:3"} {
@@ -278,10 +282,9 @@ func TestEncoderAdapter_D3D12VANoBFrames(t *testing.T) {
 }
 
 // TestEncoderAdapter_Trial tries every encoder that works on the machine: 320x192 passes, with the very command of
-// the encode of a segment at that QP but for its files, on the adapter's PQ source as on another; and sizes
-// and a frame rate that encoders do not take are refused, with the cause: a width above libsvtav1's largest, more
-// frames a second than it takes, pictures under the smallest of NVENC, and an odd size,
-// which it encodes larger.
+// the encode of a segment at that QP but for its files; and sizes and a frame rate that encoders do not take are
+// refused, with the cause: a width above libsvtav1's largest, more frames a second than it takes, pictures under the
+// smallest of NVENC, and an odd size, which it encodes larger.
 func TestEncoderAdapter_Trial(t *testing.T) {
 	for _, bin := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary} {
 		if _, err := exec.LookPath(bin); err != nil {
@@ -322,34 +325,32 @@ func TestEncoderAdapter_Trial(t *testing.T) {
 				t.Fatalf("no encode in %q", lines)
 				return ""
 			}
-			for _, pq := range []bool{false, true} {
-				adapter := &EncoderAdapter{Encoder: encoder, VAAPIRendererPath: ffmpeg.VAAPIDefaultDevice, SourcePQ: pq}
-				var trial, segment []string
-				clip := filepath.Join(work, "clip.mkv")
-				runFFmpeg(t, "-f", "lavfi", "-i", "color=black:size=320x192:rate=24000/1001", "-frames:v", "2", "-c:v", "ffv1", "-pix_fmt", "yuv420p10le", clip)
-				qpMin, qpMax, _ := adapter.QPRange()
-				if err := adapter.Encode(t.Context(), clip, filepath.Join(work, "encode.mkv"), (qpMin+qpMax)/2, core.VideoStream{}, nil,
-					func(msg string) { segment = append(segment, msg) }, nil); err != nil {
-					t.Skipf("%s does not encode on this machine: %s", encoder, err)
-				}
-				answer, err := adapter.Trial(t.Context(), 320, 192, "24000/1001", work, nil, func(msg string) { trial = append(trial, msg) })
-				if err != nil {
+			adapter := &EncoderAdapter{Encoder: encoder, VAAPIRendererPath: ffmpeg.VAAPIDefaultDevice}
+			var trial, segment []string
+			clip := filepath.Join(work, "clip.mkv")
+			runFFmpeg(t, "-f", "lavfi", "-i", "color=black:size=320x192:rate=24000/1001", "-frames:v", "2", "-c:v", "ffv1", "-pix_fmt", "yuv420p10le", clip)
+			qpMin, qpMax, _ := adapter.QPRange()
+			if err := adapter.Encode(t.Context(), clip, filepath.Join(work, "encode.mkv"), (qpMin+qpMax)/2, core.VideoStream{}, nil,
+				func(msg string) { segment = append(segment, msg) }, nil); err != nil {
+				t.Skipf("%s does not encode on this machine: %s", encoder, err)
+			}
+			answer, err := adapter.Trial(t.Context(), 320, 192, "24000/1001", work, nil, func(msg string) { trial = append(trial, msg) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if answer != (ffmpeg.EncodeTrialAnswer{}) {
+				t.Errorf("want it to pass at once, got %+v", answer)
+			}
+			if tried, want := command(trial), command(segment); tried != want {
+				t.Errorf("want the command of a segment\n%s\ngot\n%s", want, tried)
+			}
+			for _, file := range []string{"clip.mkv", "encode.mkv"} {
+				if err = os.Remove(filepath.Join(work, file)); err != nil {
 					t.Fatal(err)
 				}
-				if answer != (ffmpeg.EncodeTrialAnswer{}) {
-					t.Errorf("want it to pass at once, got %+v", answer)
-				}
-				if tried, want := command(trial), command(segment); tried != want {
-					t.Errorf("PQ %t: want the command of a segment\n%s\ngot\n%s", pq, want, tried)
-				}
-				for _, file := range []string{"clip.mkv", "encode.mkv"} {
-					if err = os.Remove(filepath.Join(work, file)); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if left, _ := os.ReadDir(work); len(left) != 0 {
-					t.Errorf("the trial left %v", left)
-				}
+			}
+			if left, _ := os.ReadDir(work); len(left) != 0 {
+				t.Errorf("the trial left %v", left)
 			}
 			for _, tc := range refusals[encoder] {
 				_, err := (&EncoderAdapter{Encoder: encoder}).Trial(t.Context(), tc.width, tc.height, tc.rate, work, nil, nil)
@@ -400,50 +401,27 @@ func TestEncoderAdapter_CacheNames(t *testing.T) {
 	}
 }
 
-// TestEncoderAdapter_NVEncLookahead checks that the adapter tells the NVENC encode functions
-// whether the source is PQ (SourcePQ), which decides their lookahead (see ffmpeg.HEVCNVEncEncodeQP):
-// -rc-lookahead 32 in the command line of hevc_nvenc and av1_nvenc for a source that is not PQ, none
-// for a PQ one, read from the debug callback. ffmpeg and ffprobe are paths that do not exist: the
-// command line is given before ffmpeg starts, so the test needs neither, nor a GPU.
-func TestEncoderAdapter_NVEncLookahead(t *testing.T) {
-	ffmpegBinary, ffprobeBinary := ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary
-	t.Cleanup(func() { ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary = ffmpegBinary, ffprobeBinary })
-	dir := t.TempDir()
-	ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary = filepath.Join(dir, "no-ffmpeg"), filepath.Join(dir, "no-ffprobe")
-	for _, encoder := range []ffmpeg.Encoder{ffmpeg.HEVCEncoderNVEnc, ffmpeg.AV1EncoderNVEnc} {
-		qpMin, qpMax, _ := ffmpeg.GetEncoderQPRange(encoder)
-		for _, pq := range []bool{false, true} {
-			var lines []string
-			adapter := &EncoderAdapter{Encoder: encoder, SourcePQ: pq}
-			if err := adapter.Encode(context.Background(), filepath.Join(dir, "segment.mkv"), filepath.Join(dir, "encode.mkv"),
-				(qpMin+qpMax)/2, core.VideoStream{}, nil, func(msg string) { lines = append(lines, msg) }, nil); err == nil {
-				t.Errorf("%s, PQ %t: want the start of ffmpeg failing, got no error", encoder, pq)
-			}
-			if len(lines) != 1 {
-				t.Fatalf("%s, PQ %t: want one command line, got %q", encoder, pq, lines)
-			}
-			if lookahead := strings.Contains(lines[0], " -rc-lookahead 32 "); lookahead == pq {
-				t.Errorf("%s, PQ %t: want -rc-lookahead 32 %t, got\n%s", encoder, pq, !pq, lines[0])
-			}
-		}
-	}
-}
-
-// TestEncoderAdapter_ContentLight reads the command line of libx265, hevc_nvenc and libsvtav1,
-// given to the debug callback before an ffmpeg that does not exist fails to start: the adapter's
-// light level is declared by -content_light before the input, and nothing is declared without one.
+// TestEncoderAdapter_ContentLight reads the command line of every encoder the CLI offers, given to
+// the debug callback before an ffmpeg that does not exist fails to start: the adapter's light level is
+// declared by -content_light before the input, and nothing is declared without one. hevc_videotoolbox
+// is left out: its function reads a frame of its input before it gives a command line.
 func TestEncoderAdapter_ContentLight(t *testing.T) {
 	ffmpegBinary, ffprobeBinary := ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary
 	t.Cleanup(func() { ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary = ffmpegBinary, ffprobeBinary })
 	dir := t.TempDir()
 	ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary = filepath.Join(dir, "no-ffmpeg"), filepath.Join(dir, "no-ffprobe")
-	for _, encoder := range []ffmpeg.Encoder{ffmpeg.HEVCEncoderLibx265, ffmpeg.HEVCEncoderNVEnc, ffmpeg.AV1EncoderSVTAV1} {
+	for _, encoder := range []ffmpeg.Encoder{ffmpeg.HEVCEncoderLibx265, ffmpeg.HEVCEncoderNVEnc, ffmpeg.HEVCEncoderVAAPI,
+		ffmpeg.HEVCEncoderD3D12VA, ffmpeg.AV1EncoderSVTAV1, ffmpeg.AV1EncoderNVEnc, ffmpeg.AV1EncoderVAAPI} {
 		qpMin, qpMax, _ := ffmpeg.GetEncoderQPRange(encoder)
 		for _, light := range []*ffmpeg.LightLevel{nil, {MaxContent: 1234, MaxAverage: 567}} {
 			var lines []string
-			adapter := &EncoderAdapter{Encoder: encoder, SourcePQ: true, ContentLight: light}
+			adapter := &EncoderAdapter{Encoder: encoder, ContentLight: light}
 			if err := adapter.Encode(context.Background(), filepath.Join(dir, "segment.mkv"), filepath.Join(dir, "encode.mkv"),
-				(qpMin+qpMax)/2, core.VideoStream{}, nil, func(msg string) { lines = append(lines, msg) }, nil); err == nil {
+				(qpMin+qpMax)/2, core.VideoStream{}, nil, func(msg string) {
+					if strings.HasPrefix(msg, "Encode with: ") { // not the reading of the input's first frame
+						lines = append(lines, msg)
+					}
+				}, nil); err == nil {
 				t.Errorf("%s, %v: want the start of ffmpeg failing, got no error", encoder, light)
 			}
 			if len(lines) != 1 {
@@ -457,5 +435,108 @@ func TestEncoderAdapter_ContentLight(t *testing.T) {
 				t.Errorf("%s: want -content_light 1234,567 before the input, got\n%s", encoder, lines[0])
 			}
 		}
+	}
+}
+
+// TestEncoderAdapter_NoMastering encodes for real, with libsvtav1 and av1_nvenc, PQ clips declaring a light level and
+// a part of a mastering display, its primaries alone then its luminances alone, as mkvpropedit can: with the adapter's
+// NoMastering, the encode declares no mastering display, in its container nor on its keyframe, and the light level on
+// both. Without it, av1_nvenc refuses the clip and libsvtav1 declares the part in its container, and the luminances on
+// its keyframe with primaries at 0,0. The HEVC clips are decoded by the GPU before av1_nvenc, the FFV1 ones on the CPU:
+// not the same filters. Skipped without mkvpropedit or libx265, and for an encoder that does not encode here.
+func TestEncoderAdapter_NoMastering(t *testing.T) {
+	for _, bin := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary, "mkvpropedit"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not found: %s", bin, err)
+		}
+	}
+	ctx, dir := t.Context(), t.TempDir()
+	run := func(bin string, args ...string) {
+		t.Helper()
+		if out, err := exec.CommandContext(ctx, bin, args...).CombinedOutput(); err != nil {
+			t.Fatalf("%s %v: %s\n%s", bin, args, err, out)
+		}
+	}
+	if encoders, err := ffmpeg.GetEncoders(ctx); err != nil || !encoders.Has(string(ffmpeg.HEVCEncoderLibx265)) {
+		t.Skipf("%s not available (%v)", ffmpeg.HEVCEncoderLibx265, err)
+	}
+	var clips []string
+	for part, values := range map[string][]string{
+		"primaries": {"chromaticity-coordinates-red-x=0.68", "chromaticity-coordinates-red-y=0.32", "chromaticity-coordinates-green-x=0.265",
+			"chromaticity-coordinates-green-y=0.69", "chromaticity-coordinates-blue-x=0.15", "chromaticity-coordinates-blue-y=0.06",
+			"white-coordinates-x=0.3127", "white-coordinates-y=0.329"},
+		"luminances": {"max-luminance=1000", "min-luminance=0.005"},
+	} {
+		ffv1, hevc := filepath.Join(dir, part+".ffv1.mkv"), filepath.Join(dir, part+".hevc.mkv")
+		run(ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-content_light:v:0", "1000,400", "-f", "lavfi", "-i",
+			"testsrc2=size=320x192:rate=24,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv,format=yuv420p10le",
+			"-frames:v", "12", "-c:v", "ffv1", ffv1)
+		edit := []string{ffv1, "--edit", "track:v1"}
+		for _, value := range values {
+			edit = append(edit, "-s", value)
+		}
+		run("mkvpropedit", edit...)
+		run(ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-i", ffv1, "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error", hevc)
+		clips = append(clips, ffv1, hevc)
+	}
+	declares := func(path string, codec ffmpeg.CodecName) (stream, container ffmpeg.HDRSideData) {
+		t.Helper()
+		keyframes, err := ffmpeg.KeyframesHDRSideData(ctx, ffmpeg.KeyframesHDRSideDataConfig{Path: path, Codec: codec})
+		if err != nil || len(keyframes) != 1 {
+			t.Fatalf("%s: want one keyframe, got %d (%v)", path, len(keyframes), err)
+		}
+		stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if container, err = ffmpeg.ReadHDRSideData(stats.VideoTrack().SideDataList); err != nil {
+			t.Fatal(err)
+		}
+		return keyframes[0].Data, container
+	}
+	light := &ffmpeg.LightLevel{MaxContent: 1000, MaxAverage: 400}
+	for _, encoder := range []ffmpeg.Encoder{ffmpeg.AV1EncoderSVTAV1, ffmpeg.AV1EncoderNVEnc} {
+		t.Run(string(encoder), func(t *testing.T) {
+			encode := func(clip string, noMastering bool) (string, error) {
+				t.Helper()
+				adapter := &EncoderAdapter{Encoder: encoder, NoMastering: noMastering}
+				stream, err := adapter.ProbeStream(ctx, clip, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				output := filepath.Join(t.TempDir(), "encode.mkv")
+				return output, adapter.Encode(ctx, clip, output, 40, stream, nil, nil, nil)
+			}
+			plain := filepath.Join(t.TempDir(), "plain.mkv")
+			run(ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "color=size=320x192:rate=24", "-frames:v", "2", "-c:v", "ffv1", plain)
+			if _, err := encode(plain, false); err != nil {
+				t.Skipf("%s does not encode on this machine: %s", encoder, err)
+			}
+			for _, clip := range clips {
+				name := filepath.Base(clip)
+				output, err := encode(clip, true)
+				if err != nil {
+					t.Errorf("%s: %s", name, err)
+					continue
+				}
+				stream, container := declares(output, ffmpeg.CodecVideoAV1)
+				if !stream.MasteringDisplay.None() || !container.MasteringDisplay.None() || !stream.LightLevel.Equal(light) || !container.LightLevel.Equal(light) {
+					t.Errorf("%s: want no mastering display and the light level %s, got %s and %s in the stream, %s and %s in the container", name, light,
+						stream.MasteringDisplay, stream.LightLevel, container.MasteringDisplay, container.LightLevel)
+				}
+				output, err = encode(clip, false)
+				if encoder == ffmpeg.AV1EncoderNVEnc {
+					if err == nil {
+						t.Errorf("%s, NoMastering unset: want it refused", name)
+					}
+					continue
+				}
+				if err != nil {
+					t.Errorf("%s, NoMastering unset: %s", name, err)
+				} else if _, container = declares(output, ffmpeg.CodecVideoAV1); container.MasteringDisplay.None() {
+					t.Errorf("%s, NoMastering unset: want the part in the container: the clip does not declare it, or ffmpeg no longer carries it", name)
+				}
+			}
+		})
 	}
 }

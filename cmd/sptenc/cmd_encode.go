@@ -59,13 +59,14 @@ var encodeCommand = &cli.Command{
 		"A source declaring the PQ transfer (HDR10), a file or the segments of a directory, is scored\n" +
 		"with the HDR VMAF models, which need an ffmpeg built from its master, with a libvmaf carrying\n" +
 		"them (see MANUAL.md, HDR sources): with another ffmpeg, it is refused before anything is\n" +
-		"written. It must declare its primaries and its matrix, and is encoded with libx265, hevc_nvenc\n" +
-		"or libsvtav1 alone, which keep a mastering display and a content light level in every segment:\n" +
-		"every PQ output declares a content light level, the source's, or measured on its pictures where\n" +
-		"it declares none above 0. Encoding a file to HEVC keeps its Dolby Vision as profile 8.1 (from a\n" +
-		"profile 8.1 or 7 source, with dovi_tool) and its HDR10+ (with hdr10plus_tool); what is not kept\n" +
-		"is said by a warning and tagged, and a Dolby Vision base layer of compatibility 0 is refused. A\n" +
-		"source declaring the HLG transfer is refused: libvmaf refuses HLG pictures for the HDR models.\n" +
+		"written. It must declare its primaries and its matrix, and is encoded with libx265, hevc_nvenc,\n" +
+		"hevc_d3d12va, libsvtav1 or av1_nvenc alone, checked to keep a mastering display and a content\n" +
+		"light level in every segment: every PQ output declares a content light level, the source's, or\n" +
+		"measured on its pictures where it declares none above 0. Encoding a file to HEVC keeps its Dolby\n" +
+		"Vision as profile 8.1 (from a profile 8.1 or 7 source, with dovi_tool) and its HDR10+ (with\n" +
+		"hdr10plus_tool); what is not kept is said by a warning and tagged, and a Dolby Vision base layer\n" +
+		"of compatibility 0 is refused. A source declaring the HLG transfer is refused: libvmaf refuses\n" +
+		"HLG pictures for the HDR models.\n" +
 		"The PQ segments of a directory must all declare the same mastering display and content light\n" +
 		"level, and carry the same Dolby Vision and HDR10+ metadata, or none (see MANUAL.md, HDR\n" +
 		"sources).\n\n" +
@@ -418,6 +419,9 @@ var encodeCommand = &cli.Command{
 				ffmpeg.VMAFModel(cmd.String(vmafModelFlagName)), sourceFirstFrame); err != nil {
 				return
 			}
+			if hdr.masteringLeftOut != "" {
+				fmt.Fprintln(bypass, hdr.masteringLeftOut)
+			}
 			if err = checkContentLightOption(ctx, hdr.light); err != nil {
 				return
 			}
@@ -448,7 +452,6 @@ var encodeCommand = &cli.Command{
 				return
 			}
 			// Whether the encoder takes these pictures here, before the first long step
-			encoderAdapter.SourcePQ = hdr.pq // the NVENC encoders go without a lookahead (see ffmpeg.HEVCNVEncEncodeQP)
 			if err = tryEncoder(ctx, bypass, encoderAdapter, videoStream, "", workingDir, cmd.Bool(debugFlagName)); err != nil {
 				return
 			}
@@ -595,6 +598,9 @@ var encodeCommand = &cli.Command{
 				ffmpeg.VMAFModel(cmd.String(vmafModelFlagName)), firstSegmentFrame); err != nil {
 				return
 			}
+			if hdr.masteringLeftOut != "" {
+				fmt.Fprintln(bypass, hdr.masteringLeftOut)
+			}
 			if err = checkContentLightOption(ctx, hdr.light); err != nil {
 				return
 			}
@@ -638,7 +644,6 @@ var encodeCommand = &cli.Command{
 		if inputInfos.IsDir() {
 			// Whether the encoder takes these pictures here, before the segments are decoded (a file had it
 			// tried before its scenes were detected)
-			encoderAdapter.SourcePQ = hdr.pq
 			segment := segmentsPaths[0]
 			if segmentsMasters {
 				segment = ""
@@ -694,6 +699,7 @@ var encodeCommand = &cli.Command{
 
 		// The light level measured on a PQ source, declared by every encode (see planLightLevel)
 		encoderAdapter.ContentLight = hdr.light.contentLight()
+		encoderAdapter.NoMastering = hdr.masteringLeftOut != ""
 
 		// Get the stats cache (after probing so we know the VMAF model)
 		qpMin, qpMax, qpFound := encoderAdapter.QPRange()
@@ -903,7 +909,7 @@ var encodeCommand = &cli.Command{
 				return
 			}
 			if !redo {
-				if err = os.Rename(remuxPath, outputPath); err != nil {
+				if err = ffmpeg.RenameFile(ctx, remuxPath, outputPath); err != nil {
 					return fmt.Errorf("failed to name the output once checked: %w", err)
 				}
 				unchecked = ""

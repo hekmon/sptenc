@@ -86,7 +86,7 @@ func d3d12vaFFmpeg(spec string) {
 // counted, after a line saying that the GPU is asked, on the GPU of the run, at the size its pictures
 // are decoded to, their container's crop off, its files in the temporary directory of the run. Where both fail, the run is refused there, with what an ffmpeg
 // too old needs, and leaves nothing: no output, no statistics, no temporary directory. A source refused for what
-// it is, a PQ one, is refused before the GPU is asked.
+// it is, an HLG one, is refused before the GPU is asked.
 func TestEncodeD3D12VABFrames(t *testing.T) {
 	encodeTools(t)
 	real, err := exec.LookPath(ffmpeg.FFMPEGBinary)
@@ -106,9 +106,9 @@ func TestEncodeD3D12VABFrames(t *testing.T) {
 	source, segments := clip(t.TempDir(), "source.mkv", "1"), t.TempDir()
 	clip(segments, "seg_01.mkv", "0.5")
 	clip(segments, "seg_02.mkv", "0.5")
-	pqSegments := t.TempDir()
-	pqSource := testSegmentDeclaring(t, ctx, pqSegments, "seg_01.mkv",
-		"testsrc2=size=320x192:rate=24:duration=0.5,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv",
+	hlgSegments := t.TempDir()
+	hlgSource := testSegmentDeclaring(t, ctx, hlgSegments, "seg_01.mkv",
+		"testsrc2=size=320x192:rate=24:duration=0.5,setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc:range=tv",
 		"-pix_fmt", "yuv420p10le", "-c:v", "ffv1")
 	const probed, asked = "Make the pictures of the hevc_d3d12va probe", "Asking the GPU of index 3 whether hevc_d3d12va encodes on it, and with B-frames..."
 	for _, tc := range []struct {
@@ -118,14 +118,14 @@ func TestEncodeD3D12VABFrames(t *testing.T) {
 		cache         string
 		warning       string
 		refusal       []string
-		pq            bool // refused before the GPU is asked
+		hlg           bool // refused before the GPU is asked
 	}{
 		{name: "pass", with: fakeD3D12VAPass, without: driver, bFrames: "2", cache: "qphistory_hevc_d3d12va.model~*.json"},
 		{name: "fail", with: driver, without: fakeD3D12VAPass, bFrames: "0", cache: "qphistory_hevc_d3d12va~bf0.model~*.json",
 			warning: "WARNING: hevc_d3d12va failed twice with B-frames on the GPU of index 3 (Encode failed: Unknown error occurred, as on NVIDIA's drivers) " +
 				"and passed without: encoding without them, which can make the output larger"},
 		{name: "ffmpeg too old", with: header, without: header, refusal: []string{"hevc_d3d12va failed on the GPU of index 3, on 320x192 pictures", header, "ffmpeg 9.1 or newer"}},
-		{name: "PQ", with: fakeD3D12VAPass, without: fakeD3D12VAPass, refusal: []string{"coded with the PQ transfer"}, pq: true},
+		{name: "HLG", with: fakeD3D12VAPass, without: fakeD3D12VAPass, refusal: []string{"HLG"}, hlg: true},
 	} {
 		for _, directory := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, directory %t", tc.name, directory), func(t *testing.T) {
@@ -134,8 +134,8 @@ func TestEncodeD3D12VABFrames(t *testing.T) {
 					"--" + encoderFlagName, string(ffmpeg.HEVCEncoderD3D12VA), "--" + statsCacheDirFlagName, cache, "--" + tmpDirFlagName, work,
 					"--" + d3d12vaGPUIndexFlagName, "3"}
 				source, segments := source, segments
-				if tc.pq {
-					source, segments = pqSource, pqSegments
+				if tc.hlg {
+					source, segments = hlgSource, hlgSegments
 				}
 				longStep := "Detecting scenes"
 				if directory {
@@ -159,8 +159,8 @@ func TestEncodeD3D12VABFrames(t *testing.T) {
 					if strings.Contains(log, longStep) {
 						t.Errorf("want the run refused before %q, got\n%s", longStep, log)
 					}
-					if strings.Contains(log, probed) == tc.pq {
-						t.Errorf("want the GPU asked: %t, got\n%s", !tc.pq, log)
+					if strings.Contains(log, probed) == tc.hlg {
+						t.Errorf("want the GPU asked: %t, got\n%s", !tc.hlg, log)
 					}
 					if _, err := os.Stat(output); err == nil || len(caches) != 0 {
 						t.Errorf("the refused run left its output (%v) or statistics %v", err == nil, caches)

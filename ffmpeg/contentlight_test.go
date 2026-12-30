@@ -11,8 +11,8 @@ import (
 	"testing"
 )
 
-// TestContentLightArgs reads the command lines of libx265, hevc_nvenc and libsvtav1 from the debug
-// callback before an ffmpeg that does not exist fails to start: given a light level, -content_light
+// TestContentLightArgs reads the command lines of the encoder functions taking a light level, but
+// hevc_videotoolbox's, which reads a frame of its input first, from the debug callback before an ffmpeg that does not exist fails to start: given a light level, -content_light
 // and its value once, before the -i; given none, no -content_light and the command line of a call
 // leaving the field out; a value out of 0 to 65535 refused before ffmpeg starts.
 func TestContentLightArgs(t *testing.T) {
@@ -30,8 +30,24 @@ func TestContentLightArgs(t *testing.T) {
 				Preset: Libx265PresetSlow, Quantization: 30, Output: output, Debug: debug})
 		}},
 		{"hevc_nvenc", func(light *LightLevel, debug func(string)) error {
-			return HEVCNVEncEncodeQP(context.Background(), HEVCNVEncEncodeQPConfig{Input: input, PQ: true, ContentLight: light,
+			return HEVCNVEncEncodeQP(context.Background(), HEVCNVEncEncodeQPConfig{Input: input, ContentLight: light,
 				Preset: NVEncPresetP7, Quantization: 30, Output: output, Debug: debug})
+		}},
+		{"hevc_vaapi", func(light *LightLevel, debug func(string)) error {
+			return HEVCVAAPIEncodeQP(context.Background(), HEVCVAAPIEncodeQPConfig{Input: input, ContentLight: light,
+				Quantization: 30, Output: output, Debug: debug})
+		}},
+		{"hevc_d3d12va", func(light *LightLevel, debug func(string)) error {
+			return HEVCD3D12VAEncodeQP(context.Background(), HEVCD3D12VAEncodeQPConfig{Input: input, ContentLight: light,
+				Quantization: 30, Output: output, Debug: debug})
+		}},
+		{"av1_nvenc", func(light *LightLevel, debug func(string)) error {
+			return AV1NVEncEncodeQP(context.Background(), AV1NVEncEncodeQPConfig{Input: input, ContentLight: light,
+				Preset: NVEncPresetP7, Quantization: 100, Output: output, Debug: debug})
+		}},
+		{"av1_vaapi", func(light *LightLevel, debug func(string)) error {
+			return AV1VAAPIEncodeQP(context.Background(), AV1VAAPIEncodeQPConfig{Input: input, ContentLight: light,
+				Quantization: 100, Output: output, Debug: debug})
 		}},
 		{"libsvtav1", func(light *LightLevel, debug func(string)) error {
 			return AV1SVTAV1EncodeQP(context.Background(), AV1SVTAV1EncodeQPConfig{Input: input, ContentLight: light,
@@ -41,7 +57,11 @@ func TestContentLightArgs(t *testing.T) {
 		line := func(light *LightLevel) string {
 			t.Helper()
 			var lines []string
-			if err := tc.encode(light, func(msg string) { lines = append(lines, msg) }); err == nil {
+			if err := tc.encode(light, func(msg string) {
+				if strings.HasPrefix(msg, "Encode with: ") { // not the reading of the input's first frame
+					lines = append(lines, msg)
+				}
+			}); err == nil {
 				t.Errorf("%s: want the start of %s failing, got no error", tc.name, FFMPEGBinary)
 			}
 			if len(lines) != 1 || !strings.HasPrefix(lines[0], "Encode with: ") {
@@ -78,8 +98,8 @@ func TestContentLightArgs(t *testing.T) {
 // light level holding a 0 into Matroska and reads none from it, where libx265's SEI holds it, the
 // decoder giving it to every frame): the container of every encode and every keyframe of its
 // bitstream declare 3000 and 150, and the clip's mastering display. Clips of 1 and 40 frames, and
-// one of 251 frames declaring none, encoded with two keyframes or more; libx265 and libsvtav1, and
-// hevc_nvenc where it encodes.
+// one of 251 frames declaring none, encoded with two keyframes or more; libx265, libsvtav1, and every
+// hardware encoder that encodes here (see hdrStaticHardware).
 // Skipped without ffmpeg, ffprobe or FFV1, an encoder skipped where ffmpeg does not have it.
 func TestContentLightOption(t *testing.T) {
 	for _, bin := range []string{FFMPEGBinary, FFProbeBinary} {
@@ -140,19 +160,13 @@ func TestContentLightOption(t *testing.T) {
 				Preset: 12, Quantization: 30, Output: output})
 		}})
 	}
-	if encoders.Has(string(HEVCEncoderNVEnc)) {
-		nvenc := encoder{HEVCEncoderNVEnc, CodecVideoHEVC, func(input, output string) error {
-			return HEVCNVEncEncodeQP(ctx, HEVCNVEncEncodeQPConfig{Input: input, PQ: true, ContentLight: &light,
-				Preset: NVEncPresetP7, Quantization: 30, Output: output})
-		}}
-		if err := nvenc.encode(reference, filepath.Join(dir, "probe.mkv")); err != nil {
-			t.Logf("%s does not encode on this machine: %s", HEVCEncoderNVEnc, err)
-		} else {
-			all = append(all, nvenc)
-		}
+	for _, hardware := range hdrStaticHardware(t, encoders) {
+		all = append(all, encoder{hardware.name, hardware.codec, func(input, output string) error {
+			return hardware.encode(input, output, &light, nil)
+		}})
 	}
 	if len(all) == 0 {
-		t.Skip("none of libx265, libsvtav1 and hevc_nvenc encodes here")
+		t.Skip("neither libx265, libsvtav1 nor a hardware encoder encodes here")
 	}
 	declaring := []string{"", "1000,400"}
 	if encoders.Has(string(HEVCEncoderLibx265)) {

@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/hekmon/sptenc/core"
+	"github.com/hekmon/sptenc/ffmpeg"
 )
 
 // TestSegmentCandidatesRender follows the live line of a segment through its search, with marks
@@ -97,5 +102,32 @@ func TestFormatSpeed(t *testing.T) {
 		if got := formatSpeed(tc.speed); got != tc.want {
 			t.Errorf("%v: want %q, got %q", tc.speed, tc.want, got)
 		}
+	}
+}
+
+// TestWarnLeftOut tells once, as a warning, what every encode of a source goes without, whichever worker and however
+// core wraps it, whatever the files its cause names, another value apart; nothing once the run is cancelled; and leaves any other error to Error.
+func TestWarnLeftOut(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	search := LiveQPSearch{Context: ctx, Concurrency: 2}
+	var out bytes.Buffer
+	left := func(what string, encode int) error {
+		return fmt.Errorf("the %s %w: rename encode%d.mkv: denied", what, ffmpeg.ErrHDRStaticLeftOut, encode)
+	}
+	for encode := range 3 {
+		if !search.warnLeftOut(&out, left("mastering display", encode)) {
+			t.Error("want it told")
+		}
+	}
+	search.warnLeftOut(&out, left("content light level", 3))
+	if search.warnLeftOut(&out, errors.New("a failure")) {
+		t.Error("another error: want it left to Error")
+	}
+	cancel()
+	search.warnLeftOut(&out, left("rest", 4))
+	if want := "WARNING: the mastering display left out of the encode's stream: rename encode0.mkv: denied\n" +
+		"WARNING: the content light level left out of the encode's stream: rename encode3.mkv: denied\n"; out.String() != want {
+		t.Errorf("want\n%s, got\n%s", want, out.String())
 	}
 }

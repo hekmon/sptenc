@@ -200,7 +200,7 @@ Over the whole files, the added banding is 0.0038 on average over the frames and
 
 ## NVENC lookahead
 
-sptenc passes `-rc-lookahead 32` to `hevc_nvenc` and `av1_nvenc`, which turns on the driver's lookahead (ffmpeg's verbose log: `Lookahead enabled: depth 32, scenecut enabled, B-adapt enabled`; without the option it prints no such line), for every source but a PQ one (see [HDR static metadata with a lookahead](#hdr-static-metadata-with-a-lookahead)). The same `encode` runs at the default (fidelity harmonic mean 93, the CAMBI gate at a mean of 1, threshold 0.3), built from one commit with the option and without it, nothing else changed, on animated SDR excerpts and on live-action PQ ones: without the lookahead the first came out 0.3% to 3.0% smaller, the second 1.7% to 11.8% larger.
+sptenc passes `-rc-lookahead 32` to `hevc_nvenc` and `av1_nvenc`, which turns on the driver's lookahead (ffmpeg's verbose log: `Lookahead enabled: depth 32, scenecut enabled, B-adapt enabled`; without the option it prints no such line), for every source. The same `encode` runs at the default (fidelity harmonic mean 93, the CAMBI gate at a mean of 1, threshold 0.3), built from one commit with the option and without it, nothing else changed, on animated SDR excerpts and on live-action PQ ones: without the lookahead the first came out 0.3% to 3.0% smaller, the second 1.7% to 11.8% larger.
 
 ### On animation
 
@@ -264,7 +264,7 @@ Without the lookahead the gate accepted a QP 1 to 4 lower on 116 of 130 segments
 
 ffmpeg's `hevc_nvenc` codes B frames above the QP given and I frames below it: under `-rc constqp -qp X` its wrapper sets the B frames' QP to X×1.25+1.25 and the I frames' to X×0.8 (`libavcodec/nvenc.c` and `options_table.h` of 9.0.2, read: the defaults `b_qfactor` 1.25, `b_qoffset` 1.25, `i_qfactor` −0.8), and an encode of a 2 s 640x360 `testsrc2` clip at sptenc's arguments and `-qp 16` held I slices at QP 13, P at 16 and B at 18 and 21 (`trace_headers`, master build). A P frame in place of a B frame is coded at the QP given. That this content rewards it and the animation does not is inferred from the two sets of runs, not isolated.
 
-With the lookahead, every keyframe within the last 28 frames of its segment carried a mastering display SEI of zeros, and on the second film a light level SEI of zeros too: 1 of 23, 13 of 37, 1 of 16 and 40 of 55 keyframes in the order of the table, as in [HDR static metadata with a lookahead](#hdr-static-metadata-with-a-lookahead), and the end check of `encode` warned of them, status 0; without it, none.
+With the lookahead, every keyframe within the last 28 frames of its segment carried a mastering display SEI of zeros, and on the second film a light level SEI of zeros too: 1 of 23, 13 of 37, 1 of 16 and 40 of 55 keyframes in the order of the table, as in [HDR static metadata with a lookahead](#hdr-static-metadata-with-a-lookahead), and the end check of `encode` warned of them, status 0; without it, none. The encodes of these runs are as ffmpeg made them: sptenc did not write the metadata itself, as it does ([Static metadata through the encoders](#static-metadata-through-the-encoders)).
 
 ### HDR static metadata with a lookahead
 
@@ -302,6 +302,22 @@ No light level SEI was written in these encodes: the FFV1 segments declared none
 What a decoder gets: the Matroska container of the encode, of the merge of the three segments and of the remux with the source held the source's mastering display whatever the SEI held, and ffmpeg's decoder preferred the bitstream's (the first frame of a zeroed segment carrying a mastering display entry with no field, as ffprobe prints it, and on the 12-frame synthetic encode a light level of 0/0); given `-side_data_prefer_packet mastering_display_metadata`, it took the container's.
 
 `av1_nvenc` at sptenc's arguments of the time (QP 100), on the 40-frame synthetic clip cut to 12 and 40 frames, with and without `-rc-lookahead 32`: no metadata OBU in any of the four streams, the first decoded frame carrying the container's values.
+
+### Where the values are lost
+
+Why `hevc_nvenc` writes zeros with a lookahead, and whether `av1_nvenc` is lost to the same cause. Run on 2026-12-30 on the machine above (driver 621.47), with ffmpeg `N-130592-g2f9b44c128-20261223` and 9.0.2 (`n9.0.2-22-g46d8f462ee-20261001`).
+
+- **What was put between.** A library of the name of the driver's (`libnvidia-encode.so.1`), handing every call to it. On each picture (`nvEncEncodePicture`) it looks in the parameters for addresses of the caller's stack, and either counts them or gives in their place those of copies made on the heap and never freed. The layout of the structures is that of NVIDIA's public header.
+- **The encodes.** `testsrc2` at 24 fps, PQ, a mastering display and a content light level of 1234/321 declared, 12 and 40 frames, `-preset p7 -rc constqp -qp 30 -rc-lookahead 32`. The metadata were read on the only keyframe, in the bitstream. The same answers with both ffmpeg.
+
+| Encoder | Addresses of the stack in the first picture | 12 frames, untouched | 12 frames, copies that last | 40 frames, both ways |
+|---|---|---|---|---|
+| `hevc_nvenc` | 2 | zeros | the source's | the source's |
+| `av1_nvenc` | 2 | no metadata OBU | no metadata OBU | no metadata OBU |
+
+So the zeros of `hevc_nvenc` come from addresses the driver reads once what they point to is gone, and the two of `av1_nvenc` are given and never written. What the driver does with them is not known.
+
+**The time sptenc's own writing takes**, the reading back included: 0.8 to 1.1 s for a `hevc_nvenc` encode of 514 MB, 1.0 to 1.2 s for an `av1_nvenc` one of 584 MB (three calls each, 240 frames of 1920x1080 under noise at QP 8, one keyframe, the files in the page cache of a machine doing nothing else of sptenc's). It is made once for each encode of a search.
 
 ## VideoToolbox
 
@@ -2585,13 +2601,37 @@ Whether the mastering display and the light level of a PQ source reach the bitst
 | `libx265`, on the M4 Max (2026-12-28, macOS 27.2.1, ffmpeg `N-131011-gd65878e7c9`) | `encode -C 2` of a clip of two scenes of 48 and 300 frames declaring neither, its light level measured | the light level, yes: keyframes at 0, 2 and 12.417 s; no mastering display, the source having none |
 | `libsvtav1`, on the M4 Max | the same | the same: keyframes at 0, 2 and 8.708 s |
 | `libx265`, `-C 2` | `encode` of a 2160p clip of two scenes, 320 frames, from an HEVC source declaring both in its SEI | yes: keyframes at 0, 2.5 and 12.917 s |
-| `hevc_nvenc`, sptenc's arguments for a PQ source (no lookahead), both builds | FFV1 clips of 1, 2, 12, 28, 29, 40 and 251 frames (two keyframes, the second on the last frame), encoded alone at QP 30 | yes, every one |
+| `hevc_nvenc` without a lookahead, both builds, as ffmpeg writes it | FFV1 clips of 1, 2, 12, 28, 29, 40 and 251 frames (two keyframes, the second on the last frame), encoded alone at QP 30 | yes, every one |
 | The same | HEVC clips of 1, 12 and 28 frames decoded by NVDEC | yes, every one |
-| The same with `-rc-lookahead 32`, sptenc's for other sources | the clips of 1, 2, 12 and 28 frames, and the last keyframe of the clip of 251 | no: zeros (see [HDR static metadata with a lookahead](#hdr-static-metadata-with-a-lookahead)) |
-| `hevc_nvenc`, sptenc's arguments for a PQ source | `encode` of a clip cut in segments of 1, 12 and 40 frames | yes: the end check silent (with the lookahead, it warned of 2 keyframes of 3) |
-| `av1_nvenc`, sptenc's arguments, both builds | FFV1 clips of 1, 12 and 40 frames, encoded alone at QP 120 | no: no metadata OBU at all, the values in the container alone |
+| The same with `-rc-lookahead 32`, as ffmpeg writes it | the clips of 1, 2, 12 and 28 frames, and the last keyframe of the clip of 251 | no: zeros (see [HDR static metadata with a lookahead](#hdr-static-metadata-with-a-lookahead)) |
+| `hevc_nvenc` without a lookahead, as ffmpeg writes it | `encode` of a clip cut in segments of 1, 12 and 40 frames | yes: the end check silent (with a lookahead, it warned of 2 keyframes of 3) |
+| `av1_nvenc`, both builds, as ffmpeg writes it | FFV1 clips of 1, 12 and 40 frames, encoded alone at QP 120 | no: no metadata OBU at all, the values in the container alone |
 
-The `libsvtav1` control of the `av1_nvenc` row, a clip of 3 frames, held metadata OBUs of both types, a light level of 1000 and a maximum luminance of 256000/256. `hevc_vaapi`, `hevc_d3d12va`, `hevc_videotoolbox` and `av1_vaapi` were not measured.
+The `libsvtav1` control of the `av1_nvenc` row, a clip of 3 frames, held metadata OBUs of both types, a light level of 1000 and a maximum luminance of 256000/256.
+
+**With sptenc writing them.** The functions of the hardware encoders, at QP 30 (100 for `av1_nvenc`), on 12 clips of 320x192 at 24 fps declaring both: FFV1 ones of 1, 2, 12, 28, 29, 40, 251 and 300 frames, HEVC ones of 1, 12 and 28, and one of 12 whose pictures hold captions (`TestHardwareEncodersKeepHDRStaticMetadata`, 2026-12-30, driver 621.47). "By itself" counts the clips whose every keyframe was right in the file ffmpeg made, before sptenc wrote in it.
+
+| Encoder | System and ffmpeg | By itself | With sptenc |
+|---|---|---|---|
+| `hevc_nvenc` | Linux, `N-130592-g2f9b44c128-20261223` and 9.0.2; Windows, 9.1 | 3 of 12, on each | 12 of 12 |
+| `av1_nvenc` | the same three | 0 of 12 | 12 of 12 |
+| `hevc_d3d12va`, `-bf 0`, on the RTX 5090 | Windows, 9.1 | 0 of 12 | 12 of 12 |
+
+In each, every keyframe holds the values of the clip and the container too, and the packets' times and flags, the decoded pictures and the captions are those of the file ffmpeg made: `hevc_nvenc` writes all the captions of the clip, `av1_nvenc` too, `hevc_d3d12va` none.
+
+- **Whole runs**, `encode -C 2` of an invented PQ source of 203 frames in 5 segments (60, 1, 12, 90 and 40 frames), with `hevc_nvenc` and `av1_nvenc`, from the file and from a directory of its segments, with the master build: 203 frames, the 5 keyframes right, the end check silent. Interrupted after 9 s, it leaves neither an output nor a file.
+- **`hevc_d3d12va` through its function alone.** `encode` can not take a PQ source on that machine: its ffmpeg has no HDR model.
+- **Not run**: `hevc_d3d12va` on an Intel or an AMD GPU, `hevc_videotoolbox`, `hevc_vaapi` and `av1_vaapi`.
+
+**A mastering display declared in part**: the primaries alone, then the luminances alone, in the header of an FFV1 clip (mkvpropedit), encoded by ffmpeg alone (the master build above). What the bitstream of the encode holds:
+
+| Encoder | Primaries alone | Luminances alone |
+|---|---|---|
+| `libx265`, `hevc_nvenc` without a lookahead | the primaries, the luminances at 0, which ffmpeg reads as not declared | the luminances, the primaries at 0, read as not declared |
+| `libsvtav1` | no mastering display | the luminances, the primaries at 0,0, read as declared |
+| `libaom-av1`, `av1_nvenc` | no mastering display | no mastering display |
+
+Through `encode`, `libx265` and `hevc_nvenc` end without a word, the output declaring what the source does. `libsvtav1` and `av1_nvenc` leave the part out, which a line says before the search: the output declares no mastering display, in its bitstream nor in its container, and its light level on every keyframe, and the end check says nothing.
 
 ### Reading every keyframe
 
@@ -2607,7 +2647,7 @@ How to read the static metadata of every keyframe of an output, on two `libx265`
 
 Decoding misreads a keyframe that carries none: three `libx265` segments concatenated in Matroska, the second stripped of its SEIs (`filter_units=remove_types=39`), the stripped keyframe decoded showed the container's mastering display, and decoded from a raw copy of the stream, the previous keyframe's; the stream copy read none on it and both on the other two. Not measured: a 2 h film at 24 fps, 172,800 packets, which at B's 27 to 50 µs a packet (1.3 to 2.4 s for 48,000, the machine loaded) would take about 5 to 9 s, plus reading the whole file once more.
 
-The end check of `encode`, run whole on the outputs above: silent on every one, 200 to 207 ms for the 2160p output (three timed calls). On segments encoded by hand with the NVENC arguments sptenc gives a source that is not PQ (a lookahead of 32 frames), segments of 48, 12 and 48 frames joined with duration lines: for `hevc_nvenc` one warning per kind, the mastering display and the light level, on 1 keyframe of 3, at 2 s, in 70 ms; for `av1_nvenc` the same two kinds on 3 keyframes of 3, from 0 s to 2.5 s, in 162 ms.
+The end check of `encode`, run whole on the outputs above: silent on every one, 200 to 207 ms for the 2160p output (three timed calls). On segments encoded by hand with sptenc's NVENC arguments (a lookahead of 32 frames), as ffmpeg writes them, segments of 48, 12 and 48 frames joined with duration lines: for `hevc_nvenc` one warning per kind, the mastering display and the light level, on 1 keyframe of 3, at 2 s, in 70 ms; for `av1_nvenc` the same two kinds on 3 keyframes of 3, from 0 s to 2.5 s, in 162 ms.
 
 ### Static metadata at a merge
 
@@ -3361,7 +3401,7 @@ A whole packet of three pictures, cut by hand and given to the filter and to the
 | soft, 16 | 2,769 | none (42%, no B-frame) | 3 |
 | soft, 32 | 3,181 | none (52%, no B-frame) | 8 |
 
-- With the lookahead, the encoder chooses its B-frames, and gave some of these clips none: nothing is cut there. Without it, as for a PQ input, every group has its three levels. `testsrc2` under `noise=alls=60:allf=t` (a deviation of 35) was cut at QP 20 without the lookahead, and not at 30.
+- With the lookahead, the encoder chooses its B-frames, and gave some of these clips none: nothing is cut there. Without it, every group has its three levels. `testsrc2` under `noise=alls=60:allf=t` (a deviation of 35) was cut at QP 20 without the lookahead, and not at 30.
 - A default search is far from there: `encode` on 24 pictures of 1280x720 each of soft 1, white 4 and white 8 kept QP 22, 26 and 35.
 
 ### A run that reached it
@@ -3402,6 +3442,8 @@ The AV1 sequence header a Matroska track declares (`CodecPrivate`), against the 
 - **Decoded pictures.** One encode, with the header it has and with the stream's put in its track: the same MD5 for every frame, from the start and after a seek, with libdav1d, libaom, `av1_cuvid` and ffmpeg's `av1` decoder on NVDEC, on both builds. On a merge of segments at QPs of 60, 30 and 60, the four decoders give the same pictures.
 - **ffmpeg 9.1 on Windows** (SVT-AV1 `v4.3.0-139`), through its command line at preset 3: the same six fields.
 
-**Correcting it.** With `-flags -global_header`, with `extract_extradata` after the encoder, and with both, the track is unchanged. Through `-f tee "[f=matroska:bsfs/v=extract_extradata]output"` it holds the stream's header. The packets, their timestamps and the decoded pictures are the same, the file is 473 bytes larger, and ffmpeg's progress gives `total_size=N/A`. An output path holding `'`, `|` or `\` fails unless escaped.
+**Corrected by sptenc.** `AV1SVTAV1EncodeQP` puts the header of the first keyframe in the track. Against the same encode by ffmpeg alone: every field the same in both headers, a file of the same length, the packets' times and flags and the decoded pictures the same (`TestSVTAV1TrackHeader`, both builds). Three SDR clips (10-bit FFV1 under noise, 8-bit H.264 declaring no colours, 10-bit HEVC) at two QPs each, with and without the correction: at most 3 bytes differ, in the track, beside the identifiers Matroska draws at random and the checksums over them.
+
+**Through ffmpeg.** With `-flags -global_header`, with `extract_extradata` after the encoder, and with both, the track is unchanged. Through `-f tee "[f=matroska:bsfs/v=extract_extradata]output"` it holds the stream's header. The packets, their timestamps and the decoded pictures are the same, the file is 473 bytes larger, and ffmpeg's progress gives `total_size=N/A`. An output path holding `'`, `|` or `\` fails unless escaped.
 
 What these runs do not settle: `av1_vaapi`, and players on Android, on a television or on Apple's decoder, were not run.

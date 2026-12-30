@@ -18,11 +18,12 @@ import (
 // -content_light (ffmpeg 9.0 and newer: fftools/ffmpeg_opt.c and ffmpeg_demux.c,
 // add_content_light_to_stream, read in 9.0.2) adds the light level to the input stream's side data
 // and has the decoder prefer it to a frame's own (side_data_prefer_packet): every frame the encoder
-// is given carries it, and libx265 (an SEI), hevc_nvenc (an SEI) and libsvtav1 (a metadata OBU)
-// write it on every keyframe and in the container, from inputs declaring none, 0 and 0, 1000 and 0,
-// or another pair (TestContentLightOption, ffmpeg 9.0.2 and its master build of 2026-12). One input option does for every encoder what each one's own
-// parameter would (x265-params max-cll, SVT-AV1's content-light), and ffmpeg's wrappers read the
-// frames' side data already.
+// is given carries it, from inputs declaring none, 0 and 0, 1000 and 0, or another pair
+// (TestContentLightOption, ffmpeg 9.0.2 and its master build of 2026-12). libx265 (an SEI) and
+// libsvtav1 (a metadata OBU) write it from there on every keyframe, and ffmpeg in the container of
+// every encoder: one input option does for all what each one's own parameter would (x265-params
+// max-cll, SVT-AV1's content-light). What the hardware encoders hold on their keyframes is written
+// by sptenc (see ErrHDRStaticLeftOut), which is given the same light level.
 func ContentLightOption(light LightLevel) string {
 	return strconv.Itoa(light.MaxContent) + "," + strconv.Itoa(light.MaxAverage)
 }
