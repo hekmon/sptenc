@@ -386,6 +386,30 @@ Two callers use them differently:
 
 The rejected ways are in the comments of `GenerateConcatList` and `Concat`: keeping the timestamps of the source in the segments, a container with exact timestamps, a larger tolerance in the check of the frame rate. In `frameGridSnap`: a grid counted from 0, the rescaling of the filter itself, and the muxer's option setting its clock. Numbering the frames by their rank was rejected too: a stream copy hands the filter its packets in the order they are decoded, not shown.
 
+### The sequence header of an AV1 track
+
+**The header in the track of a `libsvtav1` encode is not its stream's**: some coding tools the pictures use are declared off in it (`enable_cdef`, `enable_restoration` and others). `concat` and the remux copy it. [Matroska's AV1 mapping](https://github.com/ietf-wg-cellar/matroska-specification/blob/master/codec/av1.md) wants the stream's. Every keyframe holds the right one, the size, the depth, the level and the colours are the same in both, and the four decoders run (libdav1d, libaom, `av1_cuvid`, ffmpeg's `av1` on NVDEC) give the same pictures with either ([figures](../BENCHMARKS.md#the-sequence-header-in-the-track-of-an-av1-encode)), so it is left as it is. `av1_nvenc` writes the same header in both.
+
+**Where the defect is.** In SVT-AV1: `svt_av1_enc_stream_header` (`Source/Lib/Globals/enc_handle.c`) writes the header from the settings of the sequence as they are when it is called, and `svt_aom_sig_deriv_pre_analysis_scs` (`Source/Lib/Codec/enc_mode_config.c`) sets these tools only later, called with the first picture (`resource_coordination_process.c`). ffmpeg calls the first right after `svt_av1_enc_init`, before any picture (`eb_enc_init`, `libavcodec/libsvtav1.c`), for a file format that wants the header at its start, as Matroska does. Read in SVT-AV1 v4.2.0 and ffmpeg 9.0.2. Seen with ffmpeg 9.0.2 (SVT-AV1 `v4.2.0-151`), 9.1 on Windows (`v4.3.0-139`) and N-130592-g2f9b44c128 (`v4.3.0-152`).
+
+**Is it still there?** Compare one of the tools in the two headers of an encode:
+
+```bash
+ffmpeg -v error -f lavfi -i "testsrc2=size=640x360:rate=24:duration=1,format=yuv420p10le" -c:v libsvtav1 -preset 3 -qp 35 -f matroska - 2>/dev/null \
+  | ffmpeg -i - -c copy -bsf:v trace_headers -f null - 2>&1 | grep "enable_cdef "
+```
+
+- **Still there**: two lines, the track's ending with `0 = 0`, then the stream's with `1 = 1`.
+- **Gone**: `1 = 1` on both, the answer `-c:v av1_nvenc` gives today in place of `-c:v libsvtav1 -preset 3 -qp 35`. No line at all says nothing: an encoder is missing, or the filter words its lines otherwise.
+
+**What to change once it is gone**: nothing in the code, which does not work around it. This section goes, but for its last point, which another version of SVT-AV1 does not change by itself.
+
+What was tried or weighed:
+
+- **`extract_extradata` alone does not correct it**: the Matroska muxer (`mkv_check_new_extra_data`, `libavformat/matroskaenc.c`) takes a new AV1 header only where the encoder gave none, and `-flags -global_header` does not stop ffmpeg from asking for it.
+- **Through the `tee` muxer it does**, `-f tee "[f=matroska:bsfs/v=extract_extradata]output"`, which asks the encoder for none. Rejected: the path of the output then has to be escaped, and the progress loses its size, for a difference nothing reads.
+- **A right header in the track would not be every segment's.** From preset 0 to 5, SVT-AV1 takes superblocks of 128 instead of 64 above a QP of 57, a field of the header (`super_block_size`, `enc_handle.c`), but under 165,120 pixels, where it stays at 64: seen from 640x360, not at 480x270. So an output whose segments are on both sides holds two headers, where the mapping wants those of all the blocks identical, whatever the track says. The decoders above take the change at the keyframe.
+
 ### How to check a change
 
 Any change to how segments are cut or merged is checked by comparing the sorted timestamps of the video packets of the output with the master's, frame by frame.

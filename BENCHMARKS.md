@@ -52,6 +52,7 @@ The measurements behind the quality, banding, search time, file size and disk sp
 48. [`hevc_d3d12va` on an NVIDIA GPU](#hevc_d3d12va-on-an-nvidia-gpu)
 49. [Odd picture sizes](#odd-picture-sizes)
 50. [Packets `av1_nvenc` cuts short](#packets-av1_nvenc-cuts-short)
+51. [The sequence header in the track of an AV1 encode](#the-sequence-header-in-the-track-of-an-av1-encode)
 
 ## Setup
 
@@ -3382,3 +3383,25 @@ The size of the encode sptenc makes instead, against the one the driver would ha
 The PSNR can fall as the QP does, from an encode with B-frames to one without. Fidelity, which the search goes by, does not: `testsrc2` and gradients at 640x360, under `noise` of 14, 24 and 40 (`allf=t`), every QP from 1 to 14 through sptenc's function (1 to 6 for the gradients under 40, of which none was cut). The 40 encodes made again without B-frames are at 100 on every picture, and the size falls from each QP to the next, across the change too.
 
 What these runs do not settle: one GPU and one driver; real grain, whose shape and strength follow the film; sizes above 1920x1080 but for the buffer itself.
+
+## The sequence header in the track of an AV1 encode
+
+The AV1 sequence header a Matroska track declares (`CodecPrivate`), against the one its keyframes hold, field by field with the `trace_headers` bitstream filter. Run on 2026-12-30 on the first machine, with ffmpeg 9.0.2 (`n9.0.2-22-g46d8f462ee-20261001`, SVT-AV1 `v4.2.0-151`) and ffmpeg's master build of 2026-12 (`N-130592-g2f9b44c128-20261223`, SVT-AV1 `v4.3.0-152`), the same fields on both. The clips are FFV1, `testsrc2` with noise at 24000/1001 fps, encoded by sptenc's functions but where ffmpeg alone is named; the presets were compared at 322x182.
+
+| Encoder | Fields 0 in the track and 1 in the stream |
+|---|---|
+| `libsvtav1`, preset 3 (sptenc's), 4 and 5 | `enable_filter_intra`, `enable_intra_edge_filter`, `enable_interintra_compound`, `enable_warped_motion`, `enable_cdef`, `enable_restoration` |
+| `libsvtav1`, presets 1 and 2 | the same, `enable_masked_compound` and `enable_jnt_comp` |
+| `libsvtav1`, presets 6 to 8 | those of preset 3 but `enable_filter_intra` |
+| `libsvtav1`, presets 9 to 13 | `enable_intra_edge_filter`, `enable_warped_motion`, `enable_cdef` |
+| `av1_nvenc`, `libaom-av1` | none |
+
+- **Every other field is the same**: profile, level, tier, operating point, size, depth, colours, chroma location, film grain, display delay. At preset 3 the same six fields differ at 1280x720, 1920x1080 and 3840x2160, from an 8-bit clip, in 8 bits (ffmpeg alone), at QPs of 1, 35 and 63, and on clips of 1, 2, 5, 9 and 40 frames.
+- **Between the segments of one output**, at preset 3, `use_128x128_superblock` alone changes: 0 up to a QP of 57, 1 from 58, in the track and in the stream, at 640x360, 854x480, 1280x720 and 1920x1080. At 322x182 and 480x270 it stays 0, at 58 and 63 too. An `encode` of three segments kept at QPs of 63, 49 and 63 holds two sequence headers, and its track the first one's.
+- **The merge, `concat`, `remux` and mkvmerge 82.0** copy the track's header as it is.
+- **Decoded pictures.** One encode, with the header it has and with the stream's put in its track: the same MD5 for every frame, from the start and after a seek, with libdav1d, libaom, `av1_cuvid` and ffmpeg's `av1` decoder on NVDEC, on both builds. On a merge of segments at QPs of 60, 30 and 60, the four decoders give the same pictures.
+- **ffmpeg 9.1 on Windows** (SVT-AV1 `v4.3.0-139`), through its command line at preset 3: the same six fields.
+
+**Correcting it.** With `-flags -global_header`, with `extract_extradata` after the encoder, and with both, the track is unchanged. Through `-f tee "[f=matroska:bsfs/v=extract_extradata]output"` it holds the stream's header. The packets, their timestamps and the decoded pictures are the same, the file is 473 bytes larger, and ffmpeg's progress gives `total_size=N/A`. An output path holding `'`, `|` or `\` fails unless escaped.
+
+What these runs do not settle: `av1_vaapi`, and players on Android, on a television or on Apple's decoder, were not run.
