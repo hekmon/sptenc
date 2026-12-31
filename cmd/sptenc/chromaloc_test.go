@@ -170,11 +170,9 @@ func TestEncodePreSplit422NVEncChromaLocation(t *testing.T) {
 	testSegmentDeclaring(t, ctx, dir, "seg_01.mkv", fmt.Sprintf(source, "0.5"), "-c:v", "ffv1")
 	testSegmentDeclaring(t, ctx, dir, "seg_02.mkv", fmt.Sprintf(source, "0.5"), "-c:v", "ffv1")
 	original := testSegmentDeclaring(t, ctx, t.TempDir(), "original.mkv", fmt.Sprintf(source, "1"), "-c:v", "ffv1")
-	probe := filepath.Join(t.TempDir(), "probe.mkv")
-	if err := ffmpeg.HEVCNVEncEncodeQP(ctx, ffmpeg.HEVCNVEncEncodeQPConfig{Input: filepath.Join(dir, "seg_01.mkv"),
-		Preset: ffmpeg.NVEncPresetP7, Quantization: 30, Output: probe}); err != nil {
-		t.Skipf("%s does not encode on this machine: %s", ffmpeg.HEVCEncoderNVEnc, err)
-	}
+	// tried on 4:2:0: ffmpeg alone would hand the 4:2:2 of the segments to hevc_nvenc, which not every GPU encodes
+	needsEncoder(t, ctx, ffmpeg.HEVCEncoderNVEnc, testSegmentDeclaring(t, ctx, t.TempDir(), "trial.mkv",
+		"testsrc2=size=320x192:rate=24:duration=0.5,format=yuv420p10le", "-c:v", "ffv1"))
 	work := t.TempDir()
 	output := filepath.Join(work, "output.mkv")
 	log, err := runSptenc(t, nil, "encode", "--"+encoderFlagName, string(ffmpeg.HEVCEncoderNVEnc),

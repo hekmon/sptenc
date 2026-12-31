@@ -2,11 +2,13 @@ package ffmpeg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -122,6 +124,36 @@ func hevcColorsEncoders(t *testing.T, ctx context.Context, named ...Encoder) {
 			t.Skipf("ffmpeg has no %s encoder", encoder)
 		}
 	}
+}
+
+// plainEncode encodes two 10-bit pictures, as every encode of sptenc, with the encoder and none of sptenc's arguments,
+// and gives why it could not, nil when it did: what tells an encoder the machine does not have from arguments the
+// encoder refuses. Never nil for those it says nothing of: the VA-API and D3D12VA encoders, which take pictures uploaded
+// to a device such a command does not open, and hevc_videotoolbox without Apple silicon, where ffmpeg refuses it the
+// constant quality sptenc sets (-q:v).
+func plainEncode(t *testing.T, encoder Encoder) error {
+	t.Helper()
+	switch {
+	case encoder == HEVCEncoderVAAPI, encoder == AV1EncoderVAAPI, encoder == HEVCEncoderD3D12VA:
+		return errors.New("not tried without sptenc's arguments: it needs a device")
+	case encoder == HEVCEncoderVideoToolbox && runtime.GOARCH != "arm64":
+		return errors.New("no constant quality without Apple silicon")
+	}
+	if output, err := exec.CommandContext(t.Context(), FFMPEGBinary, "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
+		"testsrc2=size=320x192:rate=24,format=yuv420p10le", "-frames:v", "2", "-c:v", string(encoder), "-f", "null", "-").CombinedOutput(); err != nil {
+		return fmt.Errorf("%w\n%s", err, output)
+	}
+	return nil
+}
+
+// encodeFailed ends a test whose encode with sptenc's arguments failed with err: skipped when the encoder does not
+// encode on this machine, failed when it does (see plainEncode).
+func encodeFailed(t *testing.T, encoder Encoder, err error) {
+	t.Helper()
+	if missing := plainEncode(t, encoder); missing != nil {
+		t.Skipf("%s does not encode on this machine: %s (%s)", encoder, err, missing)
+	}
+	t.Fatalf("%s encodes on this machine, and not with sptenc's arguments: %s", encoder, err)
 }
 
 // hevcColorsFFmpeg runs ffmpeg and fails the test when it fails.

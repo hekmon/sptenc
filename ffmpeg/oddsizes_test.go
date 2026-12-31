@@ -31,7 +31,8 @@ func TestCheckEncodeSize(t *testing.T) {
 // the last column and row of each plane, where it says nothing, a failure, another size or other pictures
 // where it refuses. The last column and row of the clip differ from those beside them, so that a copy of a
 // neighbour shows. An encoder corrected since fails the test: its refusal is to be removed. Skipped without
-// ffmpeg or ffprobe, and an encoder that does not encode an even size.
+// ffmpeg or ffprobe, and an encoder that does not encode on the machine: one that does and fails on an even
+// size fails the test (see encodeFailed).
 func TestEncodersOddSizes(t *testing.T) {
 	ctx := context.Background()
 	hevcColorsEncoders(t, ctx, "ffv1")
@@ -126,7 +127,7 @@ func TestEncodersOddSizes(t *testing.T) {
 				err := encode(input, output)
 				if size == [2]int{320, 180} {
 					if err != nil {
-						t.Skipf("%s does not encode on this machine: %s", encoder, err)
+						encodeFailed(t, encoder, err)
 					}
 					if lost := kept(t, input, output, size[0], size[1]); lost != "" {
 						t.Fatalf("an even size should be kept: %s", lost)

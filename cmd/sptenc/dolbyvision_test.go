@@ -1121,9 +1121,14 @@ func TestEncodeKeepsDolbyVisionHardware(t *testing.T) {
 	}
 }
 
-// needsEncoder skips the test unless the encoder encodes the clip on this machine.
+// needsEncoder skips the test unless the encoder encodes the clip on this machine, asked of ffmpeg alone: with
+// arguments of sptenc's, one the encoder refuses would skip the test instead of failing it. hevc_videotoolbox
+// is skipped without Apple silicon, where ffmpeg refuses it the constant quality sptenc sets (-q:v).
 func needsEncoder(t *testing.T, ctx context.Context, encoder ffmpeg.Encoder, clip string) {
 	t.Helper()
+	if encoder == ffmpeg.HEVCEncoderVideoToolbox && runtime.GOARCH != "arm64" {
+		t.Skipf("%s has no constant quality without Apple silicon", encoder)
+	}
 	output := filepath.Join(t.TempDir(), "probe.mkv")
 	if said, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-i", clip, "-map", "0:V:0",
 		"-frames:v", "2", "-c:v", string(encoder), output).CombinedOutput(); err != nil {

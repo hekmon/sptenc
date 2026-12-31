@@ -21,7 +21,6 @@ import (
 	"github.com/hekmon/sptenc/core"
 	"github.com/hekmon/sptenc/ffmpeg"
 	"github.com/hekmon/sptenc/mkvtoolnix"
-	"github.com/hekmon/sptenc/pipeline"
 
 	"github.com/hekmon/liveterm/v2"
 	"github.com/urfave/cli/v3"
@@ -1827,17 +1826,11 @@ func TestEncodeHDRHardware(t *testing.T) {
 	ctx := context.Background()
 	clips := t.TempDir()
 	pq := testClipTransfer(t, ctx, clips, "pq.mkv", "smpte2084")
-	stream, err := (&pipeline.EncoderAdapter{Encoder: ffmpeg.HEVCEncoderNVEnc}).ProbeStream(ctx, pq, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for encoder, codec := range map[ffmpeg.Encoder]ffmpeg.CodecName{
 		ffmpeg.HEVCEncoderNVEnc: ffmpeg.CodecVideoHEVC, ffmpeg.AV1EncoderNVEnc: ffmpeg.CodecVideoAV1,
 		ffmpeg.HEVCEncoderVideoToolbox: ffmpeg.CodecVideoHEVC} {
 		t.Run(string(encoder), func(t *testing.T) {
-			if err := (&pipeline.EncoderAdapter{Encoder: encoder}).Encode(ctx, pq, filepath.Join(t.TempDir(), "probe.mkv"), 30, stream, nil, nil, nil); err != nil {
-				t.Skipf("%s does not encode on this machine: %s", encoder, err)
-			}
+			needsEncoder(t, ctx, encoder, pq)
 			run := func(clip string) (log, output, work string, err error) {
 				t.Helper()
 				work = t.TempDir()

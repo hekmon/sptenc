@@ -170,7 +170,7 @@ func TestEncodersDeclareChromaLocation(t *testing.T) {
 				output := filepath.Join(dir, string(tc.encoder)+"_"+location+".mkv")
 				if err := tc.encode(clips[location], output); err != nil {
 					if tc.encoder == HEVCEncoderNVEnc || tc.encoder == AV1EncoderNVEnc {
-						t.Skipf("%s does not encode on this machine: %s", tc.encoder, err)
+						encodeFailed(t, tc.encoder, fmt.Errorf("%s: %w", location, err))
 					}
 					t.Fatalf("%s: %s", location, err)
 				}
@@ -252,7 +252,7 @@ func TestHEVCNVEncChromaLocationScore(t *testing.T) {
 	}
 	encode := filepath.Join(dir, "encode.mkv")
 	if err := HEVCNVEncEncodeQP(ctx, HEVCNVEncEncodeQPConfig{Input: clip, Preset: NVEncPresetP7, Quantization: 30, Output: encode}); err != nil {
-		t.Skipf("%s does not encode on this machine: %s", HEVCEncoderNVEnc, err)
+		encodeFailed(t, HEVCEncoderNVEnc, err)
 	}
 	pictures := filepath.Join(dir, "pictures.mkv")
 	if output, err := exec.CommandContext(ctx, FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-i", encode,

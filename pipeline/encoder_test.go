@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -98,8 +99,8 @@ func TestEncoderAdapter_ComputeVMAF(t *testing.T) {
 // machine, a segment as a user's own split holds them: with audio, its video starting 60 ms
 // after it. The encode must hold the video alone, every frame of it, and start with it: that is
 // what puts the encodes of a pre-split directory on one frame grid whatever their segments
-// hold (see ffmpeg.HEVCLibx265EncodeQP). An encoder that can not encode the video alone here
-// (a GPU or a library the machine does not have) is skipped.
+// hold (see ffmpeg.HEVCLibx265EncodeQP). An encoder that does not encode on the machine (a GPU or
+// a library it does not have) is skipped, one that fails on the video alone is not (see encodeFailed).
 func TestEncoderAdapter_EncodeVideoAlone(t *testing.T) {
 	for _, bin := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary} {
 		if _, err := exec.LookPath(bin); err != nil {
@@ -149,7 +150,7 @@ func TestEncoderAdapter_EncodeVideoAlone(t *testing.T) {
 				return output, adapter.Encode(ctx, input, output, qp, stream, nil, nil, nil)
 			}
 			if _, err := encode(videoOnly, "video_only.mkv"); err != nil {
-				t.Skipf("%s does not encode on this machine: %s", encoder, err)
+				encodeFailed(t, encoder, err)
 			}
 			output, err := encode(segment, "segment.mkv")
 			if err != nil {
@@ -175,8 +176,9 @@ func TestEncoderAdapter_EncodeVideoAlone(t *testing.T) {
 // TestEncoderAdapter_EncodeQPRangeEnds encodes for real, with every encoder that works on the
 // machine, at both ends of its QP range (ffmpeg.GetEncoderQPRange): the search reaches either
 // one, qpMin on a best effort or a CAMBI walk down to it, qpMax on a segment every QP passes,
-// and an end the encoder refuses fails the run there. An encoder that can not encode the
-// middle of its range here (a GPU or a library the machine does not have) is skipped.
+// and an end the encoder refuses fails the run there. An encoder that does not encode on the
+// machine (a GPU or a library it does not have) is skipped, one that refuses the middle of its
+// range is not (see encodeFailed).
 func TestEncoderAdapter_EncodeQPRangeEnds(t *testing.T) {
 	for _, bin := range []string{ffmpeg.FFMPEGBinary, ffmpeg.FFProbeBinary} {
 		if _, err := exec.LookPath(bin); err != nil {
@@ -224,7 +226,7 @@ func TestEncoderAdapter_EncodeQPRangeEnds(t *testing.T) {
 				return err
 			}
 			if err := encode((qpMin + qpMax) / 2); err != nil {
-				t.Skipf("%s does not encode on this machine: %s", encoder, err)
+				encodeFailed(t, encoder, err)
 			}
 			for _, qp := range []int{qpMin, qpMax} {
 				if err := encode(qp); err != nil {
@@ -233,6 +235,25 @@ func TestEncoderAdapter_EncodeQPRangeEnds(t *testing.T) {
 			}
 		})
 	}
+}
+
+// encodeFailed ends a test whose first encode, with sptenc's arguments, failed with err: failed when the encoder
+// encodes on this machine, skipped otherwise. ffmpeg alone is asked, for two 10-bit pictures, as every encode of
+// sptenc, with none of its arguments: one the encoder refuses would skip the test instead of failing it. Skipped
+// whatever the cause: the VA-API and D3D12VA encoders, which take pictures uploaded to a device such a command does
+// not open, and hevc_videotoolbox without Apple silicon, where ffmpeg refuses it the constant quality sptenc sets (-q:v).
+func encodeFailed(t *testing.T, encoder ffmpeg.Encoder, err error) {
+	t.Helper()
+	switch {
+	case encoder == ffmpeg.HEVCEncoderVAAPI, encoder == ffmpeg.AV1EncoderVAAPI, encoder == ffmpeg.HEVCEncoderD3D12VA,
+		encoder == ffmpeg.HEVCEncoderVideoToolbox && runtime.GOARCH != "arm64":
+		t.Skipf("%s does not encode on this machine: %s", encoder, err)
+	}
+	if said, plain := exec.CommandContext(t.Context(), ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
+		"testsrc2=size=320x192:rate=24,format=yuv420p10le", "-frames:v", "2", "-c:v", string(encoder), "-f", "null", "-").CombinedOutput(); plain != nil {
+		t.Skipf("%s does not encode on this machine: %s\n%s", encoder, plain, said)
+	}
+	t.Fatalf("%s encodes on this machine, and not with sptenc's arguments: %s", encoder, err)
 }
 
 // d3d12vaNoBFramesHere asks the GPU, for hevc_d3d12va alone, whether its encodes must go without B-frames,
@@ -332,7 +353,7 @@ func TestEncoderAdapter_Trial(t *testing.T) {
 			qpMin, qpMax, _ := adapter.QPRange()
 			if err := adapter.Encode(t.Context(), clip, filepath.Join(work, "encode.mkv"), (qpMin+qpMax)/2, core.VideoStream{}, nil,
 				func(msg string) { segment = append(segment, msg) }, nil); err != nil {
-				t.Skipf("%s does not encode on this machine: %s", encoder, err)
+				encodeFailed(t, encoder, err)
 			}
 			answer, err := adapter.Trial(t.Context(), 320, 192, "24000/1001", work, nil, func(msg string) { trial = append(trial, msg) })
 			if err != nil {
@@ -510,7 +531,7 @@ func TestEncoderAdapter_NoMastering(t *testing.T) {
 			plain := filepath.Join(t.TempDir(), "plain.mkv")
 			run(ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "color=size=320x192:rate=24", "-frames:v", "2", "-c:v", "ffv1", plain)
 			if _, err := encode(plain, false); err != nil {
-				t.Skipf("%s does not encode on this machine: %s", encoder, err)
+				encodeFailed(t, encoder, err)
 			}
 			for _, clip := range clips {
 				name := filepath.Base(clip)

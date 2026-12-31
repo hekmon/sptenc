@@ -201,7 +201,7 @@ func TestDecodedSize(t *testing.T) {
 			hevcColorsFFmpeg(t, ctx, "-f", "lavfi", "-i", "color=gray:size=322x182:rate=24", "-frames:v", "4",
 				"-c:v", "libx264", "-pix_fmt", "yuv420p", input)
 			if err := encode(input, output); err != nil {
-				t.Skipf("%s does not encode on this machine: %s", encoder, err)
+				encodeFailed(t, encoder, err)
 			}
 			crop(t, input, FFProbeCropping{Right: 2, Bottom: 2})
 			if err := encode(input, output); err != nil {

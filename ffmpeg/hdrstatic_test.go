@@ -24,7 +24,8 @@ type hdrStaticHardwareEncoder struct {
 
 // hdrStaticHardware gives the hardware encoders that encode on this machine, each tried on a clip that declares no
 // static metadata: every one planHDRStatic is there for, so that a machine with another GPU runs the tests on its own.
-// The others are logged with what they say. hevc_d3d12va gets the B-frames its GPU takes, as in a run.
+// The others are logged with what they say, and one that encodes on the machine but not with sptenc's arguments fails
+// the test (see plainEncode). hevc_d3d12va gets the B-frames its GPU takes, as in a run.
 func hdrStaticHardware(t *testing.T, encoders EncodersInfo) (hardware []hdrStaticHardwareEncoder) {
 	t.Helper()
 	ctx := t.Context()
@@ -72,7 +73,11 @@ func hdrStaticHardware(t *testing.T, encoders EncodersInfo) (hardware []hdrStati
 			noBFrames = answer.Off
 		}
 		if err := encoder.encode(clip, output, nil, nil); err != nil {
-			t.Logf("%s does not encode on this machine: %s", encoder.name, err)
+			if missing := plainEncode(t, encoder.name); missing != nil {
+				t.Logf("%s does not encode on this machine: %s (%s)", encoder.name, err, missing)
+			} else {
+				t.Errorf("%s encodes on this machine, and not with sptenc's arguments: %s", encoder.name, err)
+			}
 			continue
 		}
 		hardware = append(hardware, encoder)
