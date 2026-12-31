@@ -104,7 +104,9 @@ Limits:
 
 - The pictures declare no colours and come from FFV1: the hardware decoding of a pre-split segment, the conversion of its pixel format, the light level and the mastering display of a PQ source are not tried.
 - The memory of a whole segment, and that of several at a time, are not either.
-- `hevc_vaapi`, `av1_vaapi` and `hevc_videotoolbox` were not run.
+- **A size `hevc_videotoolbox` does not take is refused after the two waits**, not at once: ffmpeg gives VideoToolbox's error number, says for one of the two (-12903) that the encoder may be busy, and names the size only among what may be wrong ([measured](../BENCHMARKS.md#the-trial-of-hevc_videotoolbox)).
+- **Above some 100 million pixels, ffmpeg does not read back the FFV1 it writes**: the trial fails there with every encoder, and refuses a directory whose segments would be encoded as they are.
+- `hevc_vaapi` and `av1_vaapi` were not run.
 
 ## NVENC
 

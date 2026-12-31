@@ -3332,7 +3332,7 @@ A rotation of 90 degrees was not told by a failure: the light level of 12 PQ fra
 
 ### The largest and smallest pictures of the encoders
 
-Two to four frames through ffmpeg alone, with the preset sptenc uses. Those in bold were also given to `encode`, which failed on each at its first encode, once the master was written.
+Two to four frames through ffmpeg alone, with the preset sptenc uses. Those in bold were also given to `encode`, which failed on each at its first encode, once the master was written. `hevc_videotoolbox` was run apart, on the M4 Max: its runs are [below](#the-trial-of-hevc_videotoolbox).
 
 | Encoder | Encoded | Refused |
 |---|---|---|
@@ -3340,6 +3340,7 @@ Two to four frames through ffmpeg alone, with the preset sptenc uses. Those in b
 | `av1_nvenc` | 130x130, 190x128, 192x126, 8192x256, 256x8192 | **128x128**, **160x64**, **256x48**, 256x50, 8194x256, 256x8194, **8194x800**, **800x8194** |
 | `libsvtav1` | 16x16, 16384x256, 256x8704, 5760x3240, 6016x3384 | 16386x256, 256x8706, **1000x8706**, 6144x3456, 7680x3200, **7680x4320** |
 | `libx265` | 16x16, 16386x256, 256x16386, 7680x4320 | none tried |
+| `hevc_videotoolbox` (M4 Max) | 2x2, 16x16, 162x90, 642x362, 7680x4320, 8192x8192, 8194x8192, 8192x8194, 16384x8192, 8192x16384 | 8194x8194, 12288x8640, 16384x8194, 8194x16384, 16386x256, 256x16386 |
 
 - 6144x3456 and above fail on the preset: `8k+ resolution support is limited to M5 and faster presets`, where sptenc uses 3. The SVT-AV1 v4.2.0 of ffmpeg 9.0.2 says the same at the same sizes, and v0.2.0 failed the same way.
 - The small sizes refused are under what the default VMAF models take, so `encode` was given them with `--vmaf-model vmaf_v0.6.1`. At the smallest sizes those models take (216x160, 160x216, 1864x160), both NVENC encoders encode.
@@ -3362,7 +3363,35 @@ What `encode` adds before its first long step: two black pictures made in FFV1, 
 - **A whole `encode` refused**, from its start to its end, ffprobe and the check of the VMAF model included: 1.4 to 3.0 s on a 7680x4320 file with `libsvtav1`, 0.5 s on a 1280x720 one with `hevc_nvenc` and no GPU (`CUDA_VISIBLE_DEVICES=-1`).
 - **While other encodes hold every session of the GPU**, `hevc_nvenc` on 30 s of 640x360. The driver of the RTX 5090 gives 12: with 11 held the trial passes, with 12 it fails (`OpenEncodeSessionEx failed: incompatible client key (21)`). Held for 2.5 s more, they stop a trial that tries again at once, where `158383c`, which tries nothing, completes: its first encode comes once they have ended. With the waits, 5 s then 15 s, the run completes at the second try; at the third, held for 16.5 s more; and is refused, held for 41.5 s more.
 
-What these runs do not settle: one GPU, whose limits are not those of older ones; `hevc_vaapi`, `av1_vaapi` and `hevc_videotoolbox` were not run.
+What these runs do not settle: one GPU, whose limits are not those of older ones; `hevc_vaapi` and `av1_vaapi` were not run.
+
+### The trial of `hevc_videotoolbox`
+
+Run on 2026-12-31 on the Apple M4 Max of [VideoToolbox](#videotoolbox), macOS 27.2.1, sptenc built from `23d5a3d`, with Homebrew's ffmpeg 9.1 and with ffmpeg's master build N-131011-gd65878e7c9, other work running on the machine. Generated clips alone (`testsrc2`, 24 fps; black for what a refused size prints).
+
+**The sizes it takes**, four 10-bit pictures through ffmpeg alone with sptenc's arguments, the same with both ffmpeg: every even size tried from 2x2 on, multiple of 16 or not, up to 16384 pixels on one side and 8192 on the other. The encodes hold every frame at the size asked, and VideoToolbox decodes the 22 sizes it was given back to the pictures of the software decoder. Beyond, it does not start, and ffmpeg prints, the same with both:
+
+| Size | ffmpeg's first lines |
+|---|---|
+| both sides above 8192, or a height above 16384: 8194x8194, 16384x8194, 16386x8194, 1600x16386 | `Cannot create compression session: -12903`, then `Try -allow_sw 1. The hardware encoder may be busy, or not supported.` |
+| a width above 16384 and a height of 8192 at most: 16386x1600, 16386x8192, 32768x256 | `Cannot prepare encoder: -12902` |
+| all of them, next | `Error while opening encoder - maybe incorrect parameters such as bit_rate, rate, width or height.` |
+
+**The time of the trial**, five runs of each, within 0.01 s of each other:
+
+| ffmpeg | 1920x1080 | 3840x2160 | 7680x4320 | 16384x4320 |
+|---|---|---|---|---|
+| 9.1 | 0.32 s | 0.54 s | 1.6 s | 3.1 s |
+| N-131011 | 0.29 s | 0.51 s | 1.5 s | 3.1 s |
+
+**Whole runs of `encode`**, on clips of 2 to 12 frames, those the default models or the CAMBI gate do not take given `--vmaf-model vmaf_v0.6.1` or `--cambi-mean -1`:
+
+- **67 runs that passed the trial all ended well**, 31 with ffmpeg 9.1 and 36 with N-131011, their outputs holding every frame at the size of the source: files in 4:2:0, 8-bit or 10-bit, from 64x64 (16x16 with N-131011) to 16384x6144, 642x362, 1918x1078, 8194x800 and 800x8194 among them; in 10-bit 4:4:4 and in gray, up to 8194x800; directories of HEVC segments at 642x362, 1918x1078 and 8194x800; and PQ files with N-131011, from 216x160 to 8194x4320 and 4320x8194.
+- **10 runs were refused by the encoder**, at 16386x1600 (8-bit, 4:4:4, gray, a directory), 1600x16386, 8194x8194 and, in PQ, 16386x4320: status 1 after 24 to 32 s, 20 of them the two waits, ffmpeg naming the size only among what may be wrong. No output, and nothing left in the working directory.
+- **`libx265` encodes what it refuses**: 16386x1600 with both ffmpeg, 8194x8194 with 9.1 and 1600x16386 with N-131011, three 10-bit pictures each, ended well.
+- **Pictures ffmpeg does not read back from FFV1 fail the trial of every encoder.** It writes them, and refuses them as `slice count unsupported`: 12288x8640 and above, not 16384x6144. The master `sptenc master` writes of a 16384x8192 file is not read either, so `encode` can not take one. A directory of HEVC segments of 16384x8192, which needs none, is refused the same way with `hevc_videotoolbox` and `libx265`, after 29 s, though `hevc_videotoolbox` encodes these pictures.
+
+What these runs do not settle: one chip and one version of macOS; longer clips at the largest sizes; several segments at a time.
 
 ## Packets `av1_nvenc` cuts short
 

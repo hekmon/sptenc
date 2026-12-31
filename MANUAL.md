@@ -435,7 +435,7 @@ One episode is one data point: the size gap depends on the content, on the encod
 **`encode` tries its encoder before anything long**: two black pictures of the size and the frame rate the encodes will have, encoded with the settings of the run. An encoder that does not work on this machine, or does not take these pictures, is refused there, not once the scenes are detected and the master written. It takes 0.2 to 2 s up to 3840x2160, and under 3 s at 7680x4320 ([figures](BENCHMARKS.md#the-trial-of-the-encoders)). `hevc_d3d12va` has a longer one, of its B-frames too (see the note above).
 
 - **It fails for what will not change**, a size, a frame rate, no GPU, a wrong index: the run is refused at once, with what ffmpeg says and what to do.
-- **It fails for anything else**: it is tried again 5 s later, then 15 s after that, each said on a line. An NVIDIA GPU runs a number of encodes at a time, those of every program together, and refuses the next until one ends. The run goes on with a warning if it passes, and is refused if it does not.
+- **It fails for anything else**: it is tried again 5 s later, then 15 s after that, each said on a line. An NVIDIA GPU runs a number of encodes at a time, those of every program together, and refuses the next until one ends. The run goes on with a warning if it passes, and is refused if it does not. A size `hevc_videotoolbox` does not take is among these, ffmpeg naming the size only among what may be wrong.
 - **It does not end within a minute**: a warning, and the run goes on, a slow or a busy machine being no reason to refuse it.
 
 What it meets most:
@@ -447,6 +447,7 @@ What it meets most:
 | `Provided device doesn't support required NVENC features` | the GPU does not do something that is asked, without a word of what: on an RTX 5090, pictures above 8192 pixels a side | another encoder |
 | `OpenEncodeSessionEx failed: incompatible client key` | the GPU gives no session: it already runs as many encodes as its driver allows (12 with that of an RTX 5090) | wait for other encodes to end, or another encoder |
 | `Frame dimensions are less than the minimum supported value` | pictures too small for NVENC: 128x128, for instance | `libx265` or `libsvtav1` |
+| `Cannot create compression session: -12903`, `Cannot prepare encoder: -12902` | pictures too large for `hevc_videotoolbox`: on an Apple M4 Max, both sides above 8192 pixels or a height above 16384 for the first, a width above 16384 with a height of 8192 at most for the second. ffmpeg adds to the first that the encoder may be busy | `libx265` |
 | `Could not dynamically load CUDA`, `no CUDA-capable device is detected` | no NVIDIA GPU, no driver, or `CUDA_VISIBLE_DEVICES` hiding it | the driver, the variable, or another encoder |
 
 The two pictures are written in FFV1, as a master is. With an ffmpeg that has no FFV1 encoder, a file is refused, and a directory whose segments are encoded as they are goes on untried, with a line saying so.
