@@ -293,7 +293,7 @@ Limits:
 | `hevc_nvenc`, with a lookahead | zeros on the last ones of a segment, all of them up to 28 frames | [ffmpeg's wrapper](#hevc_nvenc-and-its-lookahead) |
 | `av1_nvenc` | nothing | [the driver](#av1_nvenc) |
 | `hevc_d3d12va` | nothing | [ffmpeg hands it none](#hevc_d3d12va-and-hevc_videotoolbox) |
-| `hevc_videotoolbox` | not run, nothing as read | the same |
+| `hevc_videotoolbox` | nothing | the same |
 | `hevc_vaapi`, `av1_vaapi` | not run, both as read | |
 
 **How it is done:**
@@ -364,9 +364,9 @@ Then the test above, on every length: "the encoder alone" is skipped with a line
 
 ### `hevc_d3d12va` and `hevc_videotoolbox`
 
-`ENCODER` is `hevc_d3d12va -bf 0`, with `-init_hw_device d3d12va` first and `-vf hwupload` before `-c:v`: the line holding `video:` alone today. Without `-bf 0`, the encode [fails on an NVIDIA GPU](#b-frames-and-the-driver). On a Mac, `hevc_videotoolbox -profile:v main10 -q:v 50`, a command that was not run.
+`ENCODER` is `hevc_d3d12va -bf 0`, with `-init_hw_device d3d12va` first and `-vf hwupload` before `-c:v`: the line holding `video:` alone today. Without `-bf 0`, the encode [fails on an NVIDIA GPU](#b-frames-and-the-driver). On a Mac, `hevc_videotoolbox -profile:v main10 -q:v 50`: the same line alone.
 
-**Where the defect is.** In ffmpeg, which never gives them these metadata: `libavcodec/d3d12va_encode_hevc.c` and `libavcodec/videotoolboxenc.c` name neither (read in 9.0.2 and in the master branch of 2026-12). Seen for `hevc_d3d12va` with ffmpeg 9.1 on Windows and driver 621.47.
+**Where the defect is.** In ffmpeg, which never gives them these metadata: `libavcodec/d3d12va_encode_hevc.c` and `libavcodec/videotoolboxenc.c` name neither (read in 9.0.2 and in the master branch of 2026-12). Seen for `hevc_d3d12va` with ffmpeg 9.1 on Windows and driver 621.47, and for `hevc_videotoolbox` with ffmpeg 9.1 and N-131011-gd65878e7c9 on macOS 27.2.1 (an M4 Max).
 
 **VA-API**: `vaapi_encode_h265.c` and `vaapi_encode_av1.c` write both from the frames (read in the same two). No machine here runs them.
 

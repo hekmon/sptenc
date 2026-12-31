@@ -179,7 +179,7 @@ func hdrStaticReadCaptions(t *testing.T, path string) (captions string) {
 // as those of the others, and that part says that nothing was written.
 //
 // One of the HEVC clips holds captions, one on each picture: those the encoder writes are still there after sptenc's
-// writing. The NVENC encoders write them; hevc_d3d12va writes none (seen with ffmpeg 9.1).
+// writing. The NVENC encoders write them; hevc_d3d12va and hevc_videotoolbox write none (seen with ffmpeg 9.1).
 //
 // Skipped without ffmpeg, ffprobe, FFV1 or any hardware encoder that encodes here; the HEVC clips without libx265.
 func TestHardwareEncodersKeepHDRStaticMetadata(t *testing.T) {

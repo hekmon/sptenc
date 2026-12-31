@@ -1248,18 +1248,18 @@ func TestCheckHDRSource(t *testing.T) {
 		{name: "the first frame not read", stream: stream(hdrTestPQColors), read: true,
 			refusal: "failed to read the HDR metadata of the first frame of the source x.mkv: no frame"},
 		// 5. an encoder not known to keep the static metadata: see TestHDRStaticMetadataRefusal
-		{name: "static metadata, hevc_videotoolbox", stream: stream(hdrTestPQColors), frame: frame(hdrTestMastering, hdrTestLightLevel),
-			encoder: ffmpeg.HEVCEncoderVideoToolbox, forced: ffmpeg.VMAFModelFHD, read: true,
-			refusal: "the source x.mkv is coded with the PQ transfer, and its output declares the mastering display and the content light level it declares on every keyframe, which was never checked on an encode of hevc_videotoolbox: use libx265, hevc_nvenc, hevc_d3d12va, libsvtav1 or av1_nvenc for this source (MANUAL.md, HDR sources, says how to check another)"},
+		{name: "static metadata, hevc_vaapi", stream: stream(hdrTestPQColors), frame: frame(hdrTestMastering, hdrTestLightLevel),
+			encoder: ffmpeg.HEVCEncoderVAAPI, forced: ffmpeg.VMAFModelFHD, read: true,
+			refusal: "the source x.mkv is coded with the PQ transfer, and its output declares the mastering display and the content light level it declares on every keyframe, which was never checked on an encode of hevc_vaapi: use libx265, hevc_nvenc, hevc_d3d12va, hevc_videotoolbox, libsvtav1 or av1_nvenc for this source (MANUAL.md, HDR sources, says how to check another)"},
 		{name: "static metadata in the stream alone, av1_vaapi", stream: stream(hdrTestPQColors, hdrTestLightLevel), frame: frame(),
 			encoder: ffmpeg.AV1EncoderVAAPI, read: true,
-			refusal: "the source x.mkv is coded with the PQ transfer, and its output declares the content light level it declares on every keyframe, which was never checked on an encode of av1_vaapi: use libx265, hevc_nvenc, hevc_d3d12va, libsvtav1 or av1_nvenc for this source (MANUAL.md, HDR sources, says how to check another)"},
+			refusal: "the source x.mkv is coded with the PQ transfer, and its output declares the content light level it declares on every keyframe, which was never checked on an encode of av1_vaapi: use libx265, hevc_nvenc, hevc_d3d12va, hevc_videotoolbox, libsvtav1 or av1_nvenc for this source (MANUAL.md, HDR sources, says how to check another)"},
 		{name: "no static metadata, hevc_vaapi", stream: stream(hdrTestPQColors), frame: frame(hdrTestLightLevel0),
 			encoder: ffmpeg.HEVCEncoderVAAPI, read: true,
-			refusal: "the source x.mkv is coded with the PQ transfer, and its output declares the content light level measured on its pictures on every keyframe, which was never checked on an encode of hevc_vaapi: use libx265, hevc_nvenc, hevc_d3d12va, libsvtav1 or av1_nvenc for this source (MANUAL.md, HDR sources, says how to check another)"},
-		{name: "no static metadata, hevc_videotoolbox", stream: stream(hdrTestPQColors), frame: frame(),
-			encoder: ffmpeg.HEVCEncoderVideoToolbox, read: true,
-			refusal: "the source x.mkv is coded with the PQ transfer, and its output declares the content light level measured on its pictures on every keyframe, which was never checked on an encode of hevc_videotoolbox: use libx265, hevc_nvenc, hevc_d3d12va, libsvtav1 or av1_nvenc for this source (MANUAL.md, HDR sources, says how to check another)"},
+			refusal: "the source x.mkv is coded with the PQ transfer, and its output declares the content light level measured on its pictures on every keyframe, which was never checked on an encode of hevc_vaapi: use libx265, hevc_nvenc, hevc_d3d12va, hevc_videotoolbox, libsvtav1 or av1_nvenc for this source (MANUAL.md, HDR sources, says how to check another)"},
+		{name: "nothing declared, hevc_vaapi", stream: stream(hdrTestPQColors), frame: frame(),
+			encoder: ffmpeg.HEVCEncoderVAAPI, read: true,
+			refusal: "the source x.mkv is coded with the PQ transfer, and its output declares the content light level measured on its pictures on every keyframe, which was never checked on an encode of hevc_vaapi: use libx265, hevc_nvenc, hevc_d3d12va, hevc_videotoolbox, libsvtav1 or av1_nvenc for this source (MANUAL.md, HDR sources, says how to check another)"},
 		{name: "a mastering display in part, av1_nvenc", stream: stream(hdrTestPQColors, hdrTestLightLevel), frame: frame(hdrTestMasteringLuminances),
 			encoder: ffmpeg.AV1EncoderNVEnc, read: true, declaredKept: true}, // left out: see TestLeaveOutMasteringDisplay
 		{name: "a mastering display in part, hevc_nvenc", stream: stream(hdrTestPQColors, hdrTestLightLevel), frame: frame(hdrTestMasteringLuminances),
@@ -1346,10 +1346,10 @@ func TestCheckHDRSource(t *testing.T) {
 }
 
 // TestHDRStaticMetadataRefusal holds the encoders a PQ source is taken with, every encoder against
-// each declaration: libx265, hevc_nvenc, hevc_d3d12va, libsvtav1 and av1_nvenc whatever the source
-// declares, the others refused for every PQ
-// source, the output declaring a content light level whether the source declares one or it is measured,
-// each refusal naming what the output declares.
+// each declaration: libx265, hevc_nvenc, hevc_d3d12va, hevc_videotoolbox, libsvtav1 and av1_nvenc
+// whatever the source declares, the others refused for every PQ source, the output declaring a content
+// light level whether the source declares one or it is measured, each refusal naming what the output
+// declares.
 func TestHDRStaticMetadataRefusal(t *testing.T) {
 	display := hdrTestFrame(t, `{"side_data_list": [`+hdrTestMastering+`]}`)
 	light := hdrTestFrame(t, `{"side_data_list": [`+hdrTestLightLevel+`]}`)
@@ -1390,7 +1390,7 @@ func TestHDRStaticMetadataRefusal(t *testing.T) {
 		ffmpeg.AV1EncoderNVEnc:         true,
 		ffmpeg.HEVCEncoderD3D12VA:      true,
 		ffmpeg.HEVCEncoderVAAPI:        false,
-		ffmpeg.HEVCEncoderVideoToolbox: false,
+		ffmpeg.HEVCEncoderVideoToolbox: true,
 		ffmpeg.AV1EncoderVAAPI:         false,
 		ffmpeg.AV1EncoderLibaom:        false,
 	} {
@@ -1400,7 +1400,7 @@ func TestHDRStaticMetadataRefusal(t *testing.T) {
 			if !taken {
 				want = "the source x.mkv is coded with the PQ transfer, and its output declares " + declaration.carried +
 					" on every keyframe, which was never checked on an encode of " + string(encoder) +
-					": use libx265, hevc_nvenc, hevc_d3d12va, libsvtav1 or av1_nvenc for this source (MANUAL.md, HDR sources, says how to check another)"
+					": use libx265, hevc_nvenc, hevc_d3d12va, hevc_videotoolbox, libsvtav1 or av1_nvenc for this source (MANUAL.md, HDR sources, says how to check another)"
 			}
 			if got := fmt.Sprint(err); (want == "" && err != nil) || (want != "" && got != want) {
 				t.Errorf("%s, %s: want %q, got %v", encoder, declaration.name, want, err)
@@ -1809,17 +1809,19 @@ func TestEncodeClassifiedHDRModel(t *testing.T) {
 	}
 }
 
-// TestEncodeHDRNVEnc runs encode for real with hevc_nvenc, then with av1_nvenc (the network replaced by
-// brightnessScorer, scratch cache and temporary directories), each skipped where it does not encode and
-// both where libvmaf does not run the HDR models: a clip declaring the PQ transfer and BT.2020's
-// primaries and matrix, and no mastering display nor light level, is encoded, its output declaring
-// them; a PQ clip declaring a mastering display and a light level, cut into segments of 1, 12 and
-// 40 frames, is encoded too, every keyframe of its output carrying the clip's values in its own
-// bitstream and the end check saying nothing. The encode command lines --debug prints hold
-// -rc-lookahead 32: with it hevc_nvenc writes zeros on every keyframe of a segment of 28 frames or
-// fewer, and av1_nvenc never writes anything, so the test fails on them where sptenc does not write the
-// values itself (see ffmpeg/README.md, The static metadata of the hardware encoders).
-func TestEncodeHDRNVEnc(t *testing.T) {
+// TestEncodeHDRHardware runs encode for real with hevc_nvenc, av1_nvenc and hevc_videotoolbox (the
+// network replaced by brightnessScorer, scratch cache and temporary directories), each skipped where it
+// does not encode and all where libvmaf does not run the HDR models: a clip declaring the PQ transfer
+// and BT.2020's primaries and matrix, and no mastering display nor light level, is encoded, its output
+// declaring them, every keyframe carrying in its own bitstream the light level measured and no
+// mastering display; a PQ clip declaring a mastering display and a light level, cut into segments of
+// 1, 12 and 40 frames, is encoded too, every keyframe of its output carrying the clip's values in its
+// own bitstream and the end check saying nothing. The encode command lines --debug prints with NVENC
+// hold -rc-lookahead 32: with it hevc_nvenc writes zeros on every keyframe of a segment of 28 frames
+// or fewer. av1_nvenc and hevc_videotoolbox never write anything. So the test fails on the three where
+// sptenc does not write the values itself (see ffmpeg/README.md, The static metadata of the hardware
+// encoders).
+func TestEncodeHDRHardware(t *testing.T) {
 	encodeTools(t)
 	needsHDRModels(t)
 	ctx := context.Background()
@@ -1830,7 +1832,8 @@ func TestEncodeHDRNVEnc(t *testing.T) {
 		t.Fatal(err)
 	}
 	for encoder, codec := range map[ffmpeg.Encoder]ffmpeg.CodecName{
-		ffmpeg.HEVCEncoderNVEnc: ffmpeg.CodecVideoHEVC, ffmpeg.AV1EncoderNVEnc: ffmpeg.CodecVideoAV1} {
+		ffmpeg.HEVCEncoderNVEnc: ffmpeg.CodecVideoHEVC, ffmpeg.AV1EncoderNVEnc: ffmpeg.CodecVideoAV1,
+		ffmpeg.HEVCEncoderVideoToolbox: ffmpeg.CodecVideoHEVC} {
 		t.Run(string(encoder), func(t *testing.T) {
 			if err := (&pipeline.EncoderAdapter{Encoder: encoder}).Encode(ctx, pq, filepath.Join(t.TempDir(), "probe.mkv"), 30, stream, nil, nil, nil); err != nil {
 				t.Skipf("%s does not encode on this machine: %s", encoder, err)
@@ -1848,7 +1851,9 @@ func TestEncodeHDRNVEnc(t *testing.T) {
 			if err != nil {
 				t.Fatalf("PQ declaring no static metadata: want the clip encoded, got %s\n%s", err, log)
 			}
-			checkNVEncLookahead(t, encoder, "PQ declaring no static metadata", log)
+			if encoder != ffmpeg.HEVCEncoderVideoToolbox {
+				checkNVEncLookahead(t, encoder, "PQ declaring no static metadata", log)
+			}
 			stats, err := ffmpeg.GetStreamsInfos(ctx, ffmpeg.GetStreamsInfosConfig{Path: output})
 			if err != nil {
 				t.Fatalf("failed to probe the output: %s", err)
@@ -1856,6 +1861,21 @@ func TestEncodeHDRNVEnc(t *testing.T) {
 			if video := stats.VideoTrack(); video == nil || video.Tags["SPTENC_VMAF_MODEL"] != string(ffmpeg.VMAFModelHDRFHD) ||
 				[3]string{video.ColorPrimaries, video.ColorTransfer, video.ColorSpace} != [3]string{"bt2020", "smpte2084", "bt2020nc"} {
 				t.Errorf("want the output declaring BT.2020's primaries and matrix and the PQ transfer, tagged with %s, got %+v", ffmpeg.VMAFModelHDRFHD, video)
+			}
+			var light ffmpeg.LightLevel
+			_, said, _ := strings.Cut(log, "\tMeasured MaxCLL ")
+			if _, err = fmt.Sscanf(said, "%d, MaxFALL %d ", &light.MaxContent, &light.MaxAverage); err != nil || light.None() {
+				t.Fatalf("want the light level of the clip measured, got %s (%v)\n%s", &light, err, log)
+			}
+			measured, err := ffmpeg.KeyframesHDRSideData(ctx, ffmpeg.KeyframesHDRSideDataConfig{Path: output, Codec: codec})
+			if err != nil || len(measured) == 0 {
+				t.Fatalf("want the keyframes of the output read, got %d (%v)", len(measured), err)
+			}
+			for _, keyframe := range measured {
+				if !keyframe.Data.MasteringDisplay.None() || !keyframe.Data.LightLevel.Equal(&light) {
+					t.Errorf("the keyframe at %s carries the mastering display %s and the light level %s, want none and the one measured, %s",
+						keyframe.Time, keyframe.Data.MasteringDisplay, keyframe.Data.LightLevel, &light)
+				}
 			}
 			// the clip declaring static metadata, its cuts known to brightnessScorer: segments of 1, 12 and
 			// 40 frames
@@ -1875,7 +1895,9 @@ func TestEncodeHDRNVEnc(t *testing.T) {
 			if err != nil {
 				t.Fatalf("PQ declaring static metadata: want the clip encoded, got %s\n%s", err, log)
 			}
-			checkNVEncLookahead(t, encoder, "PQ declaring static metadata", log)
+			if encoder != ffmpeg.HEVCEncoderVideoToolbox {
+				checkNVEncLookahead(t, encoder, "PQ declaring static metadata", log)
+			}
 			dirs, err := filepath.Glob(filepath.Join(work, "sptenc-*"))
 			if err != nil || len(dirs) != 1 {
 				t.Fatalf("want the temporary directory of the encode in %s, got %v (%v)", work, dirs, err)

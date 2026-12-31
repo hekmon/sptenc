@@ -317,20 +317,20 @@ func hdrSideDataRefusal(what, where string, err error) error {
 // hdrStaticEncoders are the encoders keeping in every segment the mastering display and the light
 // level of a PQ source, with sptenc's own arguments, every keyframe of its encodes having been read:
 //   - libx265 (an SEI) and libsvtav1 (a metadata OBU) write them from the frames they are given.
-//   - hevc_nvenc, av1_nvenc and hevc_d3d12va do not, or not on every keyframe: the ffmpeg functions of
-//     the hardware encoders write them in the file of every encode (see ffmpeg/README.md, The static
-//     metadata of the hardware encoders).
+//   - hevc_nvenc, av1_nvenc, hevc_d3d12va and hevc_videotoolbox do not, or not on every keyframe: the
+//     ffmpeg functions of the hardware encoders write them in the file of every encode (see
+//     ffmpeg/README.md, The static metadata of the hardware encoders).
 //
 // What was run for each is in BENCHMARKS.md, Static metadata through the encoders.
 //
 // # WHY NOT EVERY HARDWARE ENCODER
 //
-// The function of each writes them, hevc_videotoolbox's and the VA-API ones included, but no encode of
-// these three was read: what is written depends on how the encoder cuts its stream into packets, which
-// is its own. ffmpeg.TestHardwareEncodersKeepHDRStaticMetadata reads it, for every encoder of the
-// machine it runs on. An encoder it passes on, its part of the test run and not skipped, joins this list.
+// The function of each writes them, the VA-API ones included, but no encode of these two was read:
+// what is written depends on how the encoder cuts its stream into packets, which is its own.
+// ffmpeg.TestHardwareEncodersKeepHDRStaticMetadata reads it, for every encoder of the machine it runs
+// on. An encoder it passes on, its part of the test run and not skipped, joins this list.
 var hdrStaticEncoders = []ffmpeg.Encoder{ffmpeg.HEVCEncoderLibx265, ffmpeg.HEVCEncoderNVEnc, ffmpeg.HEVCEncoderD3D12VA,
-	ffmpeg.AV1EncoderSVTAV1, ffmpeg.AV1EncoderNVEnc}
+	ffmpeg.HEVCEncoderVideoToolbox, ffmpeg.AV1EncoderSVTAV1, ffmpeg.AV1EncoderNVEnc}
 
 // hdrStaticMetadataRefusal refuses, for a PQ source, an encoder that is not one of
 // hdrStaticEncoders: the output of every PQ source declares a content light level, the source's

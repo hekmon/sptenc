@@ -2590,7 +2590,7 @@ These runs are why `encode` scores its encodes under the source's primaries, tra
 
 ### Static metadata through the encoders
 
-Whether the mastering display and the light level of a PQ source reach the bitstream of every keyframe of the output, read from the keyframes' own SEI messages or metadata OBUs (the way `encode` checks its output, see [Reading every keyframe](#reading-every-keyframe)), not from a decoded frame, which shows the container's values where the bitstream holds none. The clips declare both, but for the M4 Max's, which declare neither.
+Whether the mastering display and the light level of a PQ source reach the bitstream of every keyframe of the output, read from the keyframes' own SEI messages or metadata OBUs (the way `encode` checks its output, see [Reading every keyframe](#reading-every-keyframe)), not from a decoded frame, which shows the container's values where the bitstream holds none. The clips declare both, but for the M4 Max's in the first table, which declare neither.
 
 | Encoder | Encodes | Every keyframe carrying both |
 |---|---|---|
@@ -2609,19 +2609,53 @@ Whether the mastering display and the light level of a PQ source reach the bitst
 
 The `libsvtav1` control of the `av1_nvenc` row, a clip of 3 frames, held metadata OBUs of both types, a light level of 1000 and a maximum luminance of 256000/256.
 
-**With sptenc writing them.** The functions of the hardware encoders, at QP 30 (100 for `av1_nvenc`), on 12 clips of 320x192 at 24 fps declaring both: FFV1 ones of 1, 2, 12, 28, 29, 40, 251 and 300 frames, HEVC ones of 1, 12 and 28, and one of 12 whose pictures hold captions (`TestHardwareEncodersKeepHDRStaticMetadata`, 2026-12-30, driver 621.47). "By itself" counts the clips whose every keyframe was right in the file ffmpeg made, before sptenc wrote in it.
+**With sptenc writing them.** The functions of the hardware encoders, at QP 30 (100 for `av1_nvenc`, 50 for `hevc_videotoolbox`), on 12 clips of 320x192 at 24 fps declaring both: FFV1 ones of 1, 2, 12, 28, 29, 40, 251 and 300 frames, HEVC ones of 1, 12 and 28, and one of 12 whose pictures hold captions (`TestHardwareEncodersKeepHDRStaticMetadata`, 2026-12-30, driver 621.47 for the NVIDIA GPU). "By itself" counts the clips whose every keyframe was right in the file ffmpeg made, before sptenc wrote in it.
 
 | Encoder | System and ffmpeg | By itself | With sptenc |
 |---|---|---|---|
 | `hevc_nvenc` | Linux, `N-130592-g2f9b44c128-20261223` and 9.0.2; Windows, 9.1 | 3 of 12, on each | 12 of 12 |
 | `av1_nvenc` | the same three | 0 of 12 | 12 of 12 |
 | `hevc_d3d12va`, `-bf 0`, on the RTX 5090 | Windows, 9.1 | 0 of 12 | 12 of 12 |
+| `hevc_videotoolbox`, on an Apple M4 Max | macOS 27.2.1, 9.1 and `N-131011-gd65878e7c9` | 0 of 12, on each | 12 of 12 |
 
-In each, every keyframe holds the values of the clip and the container too, and the packets' times and flags, the decoded pictures and the captions are those of the file ffmpeg made: `hevc_nvenc` writes all the captions of the clip, `av1_nvenc` too, `hevc_d3d12va` none.
+In each, every keyframe holds the values of the clip and the container too, and the packets' times and flags, the decoded pictures and the captions are those of the file ffmpeg made: `hevc_nvenc` writes all the captions of the clip, `av1_nvenc` too, `hevc_d3d12va` and `hevc_videotoolbox` none.
 
 - **Whole runs**, `encode -C 2` of an invented PQ source of 203 frames in 5 segments (60, 1, 12, 90 and 40 frames), with `hevc_nvenc` and `av1_nvenc`, from the file and from a directory of its segments, with the master build: 203 frames, the 5 keyframes right, the end check silent. Interrupted after 9 s, it leaves neither an output nor a file.
 - **`hevc_d3d12va` through its function alone.** `encode` can not take a PQ source on that machine: its ffmpeg has no HDR model.
-- **Not run**: `hevc_d3d12va` on an Intel or an AMD GPU, `hevc_videotoolbox`, `hevc_vaapi` and `av1_vaapi`.
+- **Not run**: `hevc_d3d12va` on an Intel or an AMD GPU, `hevc_vaapi` and `av1_vaapi`.
+
+**`hevc_videotoolbox` on an Apple M4 Max** (2026-12-30, macOS 27.2.1, ffmpeg 9.1 from Homebrew and `N-131011-gd65878e7c9`, called the master build here), on invented clips alone:
+
+- **What it writes by itself**: nothing, with both ffmpeg. The command of [ffmpeg/README.md](ffmpeg/README.md#are-these-defects-still-there), `ENCODER` being `hevc_videotoolbox`, then `hevc_videotoolbox -profile:v main10 -q:v 50`, prints the line holding `video:` alone; with `libx265` it prints 1234, 12340000 and 37.
+- **Its function on other clips than the test's**, with both ffmpeg: 1920x1080 at 24000/1001 fps, 650 frames in 3 scenes, at QP 1, 50 and 100 (732 MB, 36 MB and 1.5 MB); 1280x720 at 60000/1001 fps, 650 frames, at QP 40; 3840x2160 under noise, 270 frames, at QP 30 (761 MB); 1280x720, 260 frames declaring nothing, a light level given to the function; 30 frames in HLG declaring both. Every keyframe is right, 17 in all, read by ffmpeg (`-c copy -bsf:v trace_headers`) and by sptenc, and the pictures are those of the file ffmpeg made. The first keyframe is an IDR picture, the next ones CRA pictures; on both the two messages come after the parameter sets and VideoToolbox's own SEI, before the slice.
+- **Whole runs**, `sptenc encode -e hevc_videotoolbox -C 2` with the master build (`-f` and the merged segments for a directory). Read in the output, remuxed: every keyframe of the bitstream (`trace_headers`) and the track's Colour element (`mkvmerge -J`), which agree on every row.
+
+| Source, FFV1 but where said | Frames | Keyframes | On every keyframe |
+|---|---|---|---|
+| 640x360, 3 scenes of 2, 3 and 11 s, declaring both | 384 | 4 | both, the source's |
+| The same declaring neither | 384 | 4 | the light level measured (10000 and 8419), no mastering display |
+| A directory of segments of 1, 12, 40 and 251 frames, declaring both | 304 | 5 | both, the source's |
+| 640x360, 2 scenes of 2 s, declaring a light level alone | 96 | 2 | the light level, no mastering display |
+| The same declaring a mastering display alone | 96 | 2 | the mastering display, the light level measured |
+| The same declaring a light level and the luminances of a mastering display (mkvpropedit) | 96 | 2 | the light level and the luminances, the primaries at 0; the track declares no primaries |
+| The same with its primaries alone | 96 | 2 | the light level and the primaries, the luminances at 0; the track declares no luminance |
+| A directory of 8-bit 4:2:0 segments of 24 and 40 frames, declaring both | 64 | 2 | both, the source's |
+| The same in 10-bit 4:4:4 | 64 | 2 | both, the source's |
+| 3840x2160, HEVC (`libx265`), 2 scenes of 30 and 40 frames, declaring both | 70 | 2 | both, the source's |
+| 1920x1080 at 24000/1001 fps, 3 scenes of 300, 530 and 270 frames, with sound, declaring both; `-C 1`, then `-C 3` | 1100 | 7, up to 3 in a segment | both, the source's |
+
+In all of them the status is 0, the end check says nothing, and the bitstream declares the limited range, the `bt2020` primaries, the PQ transfer and the `bt2020nc` matrix. The output has the frames of its source, in their order (each picture compared with the source's 3 before and 3 after, where they differ), at their times within 0.5 ms. `-C 1` and `-C 3` kept the same QPs (33, 46 and 58) and made the same pictures. Interrupted (SIGINT) while its ffmpeg encoded, `encode` ended with status 1, leaving neither an output, a file nor a process.
+
+A 640x360 source of these, and the options that declare the two:
+
+```bash
+HDR="setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv:chroma_location=topleft,format=yuv420p10le"
+ffmpeg -mastering_display 'G(13000,34000)B(7400,3100)R(33900,16100)WP(15600,16400)L(12340000,37)' -content_light 1234,321 \
+  -f lavfi -i "testsrc2=size=640x360:rate=24:duration=2,$HDR[a];mandelbrot=size=640x360:rate=24,trim=duration=3,setpts=PTS-STARTPTS,$HDR[b];smptebars=size=640x360:rate=24:duration=11,$HDR[c];[a][b][c]concat=n=3" \
+  -c:v ffv1 pq.mkv
+```
+
+Not settled: another Mac, another macOS, real content, and what Apple's own players read of these files.
 
 **A mastering display declared in part**: the primaries alone, then the luminances alone, in the header of an FFV1 clip (mkvpropedit), encoded by ffmpeg alone (the master build above). What the bitstream of the encode holds:
 
@@ -2631,7 +2665,7 @@ In each, every keyframe holds the values of the clip and the container too, and 
 | `libsvtav1` | no mastering display | the luminances, the primaries at 0,0, read as declared |
 | `libaom-av1`, `av1_nvenc` | no mastering display | no mastering display |
 
-Through `encode`, `libx265` and `hevc_nvenc` end without a word, the output declaring what the source does. `libsvtav1` and `av1_nvenc` leave the part out, which a line says before the search: the output declares no mastering display, in its bitstream nor in its container, and its light level on every keyframe, and the end check says nothing.
+Through `encode`, `libx265`, `hevc_nvenc` and `hevc_videotoolbox` end without a word, the output declaring what the source does. `libsvtav1` and `av1_nvenc` leave the part out, which a line says before the search: the output declares no mastering display, in its bitstream nor in its container, and its light level on every keyframe, and the end check says nothing.
 
 ### Reading every keyframe
 
@@ -2843,7 +2877,7 @@ The HDR10 excerpt of "Dolby Vision kept on excerpts of real content" (10 s from 
 
 On windows/amd64 (Windows 10.0.26300, through WSL2 interop, 2026-12-25): the tests of `hdr10plustool`, the extraction fed through its standard input among them, and of `ffmpeg`'s reading of the packets passed with hdr10plus_tool 1.7.2's Windows build; `sptenc check` found it in the `PATH` (and MKVToolNix v100's mkvmerge), and, run from a directory holding `hdr10plus_tool.exe` with none in the `PATH`, refused it with the hint naming `--hdr10plus-tool-path .\hdr10plus_tool.exe`. No `encode` keeping HDR10+ was run there.
 
-On darwin/arm64 (the M4 Max, macOS 27.2.1, 2026-12-28, ffmpeg `N-131011-gd65878e7c9`): the tests of `hdr10plustool`, `dovitool`, `ffmpeg` and `cmd/sptenc` that read and keep HDR10+ and Dolby Vision passed with hdr10plus_tool 1.7.2, dovi_tool 2.3.5 and MKVToolNix v104.0, their encodes made by `libx265` from synthetic clips; the one of `hevc_nvenc` was skipped. No real content was run there.
+On darwin/arm64 (the M4 Max, macOS 27.2.1, 2026-12-28, ffmpeg `N-131011-gd65878e7c9`): the tests of `hdr10plustool`, `dovitool`, `ffmpeg` and `cmd/sptenc` that read and keep HDR10+ and Dolby Vision passed with hdr10plus_tool 1.7.2, dovi_tool 2.3.5 and MKVToolNix v104.0, their encodes made by `libx265` from synthetic clips; the one of `hevc_nvenc` was skipped. On 2026-12-30, on the same machine and with the same programs, the 16 tests of `cmd/sptenc` that run `encode` on such clips and read what it kept (`TestEncodeKeepsDolbyVision` and the others of that name, those of HDR10+ and `TestEncodeHDR10PlusOutputChecked`) passed with `hevc_videotoolbox` in place of `libx265` and `hevc_nvenc`, a change made for that run alone: each frame of the output has its own RPU and its own HDR10+ message. No real content was run there.
 
 ### Packets before the first keyframe
 
