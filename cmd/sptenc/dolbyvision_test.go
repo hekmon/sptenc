@@ -1095,36 +1095,40 @@ func dvKeptAfterLeadingPictures(t *testing.T, ctx context.Context, source string
 		fmt.Sprintf("profile 8.1 from source profile 8.1, RPUs as the source's, dovi_tool %s, mkvmerge %s", doviTool, mkvmerge))
 }
 
-// TestEncodeKeepsDolbyVisionNVEnc runs encode for real with hevc_nvenc on the profile 8.1 source,
-// where it encodes: the output carries the source's RPUs on its frames.
-func TestEncodeKeepsDolbyVisionNVEnc(t *testing.T) {
+// TestEncodeKeepsDolbyVisionHardware runs encode for real with hevc_nvenc and hevc_videotoolbox on the
+// profile 8.1 source, each skipped where it does not encode: the output carries the source's RPUs on
+// its frames.
+func TestEncodeKeepsDolbyVisionHardware(t *testing.T) {
 	dvEncodeTools(t)
 	ctx := context.Background()
 	source := dvSource(t, ctx, t.TempDir(), "dv.mkv", dvProfile81)
-	nvenc := nvencEncodes(t, ctx, source)
 	rpus, _ := dvShownRPUs(t, ctx, source)
 	doviTool, mkvmerge := dvVersions(t)
-	dir := t.TempDir()
-	log, output, err := dvEncode(t, dir, dir, nil, source, "--"+encoderFlagName, string(nvenc))
-	if err != nil {
-		t.Fatalf("encode: %s\n%s", err, log)
+	for _, encoder := range []ffmpeg.Encoder{ffmpeg.HEVCEncoderNVEnc, ffmpeg.HEVCEncoderVideoToolbox} {
+		t.Run(string(encoder), func(t *testing.T) {
+			needsEncoder(t, ctx, encoder, source)
+			dir := t.TempDir()
+			log, output, err := dvEncode(t, dir, dir, nil, source, "--"+encoderFlagName, string(encoder))
+			if err != nil {
+				t.Fatalf("encode: %s\n%s", err, log)
+			}
+			if want := "\tDolby Vision kept: profile 8.1, 48 RPUs\n"; strings.Count(log, want) != 1 {
+				t.Errorf("want %q once, got\n%s", want, log)
+			}
+			checkDVKept(t, string(encoder), readDVOutput(t, ctx, output), rpus,
+				fmt.Sprintf("profile 8.1 from source profile 8.1, RPUs as the source's, dovi_tool %s, mkvmerge %s", doviTool, mkvmerge))
+		})
 	}
-	if want := "\tDolby Vision kept: profile 8.1, 48 RPUs\n"; strings.Count(log, want) != 1 {
-		t.Errorf("want %q once, got\n%s", want, log)
-	}
-	checkDVKept(t, string(nvenc), readDVOutput(t, ctx, output), rpus,
-		fmt.Sprintf("profile 8.1 from source profile 8.1, RPUs as the source's, dovi_tool %s, mkvmerge %s", doviTool, mkvmerge))
 }
 
-// nvencEncodes skips the test unless hevc_nvenc encodes the clip on this machine, and returns it.
-func nvencEncodes(t *testing.T, ctx context.Context, clip string) ffmpeg.Encoder {
+// needsEncoder skips the test unless the encoder encodes the clip on this machine.
+func needsEncoder(t *testing.T, ctx context.Context, encoder ffmpeg.Encoder, clip string) {
 	t.Helper()
 	output := filepath.Join(t.TempDir(), "probe.mkv")
 	if said, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-i", clip, "-map", "0:V:0",
-		"-frames:v", "2", "-c:v", string(ffmpeg.HEVCEncoderNVEnc), output).CombinedOutput(); err != nil {
-		t.Skipf("%s does not encode on this machine: %s\n%s", ffmpeg.HEVCEncoderNVEnc, err, said)
+		"-frames:v", "2", "-c:v", string(encoder), output).CombinedOutput(); err != nil {
+		t.Skipf("%s does not encode on this machine: %s\n%s", encoder, err, said)
 	}
-	return ffmpeg.HEVCEncoderNVEnc
 }
 
 // TestEncodeDolbyVisionAV1 runs encode for real with libsvtav1 on the profile 8.1 source: the run

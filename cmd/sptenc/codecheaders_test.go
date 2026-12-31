@@ -751,7 +751,8 @@ func TestEncodePreSplitCodecHeaders(t *testing.T) {
 			}
 			encoder := ffmpeg.HEVCEncoderLibx265
 			if tc.nvenc {
-				encoder = nvencEncodes(t, ctx, source)
+				encoder = ffmpeg.HEVCEncoderNVEnc
+				needsEncoder(t, ctx, encoder, source)
 			}
 			output := filepath.Join(work, "output.mkv")
 			log, err := runSptenc(t, nil, "--"+debugFlagName, "encode", "--"+encoderFlagName, string(encoder),

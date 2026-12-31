@@ -198,22 +198,7 @@ func TestEncodeKeepsHDR10Plus(t *testing.T) {
 	if len(want) != 48 {
 		t.Fatalf("want a source of 48 frames, got %d", len(want))
 	}
-	dir := t.TempDir()
-	log, kept, err := dvEncode(t, dir, dir, nil, source)
-	if err != nil {
-		t.Fatalf("encode: %s\n%s", err, log)
-	}
-	for _, said := range []string{"Keeping HDR10+, 48 messages read from its 48 packets, put on its frames once they are counted\n",
-		"\tThe HDR10+ metadata of the output are the source's, measured on the source's pictures, not on the encode's\n",
-		"\tHDR10+ kept: 48 frames\n"} {
-		if strings.Count(log, said) != 1 {
-			t.Errorf("want %q once, got\n%s", said, log)
-		}
-	}
-	if strings.Contains(log, "WARNING") || strings.Contains(log, "Dolby Vision") {
-		t.Errorf("want no warning and no word of Dolby Vision, got\n%s", log)
-	}
-	checkHPKept(t, "kept", kept, want, "from the source, hdr10plus_tool "+hpVersion(t), "")
+	kept := hpKept(t, "kept", source, want)
 	// without hdr10plus_tool
 	other := t.TempDir()
 	log, dropped, err := dvEncode(t, other, other, []string{"PATH=" + pathWithoutDoviTool(t)}, source)
@@ -234,6 +219,50 @@ func TestEncodeKeepsHDR10Plus(t *testing.T) {
 	checkHPDropped(t, "without hdr10plus_tool", dropped, metadata.DynamicMetadataHDR10Plus)
 	if a, b := hpVideoPackets(t, kept), hpVideoPackets(t, dropped); len(a) != 48 || !slices.Equal(a, b) {
 		t.Errorf("want the same 48 video packets in both outputs, got\n%+v\n%+v", a, b)
+	}
+}
+
+// hpKept encodes a source of hpSource holding 48 frames, with the arguments given, and requires the
+// run to say it keeps its HDR10+ and that the output carries it, with no warning, and the output to
+// carry on its frames the HDR10+ of want (see checkHPKept), tagged with hdr10plus_tool's version. It
+// returns the output.
+func hpKept(t *testing.T, name, source string, want []string, args ...string) (output string) {
+	t.Helper()
+	dir := t.TempDir()
+	log, output, err := dvEncode(t, dir, dir, nil, source, args...)
+	if err != nil {
+		t.Fatalf("%s: encode: %s\n%s", name, err, log)
+	}
+	for _, said := range []string{"Keeping HDR10+, 48 messages read from its 48 packets, put on its frames once they are counted\n",
+		"\tThe HDR10+ metadata of the output are the source's, measured on the source's pictures, not on the encode's\n",
+		"\tHDR10+ kept: 48 frames\n"} {
+		if strings.Count(log, said) != 1 {
+			t.Errorf("%s: want %q once, got\n%s", name, said, log)
+		}
+	}
+	if strings.Contains(log, "WARNING") || strings.Contains(log, "Dolby Vision") {
+		t.Errorf("%s: want no warning and no word of Dolby Vision, got\n%s", name, log)
+	}
+	checkHPKept(t, name, output, want, "from the source, hdr10plus_tool "+hpVersion(t), "")
+	return output
+}
+
+// TestEncodeKeepsHDR10PlusHardware runs encode for real with hevc_nvenc and hevc_videotoolbox on the
+// source of TestEncodeKeepsHDR10Plus, each skipped where it does not encode: the run says it keeps the
+// HDR10+ and that the output carries it, and each frame of the output carries its own, tagged so.
+func TestEncodeKeepsHDR10PlusHardware(t *testing.T) {
+	hpEncodeTools(t)
+	ctx := context.Background()
+	source := hpSource(t, ctx, t.TempDir(), "hp.mkv", dvProfile81)
+	want := hpShownFrames(t, ctx, source)
+	if len(want) != 48 {
+		t.Fatalf("want a source of 48 frames, got %d", len(want))
+	}
+	for _, encoder := range []ffmpeg.Encoder{ffmpeg.HEVCEncoderNVEnc, ffmpeg.HEVCEncoderVideoToolbox} {
+		t.Run(string(encoder), func(t *testing.T) {
+			needsEncoder(t, ctx, encoder, source)
+			hpKept(t, string(encoder), source, want, "--"+encoderFlagName, string(encoder))
+		})
 	}
 }
 

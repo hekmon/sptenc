@@ -324,7 +324,7 @@ What the output loses or keeps as it was:
 
 Rejected: a flag to turn it off, an HDR10 output being what a source without Dolby Vision gives; refusing a source when a program is missing, for metadata the source still holds.
 
-Limits: `libx265` and `hevc_nvenc` were run, and `hevc_videotoolbox` by hand, on synthetic clips, no test of the tree running it; the other HEVC encoders were not. Profile 8.1 ran on synthetic clips, profile 7 on [excerpts of real sources](../../BENCHMARKS.md#dolby-vision-kept-on-excerpts-of-real-content), a real profile 5 not at all. dovi_tool was run in one version, 2.3.5, the oldest one accepted; MKVToolNix in 82 on Linux and, on synthetic clips alone, in 104 on macOS. The clips of the tests get their RPUs from dovi_tool's `generate`, and their HDR10+ from `libx265`.
+Limits: `libx265`, `hevc_nvenc` and `hevc_videotoolbox` were run, by the tests, on synthetic clips; the other HEVC encoders were not. Profile 8.1 ran on synthetic clips, profile 7 on [excerpts of real sources](../../BENCHMARKS.md#dolby-vision-kept-on-excerpts-of-real-content), a real profile 5 not at all. dovi_tool was run in one version, 2.3.5, the oldest one accepted; MKVToolNix in 82 on Linux and, on synthetic clips alone, in 104 on macOS. The clips of the tests get their RPUs from dovi_tool's `generate`, and their HDR10+ from `libx265`.
 
 ## HDR10+
 
@@ -347,7 +347,7 @@ Limits:
 - Packets before the first keyframe are read ([figures](../../BENCHMARKS.md#packets-before-the-first-keyframe)), but not when they were coded with other parameter sets than the file declares: both kinds of metadata are then dropped.
 - An hdr10plus_tool that blocks holds the run until it is stopped: nothing tells it from a slow source.
 - A message the tool writes back with other bytes is seen after the search only. Knowing it before would take writing the tool's own format, or a trial on the source.
-- Run on real excerpts with `hevc_nvenc` and `libx265`, on Linux, and on the synthetic clips of the tests with `libx265` and, by hand, with `hevc_videotoolbox`, on macOS; no encode keeping it was run on Windows.
+- Run on real excerpts with `hevc_nvenc` and `libx265`, on Linux, and on the synthetic clips of the tests with `libx265` on Linux and macOS, `hevc_nvenc` on Linux and `hevc_videotoolbox` on macOS; no encode keeping it was run on Windows.
 
 ## Carrying dynamic metadata
 
