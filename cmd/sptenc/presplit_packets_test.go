@@ -102,12 +102,17 @@ func firstSegmentEditList(t *testing.T, ctx context.Context, h264ClosedMP4 strin
 // 1.001 -i clip -c copy, into MP4): its edit list hides the two leading pictures of that picture,
 // which the decoder drops whether they are hidden or not, and its sample table also holds the 24
 // samples before it, which a demuxer reading the edit list never gives but the mov demuxer gives
-// with -ignore_editlist 1. It fails the test where the cut does not hold both.
+// with -ignore_editlist 1. Matroska holds the times of the clip in whole milliseconds: the cut takes
+// them back to the frames' own (1001/24000 s each), or the MP4 muxer of ffmpeg 9.0.2 makes its last
+// frame 1 ms short, and the first segment of a directory is refused on its average frame rate. Seeking
+// in an MP4 clip would need none of it, but puts no sample before the picture. It fails the test where
+// the cut does not hold both.
 func firstSegmentCRAWithSamplesBefore(t *testing.T, ctx context.Context, hevcOpen, hevcClosed string) []string {
 	t.Helper()
 	segments := packetsCut(t, ctx, hevcClosed, "mkv", 1, "-segment_time", "1")
 	first := filepath.Join(filepath.Dir(segments[0]), "seg_00.mp4")
-	concatCutEncode(t, ctx, "", "-ss", "1.001", "-i", hevcOpen, "-map", "0:v", "-c", "copy", first)
+	concatCutEncode(t, ctx, "", "-ss", "1.001", "-i", hevcOpen, "-map", "0:v", "-c", "copy", "-bsf:v",
+		"setts=pts=PTS:dts=DTS:time_base=1/24000,setts=pts=round(PTS/1001)*1001:dts=round(DTS/1001)*1001:duration=1001", first)
 	packets, err := ffmpeg.CountVideoPackets(ctx, ffmpeg.CountVideoPacketsConfig{Path: first})
 	if err != nil {
 		t.Fatal(err)
