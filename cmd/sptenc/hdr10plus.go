@@ -102,7 +102,8 @@ func (source hdrSource) hdr10PlusKept() bool {
 //
 // hdr10plus_tool reads and writes HEVC streams alone: version 1.7.2 refused an AV1 stream as a file
 // and as a pipe, and libsvtav1 given HDR10+ metadata wrote none into its encode. The HDR10+ of a
-// source in another codec is read by nothing sptenc runs.
+// source in another codec is read by nothing sptenc runs. Why sptenc does not write it in AV1 itself is in
+// README.md, Why an AV1 output carries neither.
 func planHDR10Plus(ctx context.Context, stream *ffmpeg.FFProbeBinaryStream, source hdrSource, encoder ffmpeg.Encoder) (hp *hdr10Plus, err error) {
 	if !source.pq || !source.sideData.HDR10Plus {
 		return nil, nil

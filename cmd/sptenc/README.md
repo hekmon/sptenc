@@ -374,6 +374,19 @@ Rejected:
 
 Every program is started through `childprocess`, and the long runs at the idle priority.
 
+### Why an AV1 output carries neither
+
+An AV1 output is HDR10: its static metadata are kept, Dolby Vision and HDR10+ are dropped with a line saying so. AV1 can hold both: one metadata OBU for each frame shown, as Dolby Vision profile 10.1 and by [AOM's specification of HDR10+](https://aomediacodec.github.io/av1-hdr10plus/). A prototype writing these OBUs into the merged encodes kept both on every frame, with `libsvtav1` and `av1_nvenc`, on synthetic clips. It was left out, for now:
+
+- **Few devices show them** (pages read on 2026-12-30, no device tried here). Dolby Vision 10.1 was reported shown by the Google TV Streamer and the Fire TV Stick 4K Max of 2nd generation ([test](https://github.com/rigaya/NVEnc/issues/672)), with Kodi, and by two TCL sets, one of them with Kodi alone, where a developer doubted the files ([test](https://github.com/jellyfin/jellyfin-androidtv/issues/3578)). One report of a file's HDR10+ reaching a TV from AV1 was found ([test](https://github.com/quietvoid/hdr10plus_tool/issues/50)).
+- **Each can cost something.** A box showing the Dolby Vision of an AV1 file showed static HDR10 once HDR10+ was beside it ([test](https://github.com/NuvioMedia/NuvioTV/pull/4589)). Keeping both, as in HEVC, would not be a safe default.
+- **The programs used for HEVC do not do it.** dovi_tool 2.3.5 and hdr10plus_tool 1.7.2 take no AV1. Both have a change proposed ([dovi_tool](https://github.com/quietvoid/dovi_tool/pull/424), [hdr10plus_tool](https://github.com/quietvoid/hdr10plus_tool/pull/126)), not merged on 2027-01-02, and hdr10plus_tool's maintainer does not plan to take it [as it is](https://github.com/quietvoid/hdr10plus_tool/issues/50). sptenc would write the OBUs and the Dolby Vision record of the track itself, about 520 lines in the prototype, in the stream that ships.
+- **The result could not be judged here**: the bytes can be compared, the picture on a screen can not.
+
+Encoders do not fill the gap. `libsvtav1` takes RPUs from the frames it is given, which a master does not carry, and wrote no HDR10+. `av1_nvenc` takes neither.
+
+To look at again when a device showing one of them is at hand to check the output on, or when dovi_tool or hdr10plus_tool takes AV1 in a release (`dovi_tool inject-rpu` or `hdr10plus_tool inject` given an AV1 stream). Dolby Vision would come first, without HDR10+ beside it.
+
 ## The detection's child process
 
 TransNetV2 runs in a child process: sptenc started again, with a hidden command.
