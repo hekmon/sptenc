@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/bits"
 	"slices"
 	"strconv"
 	"strings"
@@ -271,6 +272,34 @@ func (h CodecHeaders) h264SequenceSets() [][]byte {
 		nals = cutAnnexB(h.extradata)
 	}
 	return slices.DeleteFunc(slices.Clone(nals), func(nal []byte) bool { return parameterSetKind(CodecVideoAVC, nal) != spsKind })
+}
+
+// av1FilmGrain tells whether an AV1 stream declares a film grain for its decoder to draw on the pictures, from the
+// sequence header among its headers: film_grain_params_present, its last bit before those that end it, a one then zeros
+// (AV1 specification, 5.5.1 and 5.3.4). The headers are the record of a container (av1C: a marker and version 1,
+// three bytes, then the units), or the units ffprobe takes from the first packets where a container has none (IVF, OBU).
+// A stream declaring one can have pictures without it. ffprobe itself tells it only once it has decoded frames, and
+// says there is none unless asked to export it (-export_side_data film_grain). Headers
+// holding no sequence header, or several, are an error, not an answer.
+func (h CodecHeaders) av1FilmGrain() (grain bool, err error) {
+	units := h.extradata
+	if len(units) >= 4 && units[0] == 0x81 {
+		units = units[4:]
+	}
+	header, err := av1SequenceHeader(units)
+	if err != nil {
+		return false, err
+	}
+	end := len(header) - 1
+	for end > 0 && header[end] == 0 {
+		end--
+	}
+	last := 8*end + 7 - bits.TrailingZeros8(header[end]) // the one that ends it
+	if header[end] == 0 || last == 0 {
+		return false, errors.New("a sequence header without its end")
+	}
+	r := bitReader{data: header, at: last - 1}
+	return r.bits(1) == 1, r.err
 }
 
 // Same tells whether the packets of a stream with the headers other decode with these ones: the same

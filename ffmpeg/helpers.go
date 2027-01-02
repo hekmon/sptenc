@@ -131,6 +131,11 @@ func (dec HWDecoderConfig) compatibleWith(ctx context.Context, inputPath string,
 //     the reference being decoded the same way. Past 4096 on a side, the driver refuses it, and an encoder function
 //     fails. Smaller pictures were right, up to 4096x4080, but past 4096x2304 no level below 6 allows them: VA-API is
 //     given none of those (see CodecHeaders.h264VAAPISize). HEVC, VP9 and AV1 were right up to 8192x8192.
+//   - The film grain of AV1 is drawn by the decoder, and the specification lets it draw one that only looks the same.
+//     VA-API's is another one than the software decode's, on every frame: the output would depend on the
+//     decoder. NVDEC's is the same one. A stream declaring a film grain is not given to VA-API (see
+//     CodecHeaders.av1FilmGrain), nor one whose headers do not tell: of the files run, only those ffmpeg writes with
+//     librav1e into Matroska or MP4 (BENCHMARKS.md, The film grain of AV1). D3D12VA was not run on one.
 //   - Gray HEVC and VP9 that is not 4:2:0 are decoded in software by ffmpeg itself, its pictures right.
 //     But an encoder function asking for the pictures on the GPU then fails. VideoToolbox's asks for
 //     them in memory, and takes gray HEVC.
@@ -146,8 +151,7 @@ func (dec HWDecoderConfig) compatibleWith(ctx context.Context, inputPath string,
 // H.264 and HEVC in 4:2:0 and 4:2:2, in 8 and 10 bits, and HEVC in 4:4:4 and in 12 bits gave the
 // pictures of the software decode with NVDEC; H.264 in 4:4:4 too, which ffmpeg decodes in software after an
 // error line. So did, with VA-API, H.264 in 8-bit 4:2:0 at the sizes it is given, HEVC in 4:2:0, 4:2:2 and 4:4:4
-// in 8, 10 and 12 bits, VP9 and AV1 in 4:2:0 in 8 and 10 bits. AV1's film grain is apart: VA-API draws another one
-// than the software decode (BENCHMARKS.md, What VA-API decodes).
+// in 8, 10 and 12 bits, VP9 and AV1 in 4:2:0 in 8 and 10 bits, AV1 without film grain.
 func (dec HWDecoderConfig) decoding(ctx context.Context, inputPath string, video *FFProbeBinaryStream, debug func(string), runtimeError func(error)) HWDecoderConfig {
 	if dec = dec.forCodec(video.CodecName); !dec.Enabled() {
 		return dec
@@ -200,6 +204,22 @@ func (dec HWDecoderConfig) decoding(ctx context.Context, inputPath string, video
 			}
 		default:
 			return dec.software()
+		}
+		if dec.VAAPIDec {
+			headers, err := ReadCodecHeaders(ctx, CodecHeadersConfig{Path: inputPath, RuntimeError: runtimeError})
+			if err != nil {
+				if runtimeError != nil {
+					runtimeError(fmt.Errorf("failed to tell whether the AV1 pictures of the input have a film grain: %w, falling back to software decode", err))
+				}
+				return dec.software()
+			}
+			grain, err := headers.av1FilmGrain()
+			if err != nil && debug != nil {
+				debug(fmt.Sprintf("The headers of %s do not tell whether its AV1 pictures have a film grain (%s): decoded in software", inputPath, err))
+			}
+			if err != nil || grain {
+				return dec.software()
+			}
 		}
 	}
 	return dec

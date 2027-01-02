@@ -508,3 +508,40 @@ func TestH264VAAPISize(t *testing.T) {
 		}
 	}
 }
+
+// TestAV1FilmGrain reads, on literal headers, whether an AV1 stream declares a film grain: those libsvtav1 (film-grain=20)
+// and libaom-av1 (a denoise level of 30) write with one and without, and av1_nvenc's, in the record of a container and as
+// the units ffprobe takes from an IVF file. The bit read is the last one before those that end the header, which can
+// fall in the byte before and be followed by zeros. Headers that hold no sequence header, or one that does not end, are
+// an error.
+func TestAV1FilmGrain(t *testing.T) {
+	for _, tc := range []struct {
+		name, extradata string
+		want, fail      bool
+	}{
+		{"libsvtav1 with grain", "81050c000a0c0200002d6a67fd9e017c0060", true, false},
+		{"libsvtav1 without", "81050c000a0c0200002d6a67fd9e017c0020", false, false},
+		{"libsvtav1 with grain, 10 bits", "81054c000a0c0200002d6a67fd9e017c2060", true, false},
+		{"libaom-av1 with grain", "81050c000a0b0000002d4cffb3ccaf900c", true, false},
+		{"libaom-av1 without", "81050c000a0b0000002d4cffb3ccaf9004", false, false},
+		{"av1_nvenc", "81050c000a0b0000002d4cffb3c0219804", false, false},
+		{"libsvtav1 with grain in IVF", "0a0c0200002d6a67fd9e357cc060", true, false},
+		{"libsvtav1 without in IVF", "0a0c0200002d6a67fd9e357cc020", false, false},
+		{"after a temporal delimiter", "12000a0c0200002d6a67fd9e357cc060", true, false},
+		{"the end in a byte of its own, with grain", "0a0c0200002d6a67fd9e357cc180", true, false},
+		{"the end in a byte of its own, without", "0a0c0200002d6a67fd9e357cc080", false, false},
+		{"zeros after the end, with grain", "0a0d0200002d6a67fd9e357cc06000", true, false},
+		{"zeros after the end, without", "0a0d0200002d6a67fd9e357cc02000", false, false},
+		{"no headers", "", false, true},
+		{"a record without units", "81050c00", false, true},
+		{"no sequence header", "1200", false, true},
+		{"an empty one", "0a00", false, true},
+		{"one of zeros", "0a020000", false, true},
+		{"one of its end alone", "0a0180", false, true},
+		{"one cut short", "0a0c0200002d6a67", false, true},
+	} {
+		if got, err := newCodecHeaders(CodecVideoAV1, unhex(t, tc.extradata)).av1FilmGrain(); got != tc.want || (err != nil) != tc.fail {
+			t.Errorf("%s: want %t (an error: %t), got %t and %v", tc.name, tc.want, tc.fail, got, err)
+		}
+	}
+}

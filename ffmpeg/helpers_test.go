@@ -134,6 +134,13 @@ var decoderClips = []struct {
 	{"10-bit gray HEVC", "hevc_gray10.mkv", "gray10le", []string{"-c:v", "libx265"}, "VideoToolbox"},
 	{"AV1", "av1.mkv", "yuv420p", []string{"-c:v", "libaom-av1", "-cpu-used", "8"}, "NVDEC VA-API D3D12VA"},
 	{"10-bit AV1", "av1_10.mkv", "yuv420p10le", []string{"-c:v", "libaom-av1", "-cpu-used", "8"}, "NVDEC VA-API D3D12VA"},
+	{"AV1 with film grain", "av1_grain.mkv", "yuv420p", []string{"-c:v", "libaom-av1", "-cpu-used", "8", "-denoise-noise-level", "30"}, "NVDEC D3D12VA"},
+	{"AV1 with film grain in MP4", "av1_grain.mp4", "yuv420p", []string{"-c:v", "libaom-av1", "-cpu-used", "8", "-denoise-noise-level", "30"}, "NVDEC D3D12VA"},
+	{"AV1 with film grain in IVF", "av1_grain.ivf", "yuv420p", []string{"-c:v", "libaom-av1", "-cpu-used", "8", "-denoise-noise-level", "30"}, "NVDEC D3D12VA"},
+	{"AV1 in IVF", "av1.ivf", "yuv420p", []string{"-c:v", "libaom-av1", "-cpu-used", "8"}, "NVDEC VA-API D3D12VA"},
+	{"10-bit AV1 of libsvtav1 with film grain", "av1_svt_grain.mkv", "yuv420p10le", []string{"-c:v", "libsvtav1", "-preset", "10", "-svtav1-params", "film-grain=20"}, "NVDEC D3D12VA"},
+	{"AV1 without a sequence header in its container", "av1_rav1e.mkv", "yuv420p", []string{"-c:v", "librav1e", "-speed", "10"}, "NVDEC D3D12VA"},
+	{"10-bit AV1 of libsvtav1", "av1_svt.mkv", "yuv420p10le", []string{"-c:v", "libsvtav1", "-preset", "10"}, "NVDEC VA-API D3D12VA"},
 	{"12-bit AV1", "av1_12.mkv", "yuv420p12le", []string{"-c:v", "libaom-av1", "-cpu-used", "8"}, ""},
 	{"4:2:2 AV1", "av1_422.mkv", "yuv422p", []string{"-c:v", "libaom-av1", "-cpu-used", "8"}, ""},
 	{"4:4:4 AV1", "av1_444.mkv", "yuv444p", []string{"-c:v", "libaom-av1", "-cpu-used", "8"}, ""},
@@ -145,8 +152,8 @@ var decoderClips = []struct {
 
 // TestDecoderKeptByThePictures checks, on files made for real, which decoders are kept, the codec known
 // by the caller or not: H.264 without chroma, which a GPU decodes to wrong pictures without an error and
-// ffprobe calls 4:2:0, in every container, and what ffmpeg fails on or decodes in software by itself. No
-// GPU is needed. Skipped without ffmpeg or ffprobe, and a case without the encoder of its clip.
+// ffprobe calls 4:2:0, in every container, the film grain of AV1, which VA-API draws another way, and what ffmpeg
+// fails on or decodes in software by itself. No GPU is needed. Skipped without ffmpeg or ffprobe, and a case without the encoder of its clip.
 func TestDecoderKeptByThePictures(t *testing.T) {
 	ctx := t.Context()
 	hevcColorsEncoders(t, ctx, "ffv1")

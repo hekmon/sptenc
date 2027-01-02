@@ -32,7 +32,8 @@ const (
 // uploadClips are the kinds of input told apart: decoded by the GPU, decoded in software in a format it takes,
 // and in one it does not. Those made every encode of a directory of them fail with NVENC; with VA-API, ffmpeg
 // converted them to RGB by itself, and the encode declared its matrix. Given to VA-API's decoder, 10-bit, 4:2:2,
-// 4:4:4 and lossless H.264, all-intra HEVC and 4:2:2 VP9 made every encode fail too.
+// 4:4:4 and lossless H.264, all-intra HEVC and 4:2:2 VP9 made every encode fail too. AV1 with a film grain is not given
+// to that decoder, which draws another one.
 var uploadClips = []uploadClip{
 	{"8-bit H.264", "libx264", "yuv420p", nil, onGPU, onGPU},
 	{"10-bit H.264", "libx264", "yuv420p10le", nil, onGPU, uploaded},
@@ -46,6 +47,8 @@ var uploadClips = []uploadClip{
 	{"12-bit HEVC", "libx265", "yuv420p12le", nil, onGPU, onGPU},
 	{"gray HEVC", "libx265", "gray", nil, converted, converted},
 	{"10-bit gray HEVC", "libx265", "gray10le", nil, converted, converted},
+	{"AV1", "libaom-av1", "yuv420p", []string{"-cpu-used", "8", "-crf", "1"}, onGPU, onGPU},
+	{"AV1 with film grain", "libaom-av1", "yuv420p", []string{"-cpu-used", "8", "-crf", "1", "-denoise-noise-level", "30"}, onGPU, uploaded},
 	{"monochrome AV1", "libaom-av1", "gray", []string{"-cpu-used", "8", "-crf", "1"}, onGPU, converted},
 	{"10-bit monochrome AV1", "libaom-av1", "gray10le", []string{"-cpu-used", "8", "-crf", "1"}, onGPU, converted},
 	{"4:2:2 AV1", "libaom-av1", "yuv422p", []string{"-cpu-used", "8", "-crf", "1"}, uploaded, converted},
@@ -164,7 +167,8 @@ func TestUploadFilterChain(t *testing.T) {
 // Levels read in the wrong range are more than 30 away, the pictures NVDEC gives for H.264 without chroma more
 // than 200. Gray decoded in software comes out in limited range, everything else in its input's. None declares
 // the matrix of RGB. A chain giving scale_cuda every format fails the kinds it refuses, one uploading every
-// format to VA-API gives RGB ones. Skipped without ffmpeg or ffprobe, and where the encoder does not run.
+// format to VA-API gives RGB ones, and the film grain VA-API draws on AV1 is 7 away. Skipped without ffmpeg or
+// ffprobe, and where the encoder does not run.
 func TestUploadEncodesEveryFormat(t *testing.T) {
 	ctx := context.Background()
 	hevcColorsEncoders(t, ctx, "ffv1")

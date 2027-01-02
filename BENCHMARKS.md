@@ -2071,7 +2071,9 @@ On 2026-09-25, on the RTX 5090 of the first machine, ffmpeg 9.0.2: a clip of eac
 - **Other frames:** MPEG-1, MPEG-2, MPEG-4 Part 2 and MJPEG, every frame different, at a PSNR of 60 to 66 dB. Checked again on 2026-09-28: 61 to 76 dB, every frame different. ffmpeg's own inverse DCTs (`-idct simple` against `-idct int`) also gave different frames for these four.
 - **Once these four were left to the CPU**, MPEG-1, MPEG-2, MPEG-4 and MJPEG masters matched a software decode frame for frame, through `encode` with `hevc_nvenc` and with pre-split MPEG-2 segments with `hevc_nvenc` and `av1_nvenc` as well.
 
-Not recorded: the length and size of the clips, and whether the PSNR was taken per frame or over a clip.
+**The film grain of AV1, again** on 2027-01-02, on the same GPU (driver 621.47), with 9.0.2 and ffmpeg's master build `N-130592-g2f9b44c128-20261223`: 48 frames at 1280x720 of `libsvtav1` (`film-grain=20`) and of `libaom-av1` (a denoise level of 30), in 8 and 10 bits. NVDEC gives the frames of the software decode, all of them, which are at 38.2 to 43.9 dB from the same ones without their grain. VA-API on an Intel GPU [draws another one](#the-film-grain-of-av1).
+
+Not recorded, for the runs of 2026-09-25 and 2026-09-28: the length and size of the clips, and whether the PSNR was taken per frame or over a clip.
 
 ### Pictures NVDEC does not decode
 
@@ -3295,7 +3297,7 @@ Clips of `testsrc2` under noise, 12 to 120 frames, decoded in software and with 
 | H.264 (`libx264`) | 8-bit 4:2:0 in the Constrained Baseline, Main and High profiles, limited and full range; 4:0:0 | 10 bits, 4:2:2, 4:4:4, lossless 4:2:0, Baseline without its constraint flag | [4096x4096](#the-sizes-of-h264) |
 | HEVC (`libx265`) | 4:2:0 in 8, 10 and 12 bits, in 8 and 10 in full range too, lossless, one picture, all-intra in 12 bits | 4:0:0; all-intra 4:2:0 in 8 and 10 bits, limited and full range | none |
 | VP9 (`libvpx-vp9`) | 4:2:0 in 8, 10 and 12 bits, in 8 and 10 in full range too, lossless | 4:2:2, 4:4:0 | **RGB: other pictures, status 0, no message** |
-| AV1 (`libsvtav1`, `libaom-av1`) | 4:2:0 in 8 and 10 bits, limited and full range | none | **film grain: other pictures**; 4:0:0, 4:2:2 and 4:4:4: no picture, `Your platform doesn't support hardware accelerated AV1 decoding` |
+| AV1 (`libsvtav1`, `libaom-av1`) | 4:2:0 in 8 and 10 bits, limited and full range | none | **[film grain](#the-film-grain-of-av1): other pictures**; 4:0:0, 4:2:2 and 4:4:4: no picture, `Your platform doesn't support hardware accelerated AV1 decoding` |
 | MPEG-2, MJPEG | none | none | other pictures on every frame; MPEG-2: PSNR 64.0 dB, 62.7 to 66.1 by frame |
 
 - HEVC in 4:2:2 and 4:4:4, in 8, 10 and 12 bits, all-intra or not, and VP9 in 4:4:4 give the pictures of the software decode in memory. Left on the GPU, they have another chroma than ffmpeg's own conversion to 4:2:0, whose filter is another one.
@@ -3304,18 +3306,6 @@ Clips of `testsrc2` under noise, 12 to 120 frames, decoded in software and with 
 - **8-bit HEVC in full range is `yuvj420p` for ffprobe**, where VP9 and AV1, and HEVC in 4:2:2 and 4:4:4, keep the name of the limited range.
 - **What is in the third column makes an encode fail** when its pictures are asked for on the GPU: `Failed setup for format vaapi: hwaccel initialisation returned error`, or `Impossible to convert between the formats`. Handed to VA-API, every encode of a directory of such segments fails with `hevc_vaapi`, but for 4:4:4 and 4:4:0, which get a 4:2:0 master first: 10-bit and lossless H.264, 10-bit all-intra HEVC and the 8-bit one in full range were run through `encode`, 4:2:2 H.264 and 4:2:2 VP9 through the encode function.
 - **A crop in the container** (640x360 H.264 cropped to 608x296 by `mkvmerge`): 608x296 in memory, the same pictures as in software; left on the GPU and encoded, 640x360.
-
-**The film grain of AV1.** 48 frames of `libsvtav1` (`film-grain=20`) and of `libaom-av1` (a denoise level of 30), in 8 and 10 bits, every frame holding grain parameters. PSNR over the clip:
-
-| Compared | `libsvtav1` | `libaom-av1` |
-|---|---|---|
-| decoded by VA-API, and in software | 40.6 and 40.9 dB, no frame identical | 35.2 and 35.3 dB, no frame identical |
-| decoded by VA-API, and in software without the grain | 43.6 and 43.9 dB | 38.2 and 38.3 dB |
-| decoded in software, with the grain and without | 43.6 and 43.9 dB | 38.2 and 38.3 dB |
-| decoded by VA-API twice | identical | identical |
-| decoded by VA-API and in software, both without the grain | identical | identical |
-
-The grain of VA-API has the strength of the software decoder's, and is not the same grain.
 
 ### The sizes of H.264
 
@@ -3334,6 +3324,31 @@ Clips of `libx264` in 8-bit 4:2:0, 24 frames of `testsrc2` under noise, compared
 - **Past 4096 on a side**, the driver refuses the pictures: `Hardware does not support image size 4096x4112 (constraints: width 0-4096 height 0-4096)`.
 - **Through `encode -e hevc_vaapi`**, with the master build, a file of 24 frames at 4096x4096: the output is black, at QP 52, a fidelity of 100, status 0, when VA-API decodes the source. Decoded in software, as sptenc does past 4096x2304: QP 31, 42.1 dB from the source. A directory of two such segments gives the same two results. One of 4352x2176 has no encode when VA-API is asked for it, and is at 41.9 dB decoded in software.
 
+### The film grain of AV1
+
+48 frames at 1280x720 of `libsvtav1` (`film-grain=20`) and of `libaom-av1` (a denoise level of 30), in 8 and 10 bits, every frame holding grain parameters. PSNR over the clip:
+
+| Compared | `libsvtav1` | `libaom-av1` |
+|---|---|---|
+| decoded by VA-API, and in software | 40.6 and 40.9 dB, no frame identical | 35.2 and 35.3 dB, no frame identical |
+| decoded by VA-API, and in software without the grain | 43.6 and 43.9 dB | 38.2 and 38.3 dB |
+| decoded in software, with the grain and without | 43.6 and 43.9 dB | 38.2 and 38.3 dB |
+| decoded by VA-API twice | identical | identical |
+| decoded by VA-API and in software, both without the grain | identical | identical |
+
+The grain of VA-API has the strength of the software decoder's, and is not the same grain.
+
+Through sptenc, with the master build: 48 frames of `libsvtav1` (`film-grain=20`) at 640x360 in 10 bits, decoded in software, then with `--vaapi-dec`, the pictures compared by their MD5. When VA-API decodes them, the file of `master` and the output of `encode -e libx265` are not those of the software decode. With the stream left to the CPU, as sptenc does, both are. Without film grain, the master is the same either way.
+
+**What tells it, without decoding.** `film_grain_params_present`, the last bit of the sequence header, is 1 on the four clips above and 0 on the same ones without grain and on those of `av1_nvenc`, read in the headers both ffprobe give of a file (`extradata`). Their stream's `film_grain` is right only when asked to decode the frames and to export their grain (`-analyze_frames -export_side_data film_grain`): without the second, it is 0 on the clips with grain too.
+
+| Written by | In | The sequence header among the headers |
+|---|---|---|
+| ffmpeg, from `libsvtav1`, `libaom-av1`, `av1_nvenc` | Matroska, MP4, WebM, AVI, FLV, IVF, OBU | yes |
+| `mkvmerge`, from an IVF or an MP4 file | Matroska | yes |
+| ffmpeg, from `librav1e` | IVF, OBU, and Matroska copied from them | yes |
+| ffmpeg, from `librav1e` | Matroska, MP4, WebM | **no**: a record of 4 bytes |
+
 ### What is uploaded
 
 Every software pixel format ffmpeg lists, one picture through `format=X,hwupload,scale_vaapi=format=p010le` then `hevc_vaapi` at a low QP, in limited and in full range. `hwupload` fails on none: a format the driver has no surface for is converted by ffmpeg, which says it in its verbose log alone.
@@ -3347,18 +3362,19 @@ Every software pixel format ffmpeg lists, one picture through `format=X,hwupload
 | **`gray10le`** | `x2rgb10le` | **the matrix of RGB, in full range: 121, 510 and 881 for 64, 512 and 940** |
 | **with an alpha channel: `yuva420p` and the others, `ya8`** | `rgba` | **the matrix of RGB, in full range** |
 
-Then the functions of sptenc, which upload 4:2:0 in 8 and 10 bits as it is and convert the rest to `p010le` on the CPU: 31 kinds of input, 12 frames of `testsrc2` at 320x192, `hevc_vaapi` at QP 4, compared as [those of NVENC](#what-the-nvenc-functions-upload) (`TestUploadEncodesEveryFormat`). Mean difference of the samples, in codes of 1023, with the master build:
+Then the functions of sptenc, which upload 4:2:0 in 8 and 10 bits as it is and convert the rest to `p010le` on the CPU: 33 kinds of input, 12 frames of `testsrc2` at 320x192, `hevc_vaapi` at QP 4, compared as [those of NVENC](#what-the-nvenc-functions-upload) (`TestUploadEncodesEveryFormat`). Mean difference of the samples, in codes of 1023, with the master build:
 
 | Input | Luma | Chroma |
 |---|---|---|
-| Decoded by VA-API (H.264 in 8 bits, HEVC in 10), then HEVC in 12 bits | 0.27 to 0.33, then 0.66 | 0.37 to 0.42, then 0.67 |
+| Decoded by VA-API (AV1 and H.264 in 8 bits, HEVC in 10), then HEVC in 12 bits | 0.12 to 0.33, then 0.66 | 0.18 to 0.42, then 0.67 |
 | Uploaded as it is | 0.12 to 0.30 | 0.00 to 0.47 |
+| Uploaded as it is, AV1 with film grain | 1.08 | 1.02 |
 | Converted on the CPU | 0.12 to 0.35 | 0.00 to 0.44 |
 | Converted on the CPU, from `yuvj420p` (MJPEG, full range all-intra HEVC, H.264 without chroma) | 1.50 to 1.53 | 0.37 to 0.43, 0.00 without chroma |
 
 The luma of the last row is further for what it is compared with: given full range pictures in 8 bits, ffmpeg writes 255 as 1020 in `p010le`, the format uploaded, and as 1023 in `yuv420p10le`, the format compared.
 
-With every software decode uploaded as it is, and the streams of the third column [above](#what-va-api-decodes) given to VA-API, the same test fails on 17 of the 31: 6 have no encode, 10, gray or with an alpha channel, are in full range or declare the matrix of RGB, and the chroma of 4:4:4 in 10 bits is 7.07 codes away on average, where it is 0.41 converted on the CPU. Through `encode`, a directory of FFV1 segments with an alpha channel, declaring BT.709, then ended with status 0 and an output declaring the matrix of RGB in full range; converted on the CPU, it declares BT.709 in limited range.
+With every software decode uploaded as it is, and the streams of the third column [above](#what-va-api-decodes) given to VA-API, AV1 with film grain as well, the same test fails on 18 of the 33: 6 have no encode, 10, gray or with an alpha channel, are in full range or declare the matrix of RGB, the chroma of 4:4:4 in 10 bits is 7.07 codes away on average, where it is 0.41 converted on the CPU, and the film grain of AV1 is another one, 7.08 codes away in luma. Through `encode`, a directory of FFV1 segments with an alpha channel, declaring BT.709, then ended with status 0 and an output declaring the matrix of RGB in full range; converted on the CPU, it declares BT.709 in limited range.
 
 ### The colours and the chroma location `hevc_vaapi` writes
 

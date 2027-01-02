@@ -259,10 +259,11 @@ ffmpeg does name a profile for H.264 in 10 bits (High 10), and asks the driver w
 
 **H.264 stays on the GPU up to 4096 on each side and 36,864 macroblocks**, 4096x2304, the largest picture of the levels up to 5.2. An Intel GPU decodes one of 4096x4096 wrong without an error: the encode was black, the scores the highest, its reference being decoded the same way. Past 4096 on a side it refuses them, which fails the encodes of a pre-split directory ([measured](../BENCHMARKS.md#the-sizes-of-h264)). The size is the coded one, read in the parameter sets: some callers know the codec alone. Sizes between the two were decoded right, up to 4096x4080: what a driver does past the levels it was made for is not relied on, and the CPU gives the same pictures. HEVC, VP9 and AV1 have no such limit: they were right up to 8192x8192.
 
+**AV1 declaring a film grain is decoded in software.** The decoder draws it, and the specification lets it draw one that only looks the same: VA-API's differs from the software decode's on every frame ([measured](../BENCHMARKS.md#the-film-grain-of-av1)), so the master, the scores' reference and the output would depend on the decoder. NVDEC's is the same, and keeps these streams. The sequence header tells it (`av1FilmGrain`), which every container gives but those ffmpeg writes with `librav1e`, Matroska and MP4: such a stream is decoded in software too. Rejected: taking the grain off (`-export_side_data film_grain`), which gives the same pictures on both, but not those of the source.
+
 Limits:
 
 - One Intel GPU was run. A GPU that decodes less, as an older one without HEVC in 4:2:2, makes the encodes of such segments fail: nothing asks it what it decodes.
-- The film grain VA-API draws on AV1 is not the one of a software decode ([measured](../BENCHMARKS.md#what-va-api-decodes)). It is the same at each decode of one GPU, so that a run compares its encodes with the grain they were made from.
 
 ## D3D12VA
 
