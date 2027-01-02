@@ -3,6 +3,7 @@ package ffmpeg
 import (
 	"bytes"
 	"encoding/hex"
+	"math/bits"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -313,6 +314,197 @@ func TestH264WithoutChromaHeaders(t *testing.T) {
 		without, err := newCodecHeaders(CodecVideoAVC, tc.extradata).h264WithoutChroma()
 		if without != tc.without || (err != nil) != tc.fail {
 			t.Errorf("%s: want %t (an error: %t), got %t and %v", tc.name, tc.without, tc.fail, without, err)
+		}
+	}
+}
+
+// TestH264VAAPIProfile reads, on literal headers, the profiles ffmpeg hands to VA-API: Main, High and the
+// Constrained Baseline, the last told from Baseline by a constraint flag. Refused: Baseline without it, High 10,
+// High 4:2:2, High 4:4:4 Predictive, a stream whose second set alone is of another profile, and headers holding
+// no sequence parameter set.
+func TestH264VAAPIProfile(t *testing.T) {
+	set := func(profile, constraints string) []byte {
+		return unhex(t, "67"+profile+constraints+"1eacd940a02ff97011000003000100000300300f162d96")
+	}
+	start, pps := []byte{0, 0, 0, 1}, unhex(t, "68eae1b2c8b0")
+	for _, tc := range []struct {
+		name      string
+		extradata []byte
+		want      bool
+	}{
+		{"High", slices.Concat(start, set("64", "00"), start, pps), true},
+		{"Main", slices.Concat(start, set("4d", "40"), start, pps), true},
+		{"Constrained Baseline", slices.Concat(start, set("42", "c0"), start, pps), true},
+		{"Baseline", slices.Concat(start, set("42", "00"), start, pps), false},
+		{"High 10", slices.Concat(start, set("6e", "00"), start, pps), false},
+		{"High 4:2:2", slices.Concat(start, set("7a", "00"), start, pps), false},
+		{"High 4:4:4 Predictive", slices.Concat(start, set("f4", "00"), start, pps), false},
+		{"High in a record", avcC(4, set("64", "00"), pps, 0xfd, 0xf8, 0xf8, 0), true},
+		{"High 10 in a record", avcC(4, set("6e", "00"), pps, 0xfd, 0xfa, 0xfa, 0), false},
+		{"High then High 10", slices.Concat(start, set("64", "00"), start, set("6e", "00"), start, pps), false},
+		{"no sequence parameter set", slices.Concat(start, pps), false},
+		{"no headers", nil, false},
+	} {
+		if got := newCodecHeaders(CodecVideoAVC, tc.extradata).h264VAAPIProfile(); got != tc.want {
+			t.Errorf("%s: want %t, got %t", tc.name, tc.want, got)
+		}
+	}
+}
+
+// h264Set writes a sequence parameter set of High, or of High 4:4:4 Predictive where chroma is 3, cut after the size of
+// its pictures and frame_mbs_only_flag (frames). matrices are the scaling matrices it states, each the codes it holds,
+// nil for one it does not give, and countType its type of picture order count.
+func h264Set(chroma uint, matrices [][]int, countType, columns, rows uint, frames bool) []byte {
+	var written []byte // one bit each
+	flag := func(set bool) {
+		written = append(written, 0)
+		if set {
+			written[len(written)-1] = 1
+		}
+	}
+	code := func(value uint) { // ue(v)
+		length := bits.Len(value + 1)
+		for range length - 1 {
+			flag(false)
+		}
+		for i := length - 1; i >= 0; i-- {
+			flag((value+1)>>i&1 == 1)
+		}
+	}
+	signed := func(value int) { // se(v)
+		if value > 0 {
+			code(uint(2*value - 1))
+		} else {
+			code(uint(-2 * value))
+		}
+	}
+	code(0) // the id
+	code(chroma)
+	if chroma == 3 {
+		flag(false)
+	}
+	code(0) // 8 bits of luma
+	code(0) // and of chroma
+	flag(false)
+	flag(matrices != nil)
+	for _, matrix := range matrices {
+		flag(matrix != nil)
+		for _, difference := range matrix {
+			signed(difference)
+		}
+	}
+	code(3)
+	code(countType)
+	switch countType {
+	case 0:
+		code(4)
+	case 1:
+		flag(true)
+		signed(-70000)
+		signed(3)
+		code(2)
+		signed(1)
+		signed(-2)
+	}
+	code(4)
+	flag(false)
+	code(columns - 1)
+	code(rows - 1)
+	flag(frames)
+	profile := byte(100)
+	if chroma == 3 {
+		profile = 244
+	}
+	set := []byte{0x67, profile, 0, 51}
+	for len(written)%8 != 0 {
+		flag(false)
+	}
+	for i := 0; i < len(written); i += 8 {
+		var value byte
+		for _, bit := range written[i : i+8] {
+			value = value<<1 | bit
+		}
+		// no start code nor its prefix within a set (the emulation prevention)
+		if last := len(set); value <= 3 && set[last-1] == 0 && set[last-2] == 0 {
+			set = append(set, 3)
+		}
+		set = append(set, value)
+	}
+	return set
+}
+
+// TestH264VAAPISize reads the size the pictures are coded at in the sequence parameter sets of libx264, in whole
+// macroblocks and before the crop, the rows counted twice where a field can be coded apart; and in sets holding what
+// libx264 does not write: scaling matrices, whole or cut by a zero, 8 of them or the 12 of 4:4:4, and the
+// three types of picture order count. Given to VA-API: both sides up to 4096, and no more pixels than 4096x2304,
+// whichever way it is turned. Not given: one macroblock more, either way, a second set that is larger, and headers that
+// do not tell, which are an error.
+func TestH264VAAPISize(t *testing.T) {
+	list := func(length int, first ...int) []int { return append(first, make([]int, length-len(first))...) }
+	matrices := func(count int) (lists [][]int) {
+		for i := range count {
+			switch {
+			case i == 1:
+				lists = append(lists, nil) // not given
+			case i == 2:
+				lists = append(lists, []int{-8}) // the default one
+			case i == 3:
+				lists = append(lists, []int{-2, 5, 120, 4, 121}) // 6, 11, 131, 135, then 0: the last one to its end
+			case i < 6:
+				lists = append(lists, list(16, 4, -3, 100, 100, 100)) // past 255
+			default:
+				lists = append(lists, list(64, -7, 1, 1))
+			}
+		}
+		return
+	}
+	start, pps := []byte{0, 0, 0, 1}, unhex(t, "68eae1b2c8b0")
+	for _, tc := range []struct {
+		name          string
+		set           []byte
+		width, height int
+		taken         bool
+	}{
+		{"libx264, 1920x1080", unhex(t, "6742c028da01e0089f97011000000300100000030300f1832a"), 1920, 1088, true},
+		{"libx264, interlaced 1920x1080", unhex(t, "674d4028f403c0227ef011000003000100000300301f162ea0"), 1920, 1088, true},
+		{"libx264, 4096x2304", unhex(t, "6742c033da004000486c0440000003004000000c03c60ca8"), 4096, 2304, true},
+		{"libx264, 3072x3072", unhex(t, "6742c033da00c00181b011000003000100000300300f1832a0"), 3072, 3072, true},
+		{"libx264, 4096x2320", unhex(t, "6742c03cda00400048ec0440000003004000000c03c2010a80"), 4096, 2320, false},
+		{"libx264, 4096x4096", unhex(t, "6742c03cda004000201b011000000300100000030300f08042a0"), 4096, 4096, false},
+		{"libx264, 4090x4082", unhex(t, "6742c03cda004000201e488c0440000003004000000c03c2010a80"), 4096, 4096, false},
+		{"libx264, 4112x2160", unhex(t, "6742c033da00404043ec0440000003004000000c03c60ca8"), 4112, 2160, false},
+		{"libx264, 2160x4112", unhex(t, "6742c033da00870080ec0440000003004000000c03c60ca8"), 2160, 4112, false},
+		{"scaling matrices", h264Set(1, matrices(8), 0, 120, 68, true), 1920, 1088, true},
+		{"scaling matrices of 4:4:4", h264Set(3, matrices(12), 2, 120, 68, true), 1920, 1088, true},
+		{"picture order counts of type 1", h264Set(1, nil, 1, 120, 68, true), 1920, 1088, true},
+		{"fields of 4096x2304", h264Set(1, nil, 0, 256, 72, false), 4096, 2304, true},
+		{"fields of 4096x2336", h264Set(1, nil, 0, 256, 73, false), 4096, 2336, false},
+		{"2304x4096", h264Set(1, nil, 0, 144, 256, true), 2304, 4096, true},
+		{"narrow and too high", h264Set(1, nil, 0, 4, 257, true), 64, 4112, false},
+		{"wide and too low", h264Set(1, nil, 0, 257, 4, true), 4112, 64, false},
+	} {
+		if width, height, err := h264CodedSize(tc.set); err != nil || width != tc.width || height != tc.height {
+			t.Errorf("%s: want %dx%d, got %dx%d and %v", tc.name, tc.width, tc.height, width, height, err)
+		}
+		for container, extradata := range map[string][]byte{"units": slices.Concat(start, tc.set, start, pps), "a record": avcC(4, tc.set, pps)} {
+			if taken, err := newCodecHeaders(CodecVideoAVC, extradata).h264VAAPISize(); err != nil || taken != tc.taken {
+				t.Errorf("%s in %s: want %t, got %t and %v", tc.name, container, tc.taken, taken, err)
+			}
+		}
+	}
+	small, large := h264Set(1, nil, 0, 120, 68, true), h264Set(1, nil, 0, 256, 256, true)
+	if taken, err := newCodecHeaders(CodecVideoAVC, slices.Concat(start, small, start, large, start, pps)).h264VAAPISize(); err != nil || taken {
+		t.Errorf("a second set larger: want false, got %t and %v", taken, err)
+	}
+	for name, extradata := range map[string][]byte{
+		"no headers":                nil,
+		"no sequence parameter set": slices.Concat(start, pps),
+		"a set cut before the size": slices.Concat(start, small[:6], start, pps),
+		"a set cut in a matrix":     slices.Concat(start, h264Set(1, matrices(8), 0, 120, 68, true)[:20], start, pps),
+		"a set of its type alone":   slices.Concat(start, small[:1], start, pps),
+	} {
+		if taken, err := newCodecHeaders(CodecVideoAVC, extradata).h264VAAPISize(); err == nil || taken {
+			t.Errorf("%s: want an error, got %t and %v", name, taken, err)
 		}
 	}
 }

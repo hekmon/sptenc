@@ -239,18 +239,22 @@ func TestEncoderAdapter_EncodeQPRangeEnds(t *testing.T) {
 
 // encodeFailed ends a test whose first encode, with sptenc's arguments, failed with err: failed when the encoder
 // encodes on this machine, skipped otherwise. ffmpeg alone is asked, for two 10-bit pictures, as every encode of
-// sptenc, with none of its arguments: one the encoder refuses would skip the test instead of failing it. Skipped
-// whatever the cause: the VA-API and D3D12VA encoders, which take pictures uploaded to a device such a command does
-// not open, and hevc_videotoolbox without Apple silicon, where ffmpeg refuses it the constant quality sptenc sets (-q:v).
+// sptenc, with none of its arguments: one the encoder refuses would skip the test instead of failing it. The VA-API
+// ones, which take pictures on their device alone, are given them there. Skipped whatever the cause: hevc_d3d12va, whose
+// device such a command does not open, and hevc_videotoolbox without Apple silicon, where ffmpeg refuses it the constant
+// quality sptenc sets (-q:v).
 func encodeFailed(t *testing.T, encoder ffmpeg.Encoder, err error) {
 	t.Helper()
+	args, pictures := []string{"-loglevel", "error", "-nostdin"}, "testsrc2=size=320x192:rate=24,format=yuv420p10le"
 	switch {
-	case encoder == ffmpeg.HEVCEncoderVAAPI, encoder == ffmpeg.AV1EncoderVAAPI, encoder == ffmpeg.HEVCEncoderD3D12VA,
-		encoder == ffmpeg.HEVCEncoderVideoToolbox && runtime.GOARCH != "arm64":
+	case encoder == ffmpeg.HEVCEncoderVAAPI, encoder == ffmpeg.AV1EncoderVAAPI:
+		args = append(args, "-init_hw_device", "vaapi=va:"+ffmpeg.VAAPIDefaultDevice, "-filter_hw_device", "va", "-f", "lavfi", "-i", pictures, "-vf", "format=p010le,hwupload")
+	case encoder == ffmpeg.HEVCEncoderD3D12VA, encoder == ffmpeg.HEVCEncoderVideoToolbox && runtime.GOARCH != "arm64":
 		t.Skipf("%s does not encode on this machine: %s", encoder, err)
+	default:
+		args = append(args, "-f", "lavfi", "-i", pictures)
 	}
-	if said, plain := exec.CommandContext(t.Context(), ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
-		"testsrc2=size=320x192:rate=24,format=yuv420p10le", "-frames:v", "2", "-c:v", string(encoder), "-f", "null", "-").CombinedOutput(); plain != nil {
+	if said, plain := exec.CommandContext(t.Context(), ffmpeg.FFMPEGBinary, append(args, "-frames:v", "2", "-c:v", string(encoder), "-f", "null", "-")...).CombinedOutput(); plain != nil {
 		t.Skipf("%s does not encode on this machine: %s\n%s", encoder, plain, said)
 	}
 	t.Fatalf("%s encodes on this machine, and not with sptenc's arguments: %s", encoder, err)

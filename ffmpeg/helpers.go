@@ -111,15 +111,26 @@ func (dec HWDecoderConfig) compatibleWith(ctx context.Context, inputPath string,
 // # WHY THE PICTURES, NOT THE CODEC ALONE
 //
 // ffmpeg asks a GPU for pictures of a codec it does not always decode, and what follows depends on the
-// codec (ffmpeg's master build of 2026-12, N-130592, and 9.0.2, RTX 5090):
+// codec (ffmpeg's master build of 2026-12, N-130592, and 9.0.2; an RTX 5090, and a UHD Graphics 770 for VA-API):
 //   - H.264 without chroma (4:0:0, what libx264 writes given gray pictures) comes out wrong, its luma
 //     nearly flat, without an error: ffmpeg describes such a stream as 4:2:0 and hands it to NVDEC as
 //     one. The scores do not tell, the reference being decoded the same way. Only its parameter sets
-//     tell it apart (see CodecHeaders.h264WithoutChroma). Seen with NVDEC. D3D12VA gave the right
-//     pictures on the same GPU; VA-API and VideoToolbox, told no more than they are, were not run.
+//     tell it apart (see CodecHeaders.h264WithoutChroma). Seen with NVDEC. D3D12VA on the same GPU and
+//     VA-API on its own gave the right pictures; VideoToolbox, told no more than they are, was not run. None
+//     is given it: another driver can read it as NVDEC does.
 //   - AV1 that is not 4:2:0 in 8 or 10 bits fails: ffmpeg's own decoder, the one that reaches a GPU, has
 //     no software fallback ("Your platform doesn't support hardware accelerated AV1 decoding"). NVDEC
 //     decodes the monochrome one too, D3D12VA does not.
+//   - H.264 whose profile is not Main, High or Constrained Baseline is not decoded by VA-API. ffmpeg names no profile of
+//     VA-API for 4:2:2, 4:4:4 and a lossless stream of libx264's, in 4:2:0 too. It names one for 10 bits (High 10), and
+//     falls back on software where the driver has none, as on that Intel GPU. All-intra HEVC in 4:2:0 and 8 or 10 bits
+//     (Main Intra, Main 10 Intra) has none either. The pictures are right, but an encoder function asking for
+//     them on the GPU then fails. The pictures of the lossless H.264 are those of the others: its parameter sets tell
+//     it (see CodecHeaders.h264VAAPIProfile).
+//   - H.264 coded at 4096x4096 comes out wrong of VA-API, without an error, the encode black and its scores the highest,
+//     the reference being decoded the same way. Past 4096 on a side, the driver refuses it, and an encoder function
+//     fails. Smaller pictures were right, up to 4096x4080, but past 4096x2304 no level below 6 allows them: VA-API is
+//     given none of those (see CodecHeaders.h264VAAPISize). HEVC, VP9 and AV1 were right up to 8192x8192.
 //   - Gray HEVC and VP9 that is not 4:2:0 are decoded in software by ffmpeg itself, its pictures right.
 //     But an encoder function asking for the pictures on the GPU then fails. VideoToolbox's asks for
 //     them in memory, and takes gray HEVC.
@@ -133,8 +144,10 @@ func (dec HWDecoderConfig) compatibleWith(ctx context.Context, inputPath string,
 // and a debug line, there being nothing for the user to do about a file that encodes right.
 //
 // H.264 and HEVC in 4:2:0 and 4:2:2, in 8 and 10 bits, and HEVC in 4:4:4 and in 12 bits gave the
-// pictures of the software decode; H.264 in 4:4:4 too, which ffmpeg decodes in software after an error
-// line.
+// pictures of the software decode with NVDEC; H.264 in 4:4:4 too, which ffmpeg decodes in software after an
+// error line. So did, with VA-API, H.264 in 8-bit 4:2:0 at the sizes it is given, HEVC in 4:2:0, 4:2:2 and 4:4:4
+// in 8, 10 and 12 bits, VP9 and AV1 in 4:2:0 in 8 and 10 bits. AV1's film grain is apart: VA-API draws another one
+// than the software decode (BENCHMARKS.md, What VA-API decodes).
 func (dec HWDecoderConfig) decoding(ctx context.Context, inputPath string, video *FFProbeBinaryStream, debug func(string), runtimeError func(error)) HWDecoderConfig {
 	if dec = dec.forCodec(video.CodecName); !dec.Enabled() {
 		return dec
@@ -155,12 +168,27 @@ func (dec HWDecoderConfig) decoding(ctx context.Context, inputPath string, video
 		if err != nil || withoutChroma {
 			return dec.software()
 		}
+		if dec.VAAPIDec {
+			sizeTaken, err := headers.h264VAAPISize()
+			if err != nil && debug != nil {
+				debug(fmt.Sprintf("The headers of %s do not tell the size of its H.264 pictures (%s): decoded in software", inputPath, err))
+			}
+			if !sizeTaken || !headers.h264VAAPIProfile() {
+				return dec.software()
+			}
+		}
 	case CodecVideoHEVC:
 		if IsGray(video.PixFmt) && !dec.VideoToolboxDec {
 			return dec.software()
 		}
+		if dec.VAAPIDec && video.Profile == "Rext" {
+			switch video.PixFmt {
+			case "yuv420p", "yuvj420p", "yuv420p10le": // Main Intra, in full range too, and Main 10 Intra
+				return dec.software()
+			}
+		}
 	case CodecVideoVP9:
-		if dec.NVDec && !IsYUV420(video.PixFmt) {
+		if (dec.NVDec || dec.VAAPIDec) && !IsYUV420(video.PixFmt) {
 			return dec.software()
 		}
 	case CodecVideoAV1:
@@ -344,7 +372,8 @@ func IsNVDecCompatible(codec CodecName) bool {
 func IsVAAPIDecCompatible(codec CodecName) bool {
 	switch codec {
 	// MPEG-2 is left to the CPU on purpose, though VA-API supports it: its decoded frames depend on
-	// the inverse DCT of the decoder, see IsNVDecCompatible (not measured with VA-API).
+	// the inverse DCT of the decoder, see IsNVDecCompatible. VA-API's differed from ffmpeg's on every
+	// frame of a test clip (PSNR 62.7 to 66.1 dB, UHD Graphics 770).
 	case CodecVideoVC1, CodecVideoAVC, CodecVideoHEVC, CodecVideoVP9, CodecVideoAV1:
 		return true
 	default:

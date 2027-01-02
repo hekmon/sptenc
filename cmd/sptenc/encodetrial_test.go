@@ -348,6 +348,7 @@ func TestEncodeTrialSays(t *testing.T) {
 		ffmpeg.EncodeTrialCauseNoNVIDIAGPU:    "CUDA_VISIBLE_DEVICES",
 		ffmpeg.EncodeTrialCauseNVIDIAGPUIndex: "no GPU of index 7: see --" + nvidiaGPUIndexFlagName,
 		ffmpeg.EncodeTrialCauseNoVAAPIDevice:  "no GPU at /dev/dri/renderD129: see --" + vaapiRendererPathFlagName,
+		ffmpeg.EncodeTrialCauseVAAPISize:      "ffmpeg giving the widths and the heights it takes: use another encoder, libx265 for instance",
 		ffmpeg.EncodeTrialCauseOtherSize:      "use another encoder than ENCODER for this size",
 	} {
 		if got := encodeTrialAdvice(&ffmpeg.EncodeTrialError{Encoder: "ENCODER", Cause: cause}, adapter); !strings.Contains(got, want) || (got == "") != (want == "") {

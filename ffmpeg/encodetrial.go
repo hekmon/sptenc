@@ -78,6 +78,8 @@ const (
 	EncodeTrialCauseNVIDIAGPUIndex
 	// EncodeTrialCauseNoVAAPIDevice is a render node VA-API opens no GPU at.
 	EncodeTrialCauseNoVAAPIDevice
+	// EncodeTrialCauseVAAPISize is a size outside those the driver of a VA-API GPU says it takes, which ffmpeg gives.
+	EncodeTrialCauseVAAPISize
 	// EncodeTrialCauseNVENCFeatures is something the encode asks for and the NVIDIA GPU does not have, its size
 	// among others: ffmpeg does not say which.
 	EncodeTrialCauseNVENCFeatures
@@ -95,7 +97,8 @@ func (c EncodeTrialCause) passes() bool {
 }
 
 // encodeTrialCauses are the words each cause is read by, all of them written by an encode that failed so
-// (ffmpeg's master build of 2026-12, N-130592, SVT-AV1 4.3.0, an RTX 5090), but the last, which is EncodeTrial's.
+// (ffmpeg's master build of 2026-12, N-130592, SVT-AV1 4.3.0, an RTX 5090, a UHD Graphics 770), but the last, which is
+// EncodeTrial's.
 //
 // ffmpeg names the feature a GPU lacks ("Width 8194 exceeds 8192") as a warning alone: the encodes print errors, and
 // those of a trial are those of a segment.
@@ -112,6 +115,7 @@ var encodeTrialCauses = []struct {
 	{"CUDA_ERROR_NO_DEVICE", EncodeTrialCauseNoNVIDIAGPU},
 	{"CUDA_ERROR_INVALID_DEVICE", EncodeTrialCauseNVIDIAGPUIndex},
 	{"No VA display found for device", EncodeTrialCauseNoVAAPIDevice},
+	{"Hardware does not support encoding at size", EncodeTrialCauseVAAPISize},
 	{"OpenEncodeSessionEx failed: incompatible client key", EncodeTrialCauseNVENCSessions},
 	{"Provided device doesn't support required NVENC features", EncodeTrialCauseNVENCFeatures},
 	{encodeTrialOtherSize, EncodeTrialCauseOtherSize},

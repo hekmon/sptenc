@@ -164,6 +164,7 @@ const (
 	trialNoGPUError  = "[CUDA @ 0x1] cu->cuInit(0) failed -> CUDA_ERROR_NO_DEVICE: no CUDA-capable device is detected\nDevice creation failed: -542398533."
 	trialIndexError  = "[CUDA @ 0x1] cu->cuDeviceGet(&hwctx->internal->cuda_device, device_idx) failed -> CUDA_ERROR_INVALID_DEVICE: invalid device ordinal"
 	trialVAAPIError  = "[VAAPI @ 0x1] No VA display found for device /dev/dri/renderD128.\nDevice creation failed: -22."
+	trialVASizeError = "[hevc_vaapi @ 0x1] Hardware does not support encoding at size 16x16 (constraints: width 32-16384 height 32-12288)."
 	trialNoCUDAError = "[CUDA @ 0x1] Cannot load libcuda.so.1\n[CUDA @ 0x1] Could not dynamically load CUDA\nDevice creation failed: -1."
 	trialRateError   = "Svt[error]: The maximum allowed frame rate is 240 fps"
 	trialNVENCError  = "[hevc_nvenc @ 0x1] Provided device doesn't support required NVENC features"
@@ -208,6 +209,7 @@ func TestEncodeTrial(t *testing.T) {
 		{name: "no driver", encodes: []string{trialNoCUDAError}, refused: trialNoCUDAError, cause: EncodeTrialCauseNoNVIDIAGPU},
 		{name: "no such GPU", encodes: []string{trialIndexError}, refused: trialIndexError, cause: EncodeTrialCauseNVIDIAGPUIndex},
 		{name: "no VA-API GPU", encodes: []string{trialVAAPIError}, refused: trialVAAPIError, cause: EncodeTrialCauseNoVAAPIDevice},
+		{name: "a size the VA-API GPU has not", encodes: []string{trialVASizeError}, refused: trialVASizeError, cause: EncodeTrialCauseVAAPISize},
 		{name: "a feature the GPU has not", encodes: []string{trialNVENCError}, refused: trialNVENCError, cause: EncodeTrialCauseNVENCFeatures},
 		{name: "another size", encodes: []string{fakeTrialSize + "1920x802"}, refused: "its encode holds pictures of 1920x802", cause: EncodeTrialCauseOtherSize},
 	} {

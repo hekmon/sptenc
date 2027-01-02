@@ -126,12 +126,12 @@ func TestFFV1VideoMasterChromaLocation(t *testing.T) {
 	}
 }
 
-// TestEncodersDeclareChromaLocation encodes, with each encoder function of the CPU and NVENC
+// TestEncodersDeclareChromaLocation encodes, with each encoder function of the CPU, NVENC and VA-API
 // encoders, FFV1 clips as sptenc's masters are, 10-bit 4:2:0 declaring the topleft, center and left
 // chroma locations, and requires the bitstream of each encode to declare the clip's location, AV1
 // unknown for center (see AV1ChromaLocation). hevc_nvenc wrote none (read as left) and av1_nvenc
-// unknown, whatever their input. Each encoder skipped where ffmpeg has none, and an NVENC one when
-// it does not encode on this machine.
+// unknown, whatever their input; hevc_vaapi none with ffmpeg 9.0.2. Each encoder skipped where ffmpeg
+// has none, and one of a GPU when it does not encode on this machine.
 func TestEncodersDeclareChromaLocation(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -161,6 +161,12 @@ func TestEncodersDeclareChromaLocation(t *testing.T) {
 		{AV1EncoderNVEnc, CodecVideoAV1, func(input, output string) error {
 			return AV1NVEncEncodeQP(ctx, AV1NVEncEncodeQPConfig{Input: input, Preset: NVEncPresetP7, Quantization: 30, Output: output})
 		}},
+		{HEVCEncoderVAAPI, CodecVideoHEVC, func(input, output string) error {
+			return HEVCVAAPIEncodeQP(ctx, HEVCVAAPIEncodeQPConfig{Input: input, Quantization: 30, Output: output})
+		}},
+		{AV1EncoderVAAPI, CodecVideoAV1, func(input, output string) error {
+			return AV1VAAPIEncodeQP(ctx, AV1VAAPIEncodeQPConfig{Input: input, Quantization: 30, Output: output})
+		}},
 	} {
 		t.Run(string(tc.encoder), func(t *testing.T) {
 			if !encoders.Has(string(tc.encoder)) {
@@ -169,7 +175,7 @@ func TestEncodersDeclareChromaLocation(t *testing.T) {
 			for _, location := range []string{"topleft", "center", "left"} {
 				output := filepath.Join(dir, string(tc.encoder)+"_"+location+".mkv")
 				if err := tc.encode(clips[location], output); err != nil {
-					if tc.encoder == HEVCEncoderNVEnc || tc.encoder == AV1EncoderNVEnc {
+					if tc.encoder != HEVCEncoderLibx265 && tc.encoder != AV1EncoderSVTAV1 {
 						encodeFailed(t, tc.encoder, fmt.Errorf("%s: %w", location, err))
 					}
 					t.Fatalf("%s: %s", location, err)

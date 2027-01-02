@@ -99,6 +99,9 @@ func encodeTrialAdvice(refusal *ffmpeg.EncodeTrialError, adapter *pipeline.Encod
 		return fmt.Sprintf("CUDA has no GPU of index %d: see --%s", adapter.NVIDIAGPUIndex, nvidiaGPUIndexFlagName)
 	case ffmpeg.EncodeTrialCauseNoVAAPIDevice:
 		return fmt.Sprintf("VA-API has no GPU at %s: see --%s, or use another encoder", adapter.VAAPIRendererPath, vaapiRendererPathFlagName)
+	case ffmpeg.EncodeTrialCauseVAAPISize:
+		return fmt.Sprintf("This GPU does not encode pictures of this size, ffmpeg giving the widths and the heights it takes: use another encoder, %s for instance (see MANUAL.md, The trial of the encoder)",
+			ffmpeg.HEVCEncoderLibx265)
 	case ffmpeg.EncodeTrialCauseNVENCFeatures:
 		if max(refusal.Width, refusal.Height) > nvencSeenMaxSide {
 			return fmt.Sprintf("These pictures have more than the %d pixels a side an RTX 5090 takes: use another encoder or a smaller source (see MANUAL.md, The trial of the encoder)", nvencSeenMaxSide)

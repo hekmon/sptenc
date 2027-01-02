@@ -576,6 +576,25 @@ type HEVCVAAPIEncodeQPConfig struct {
 	FFMPEGStatsReport func(stats ProgressStats)
 }
 
+// uploadedToVAAPI reports whether the VA-API functions upload the pictures of an input decoded in software, of
+// ffprobe's pixel format pixFmt (empty when it is not known), as they are, for scale_vaapi to bring them to 10
+// bits on the GPU: 4:2:0 in 8 and 10 bits, which come out the same to the sample. The others are converted to
+// p010le on the CPU, then uploaded.
+//
+// hwupload takes what the driver has a surface for, and ffmpeg converts the rest by itself to the one it finds
+// the closest: 8-bit RGB for pictures with an alpha channel, 10-bit RGB for gray ones of 10 bits, on an Intel GPU.
+// Nothing fails: scale_vaapi brings them back to YUV, and the encode declares the matrix of RGB, which shows them in
+// wrong colors. Which formats have a surface depends on the driver, so that only those every one encoding in 10 bits
+// takes are named. Full range pictures in 8 bits (yuvj420p) go through the CPU too: a surface has no such format, and
+// ffmpeg, which brings them to yuv420p itself before their upload, gives the same samples.
+func uploadedToVAAPI(pixFmt string) bool {
+	switch pixFmt {
+	case "yuv420p", "nv12", "yuv420p10le", "p010le":
+		return true
+	}
+	return false
+}
+
 // HEVCVAAPIEncodeQP encodes a video file to HEVC/H.265 using the VA-API hardware encoder via FFmpeg.
 // A gray input in limited range is encoded as full range pictures, wrongly: give its master (see
 // LimitedGrayToMasterFilter, WHO APPLIES IT).
@@ -605,11 +624,13 @@ func HEVCVAAPIEncodeQP(ctx context.Context, config HEVCVAAPIEncodeQPConfig) (err
 	// Auto-detect VA-API decode compatibility from input codec
 	// The same probe gives the chroma location of the input (see the bitstream filter below)
 	vaapidec := false
+	pixFmt := ""
 	chromaLocation := ""
 	var video *FFProbeBinaryStream // nil when the probe fails
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video = stats.VideoTrackSkippingCovers(); video != nil {
 			vaapidec = keepsOnGPU(ctx, HWDecoderConfig{VAAPIDec: true}, config.Input, video, config.Debug, config.RuntimeError)
+			pixFmt = video.PixFmt
 			chromaLocation = EncodeChromaLocation(video)
 		}
 	} else if config.RuntimeError != nil {
@@ -639,6 +660,8 @@ func HEVCVAAPIEncodeQP(ctx context.Context, config HEVCVAAPIEncodeQPConfig) (err
 	args = append(args, "-i", config.Input)
 	if vaapidec {
 		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",scale_vaapi=format=p010le") // convert to 10bits if necessary while staying on the GPU between decode and encode
+	} else if !uploadedToVAAPI(pixFmt) {
+		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",format=p010le,hwupload") // converted on the CPU, what is uploaded being what the encoder takes (see uploadedToVAAPI)
 	} else {
 		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",hwupload,scale_vaapi=format=p010le") // perform the 10bits conversion on GPU for performance (as we are going to use vaapi encode)
 	}
@@ -657,7 +680,7 @@ func HEVCVAAPIEncodeQP(ctx context.Context, config HEVCVAAPIEncodeQPConfig) (err
 		"-qp", strconv.Itoa(config.Quantization),
 	)
 	//// the chroma location of the pictures, in the bitstream, whatever the encoder writes (see
-	//// EncodeChromaLocation): what hevc_vaapi writes was not read
+	//// EncodeChromaLocation): hevc_vaapi writes none with ffmpeg 9.0.2, and its master of 2026-12 writes it
 	if bsf := hevcChromaLocationBSF(chromaLocation); bsf != "" {
 		args = append(args, "-bsf:v", bsf)
 	}

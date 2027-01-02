@@ -70,7 +70,7 @@ Limits:
 
 **The pictures a decoder leaves on the GPU have neither** (`keepsOnGPU`):
 
-- **a cropped input is decoded in software** by the functions of NVENC and VA-API, or its encode would have the size before the crop. NVDEC was seen to; VA-API was not run;
+- **a cropped input is decoded in software** by the functions of NVENC and VA-API, or its encode would have the size before the crop: both were seen to;
 - **a turned one stays on the GPU**: ffmpeg writes its encode as it is coded, declaring the matrix, and it is shown as the input is. `EncodeInputSize` gives the size of what is encoded, for the trial.
 
 Limits:
@@ -106,7 +106,8 @@ Limits:
 - The memory of a whole segment, and that of several at a time, are not either.
 - **A size `hevc_videotoolbox` does not take is refused after the two waits**, not at once: ffmpeg gives VideoToolbox's error number, says for one of the two (-12903) that the encoder may be busy, and names the size only among what may be wrong ([measured](../BENCHMARKS.md#the-trial-of-hevc_videotoolbox)).
 - **Above some 100 million pixels, ffmpeg does not read back the FFV1 it writes**: the trial fails there with every encoder, and refuses a directory whose segments would be encoded as they are.
-- `hevc_vaapi` and `av1_vaapi` were not run.
+- `hevc_vaapi` fails on pictures wider than 8192 with words that do not name the size (`internal encoding error`), its driver saying that it takes up to 16384 ([measured](../BENCHMARKS.md#the-sizes-hevc_vaapi-takes)): such a width is refused after the waits. A size outside what the driver says is refused at once.
+- `av1_vaapi` was not run.
 
 ## NVENC
 
@@ -139,12 +140,12 @@ Do not remove the lookahead nor change its depth without the size at the gates o
 
 ### What is converted before the upload
 
-The frames NVDEC decodes stay on the GPU, where `scale_cuda` brings them to 10 bits. Those of a software decode are uploaded, then converted the same way, when `scale_cuda` takes their format (`scaleCUDATakes`). It refuses the others, and every encode of a pre-split directory of such segments failed: gray, an alpha channel, 12 bits in planes, MJPEG's full range. **Those are converted to `p010le` on the CPU, then uploaded.** The levels, the range and the chroma of each kind are checked on real encodes (`TestNVEncEncodesEveryFormat`, [figures](../BENCHMARKS.md#what-the-nvenc-functions-upload)).
+The frames NVDEC decodes stay on the GPU, where `scale_cuda` brings them to 10 bits. Those of a software decode are uploaded, then converted the same way, when `scale_cuda` takes their format (`scaleCUDATakes`). It refuses the others, and every encode of a pre-split directory of such segments failed: gray, an alpha channel, 12 bits in planes, MJPEG's full range. **Those are converted to `p010le` on the CPU, then uploaded.** The levels, the range and the chroma of each kind are checked on real encodes (`TestUploadEncodesEveryFormat`, [figures](../BENCHMARKS.md#what-the-nvenc-functions-upload)).
 
 - **The list is of the formats that pass**, with the master build and with 9.0.2, so that one nobody tried is converted rather than given to a filter that may refuse it.
 - Rejected: **converting every software decode on the CPU.** It is simpler, but the FFV1 master, what most encodes read, passes as it is, and its command stays what it was.
 
-Limit: the VA-API functions upload the same way. Which formats their `scale_vaapi` takes was not measured.
+The VA-API functions convert more of them on the CPU: see [VA-API](#va-api).
 
 ### The packets `av1_nvenc` cuts short
 
@@ -239,12 +240,29 @@ VideoToolbox refuses some of the colours ffmpeg gives it: its bitstream then dec
 
 Rejected:
 
-- **The same filter in every encoder function.** `libx265`, `libsvtav1` and `libaom-av1` keep every colour they accept, so did NVENC and D3D12VA ([measured](../BENCHMARKS.md#hevc_d3d12va-on-an-nvidia-gpu)), and VA-API was not measured for each value. A filter would hide what they do, for no known loss. The check tells of one.
+- **The same filter in every encoder function.** `libx265`, `libsvtav1` and `libaom-av1` keep every colour they accept, so did NVENC and D3D12VA ([measured](../BENCHMARKS.md#hevc_d3d12va-on-an-nvidia-gpu)) and `hevc_vaapi` ([measured](../BENCHMARKS.md#the-colours-and-the-chroma-location-hevc_vaapi-writes)). A filter would hide what they do, for no known loss. The check tells of one.
 - **The check alone, without the filter.** It would warn, at the end of each such encode, of a bitstream the user can not correct with sptenc.
 - **The filter alone, without the check.** The next encoder to lose a colour would do it unseen.
 - **Following the container.** Where it disagrees with the frames, the output declares colours that are not those of its pictures ([the difference](../BENCHMARKS.md#the-inputs-container-against-its-frames)).
 
 Limit: an output made without these colours and one made with them can be merged by `concat`, and their bitstreams then declare different colours in one file. ffmpeg's command line converts the pictures of the second to the colours of the first when it decodes such a file, unless given `-reinit_filter 0` ([measured](../BENCHMARKS.md#a-merge-of-both-kinds)). Other players were not tried.
+
+## VA-API
+
+### What is uploaded, and what is decoded
+
+**The VA-API functions upload 4:2:0 in 8 and 10 bits alone** (`uploadedToVAAPI`), which their `scale_vaapi` brings to `p010le` without changing a sample, and convert the rest on the CPU. Nothing fails there: `hwupload` takes what the driver has a surface for, and ffmpeg converts the others by itself to the one it finds the closest. On an Intel GPU, that is RGB for pictures with an alpha channel and for gray ones in 10 bits, and the encode declares the matrix of RGB, its colours wrong ([measured](../BENCHMARKS.md#what-is-uploaded)). 4:2:2 and 4:4:4 kept their levels and their colours there, the chroma of 4:4:4 further from its source than the CPU leaves it; they are converted on the CPU, their surfaces being the driver's choice.
+
+**What VA-API decodes is told by more than the codec** (`HWDecoderConfig.decoding`). ffmpeg decodes in software by itself what it has no profile of VA-API for: an encode asking for these pictures on the GPU fails. H.264 is told by the profile of its parameter sets, a lossless stream being described as an 8-bit 4:2:0 one; all-intra HEVC in 4:2:0 by the profile ffprobe gives (`Rext`) and its pixel format, `yuvj420p` in full range.
+
+ffmpeg does name a profile for H.264 in 10 bits (High 10), and asks the driver whether it has it. sptenc leaves it to the CPU all the same: the GPU run does not decode it, so nothing says that another gives the right pictures.
+
+**H.264 stays on the GPU up to 4096 on each side and 36,864 macroblocks**, 4096x2304, the largest picture of the levels up to 5.2. An Intel GPU decodes one of 4096x4096 wrong without an error: the encode was black, the scores the highest, its reference being decoded the same way. Past 4096 on a side it refuses them, which fails the encodes of a pre-split directory ([measured](../BENCHMARKS.md#the-sizes-of-h264)). The size is the coded one, read in the parameter sets: some callers know the codec alone. Sizes between the two were decoded right, up to 4096x4080: what a driver does past the levels it was made for is not relied on, and the CPU gives the same pictures. HEVC, VP9 and AV1 have no such limit: they were right up to 8192x8192.
+
+Limits:
+
+- One Intel GPU was run. A GPU that decodes less, as an older one without HEVC in 4:2:2, makes the encodes of such segments fail: nothing asks it what it decodes.
+- The film grain VA-API draws on AV1 is not the one of a software decode ([measured](../BENCHMARKS.md#what-va-api-decodes)). It is the same at each decode of one GPU, so that a run compares its encodes with the grain they were made from.
 
 ## D3D12VA
 
@@ -288,7 +306,7 @@ Limits:
 
 ## The static metadata of the hardware encoders
 
-**sptenc writes the mastering display and the content light level of an HDR10 stream into the file of every hardware encode** (`planHDRStatic` and what it returns, `hdrstatic.go`), on every keyframe, before the encode is counted and measured. A player reads them there, as two SEI messages in HEVC and two metadata OBUs in AV1. `libx265` and `libsvtav1` write them; no hardware encoder run here does, or not on every keyframe:
+**sptenc writes the mastering display and the content light level of an HDR10 stream into the file of every hardware encode** (`planHDRStatic` and what it returns, `hdrstatic.go`), on every keyframe, before the encode is counted and measured. A player reads them there, as two SEI messages in HEVC and two metadata OBUs in AV1. `libx265` and `libsvtav1` write them. Of the hardware encoders, `hevc_vaapi` alone was seen to on every keyframe:
 
 | Encoder | On its keyframes | Why |
 |---|---|---|
@@ -296,7 +314,8 @@ Limits:
 | `av1_nvenc` | nothing | [the driver](#av1_nvenc) |
 | `hevc_d3d12va` | nothing | [ffmpeg hands it none](#hevc_d3d12va-and-hevc_videotoolbox) |
 | `hevc_videotoolbox` | nothing | the same |
-| `hevc_vaapi`, `av1_vaapi` | not run, both as read | |
+| `hevc_vaapi` | both, right | [ffmpeg writes them](#hevc_vaapi-and-av1_vaapi) |
+| `av1_vaapi` | not run, both as read | the same |
 
 **How it is done:**
 
@@ -370,7 +389,9 @@ Then the test above, on every length: "the encoder alone" is skipped with a line
 
 **Where the defect is.** In ffmpeg, which never gives them these metadata: `libavcodec/d3d12va_encode_hevc.c` and `libavcodec/videotoolboxenc.c` name neither (read in 9.0.2 and in the master branch of 2026-12). Seen for `hevc_d3d12va` with ffmpeg 9.1 on Windows and driver 621.47, and for `hevc_videotoolbox` with ffmpeg 9.1 and N-131011-gd65878e7c9 on macOS 27.2.1 (an M4 Max).
 
-**VA-API**: `vaapi_encode_h265.c` and `vaapi_encode_av1.c` write both from the frames (read in the same two). No machine here runs them.
+### `hevc_vaapi` and `av1_vaapi`
+
+`vaapi_encode_h265.c` and `vaapi_encode_av1.c` write both from the frames (read in the same two). `hevc_vaapi` does, on every keyframe of every clip of the test above, with both ffmpeg (a UHD Graphics 770, iHD 26.4.3): what sptenc writes in its files is what they hold already. It is written all the same: one rule for all needs no list of who is right in which version. `av1_vaapi` was not run.
 
 ## The master
 
@@ -542,7 +563,7 @@ The range, the matrix, the transfer and the primaries are **the new video's**, s
 Limits:
 
 - An encoder that declared other values than its input's in its track would have them written. The end of `encode` warns of it for the transfer and the primaries of a file, and for the matrix too when the source is PQ, a file or a directory. It does not for the others: in a pre-split directory of SDR video, nothing tells them from segments that declare those values. A bitstream that says otherwise than the track is always told.
-- `libx265`, `hevc_nvenc`, `libsvtav1` and `av1_nvenc` keep the values of their input, and `hevc_videotoolbox` is [given them](#the-colours-videotoolbox-drops). `hevc_d3d12va` keeps them in its bitstream, its track being read for BT.709 alone. VA-API was not checked.
+- `libx265`, `hevc_nvenc`, `libsvtav1` and `av1_nvenc` keep the values of their input, and `hevc_videotoolbox` is [given them](#the-colours-videotoolbox-drops). `hevc_d3d12va` keeps them in its bitstream, its track being read for BT.709 alone. `hevc_vaapi` keeps them in both.
 - Segments that declare no colours are SDR to sptenc, even if their original is PQ. Their output then declares PQ, taken from the original, and the run says so.
 
 ### The streams it takes
@@ -675,7 +696,7 @@ An input that sptenc subsamples itself, RGB or 4:4:4, is sited on the left in `e
 
 Limits:
 
-- VA-API was not run, nor was `hevc_d3d12va` read without the filter: they are given it.
+- `hevc_vaapi` declares the location with ffmpeg's master build of 2026-12, and none with 9.0.2 ([measured](../BENCHMARKS.md#the-colours-and-the-chroma-location-hevc_vaapi-writes)): it is given the filter. `av1_vaapi` was not run, nor was `hevc_d3d12va` read without the filter: they are given it.
 - Encodes of 4:2:2 segments get no filter. `hevc_nvenc` then declares the location of the segments in the track and none in the bitstream, and `av1_nvenc` declares it unknown.
 - A location that changes in the middle of a stream is not looked for.
 

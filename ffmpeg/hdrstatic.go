@@ -26,8 +26,9 @@ import (
  * zeros included. Where each defect is, the versions it was seen with, a command telling whether it is still there and
  * what to remove once it is not: ffmpeg/README.md, The static metadata of the hardware encoders.
  *
- * WHY EVERY HARDWARE ENCODER: hevc_vaapi and av1_vaapi write them by themselves (read in ffmpeg 9.0.2, not run). The
- * same units in place of theirs change nothing, and one rule for all needs no list of who is right in which version.
+ * WHY EVERY HARDWARE ENCODER: hevc_vaapi writes them by itself (seen with ffmpeg 9.0.2 and its master of 2026-12), and
+ * so does av1_vaapi from its code (read in 9.0.2, not run). The same units in place of theirs change nothing, and one
+ * rule for all needs no list of who is right in which version.
  *
  * WHY NOT FFMPEG: no option of an encoder or of a muxer and no bitstream filter writes them (read in 9.0.2 and in the
  * master of 2026-12). WHY NOT HEVC_NVENC WITHOUT A LOOKAHEAD: it then writes them right, in files up to 11.8% larger

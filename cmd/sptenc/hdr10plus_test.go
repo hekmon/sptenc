@@ -247,7 +247,7 @@ func hpKept(t *testing.T, name, source string, want []string, args ...string) (o
 	return output
 }
 
-// TestEncodeKeepsHDR10PlusHardware runs encode for real with hevc_nvenc and hevc_videotoolbox on the
+// TestEncodeKeepsHDR10PlusHardware runs encode for real with hevc_nvenc, hevc_vaapi and hevc_videotoolbox on the
 // source of TestEncodeKeepsHDR10Plus, each skipped where it does not encode: the run says it keeps the
 // HDR10+ and that the output carries it, and each frame of the output carries its own, tagged so.
 func TestEncodeKeepsHDR10PlusHardware(t *testing.T) {
@@ -258,7 +258,7 @@ func TestEncodeKeepsHDR10PlusHardware(t *testing.T) {
 	if len(want) != 48 {
 		t.Fatalf("want a source of 48 frames, got %d", len(want))
 	}
-	for _, encoder := range []ffmpeg.Encoder{ffmpeg.HEVCEncoderNVEnc, ffmpeg.HEVCEncoderVideoToolbox} {
+	for _, encoder := range []ffmpeg.Encoder{ffmpeg.HEVCEncoderNVEnc, ffmpeg.HEVCEncoderVAAPI, ffmpeg.HEVCEncoderVideoToolbox} {
 		t.Run(string(encoder), func(t *testing.T) {
 			needsEncoder(t, ctx, encoder, source)
 			hpKept(t, string(encoder), source, want, "--"+encoderFlagName, string(encoder))

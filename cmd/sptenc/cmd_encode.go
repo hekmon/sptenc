@@ -60,13 +60,13 @@ var encodeCommand = &cli.Command{
 		"with the HDR VMAF models, which need an ffmpeg built from its master, with a libvmaf carrying\n" +
 		"them (see MANUAL.md, HDR sources): with another ffmpeg, it is refused before anything is\n" +
 		"written. It must declare its primaries and its matrix, and is encoded with libx265, hevc_nvenc,\n" +
-		"hevc_d3d12va, hevc_videotoolbox, libsvtav1 or av1_nvenc alone, checked to keep a mastering\n" +
-		"display and a content light level in every segment: every PQ output declares a content light\n" +
-		"level, the source's, or measured on its pictures where it declares none above 0. Encoding a file\n" +
-		"to HEVC keeps its Dolby Vision as profile 8.1 (from a profile 8.1 or 7 source, with dovi_tool)\n" +
-		"and its HDR10+ (with hdr10plus_tool); what is not kept is said by a warning and tagged, and a\n" +
-		"Dolby Vision base layer of compatibility 0 is refused. A source declaring the HLG transfer is\n" +
-		"refused: libvmaf refuses HLG pictures for the HDR models.\n" +
+		"hevc_vaapi, hevc_d3d12va, hevc_videotoolbox, libsvtav1 or av1_nvenc alone, checked to keep a\n" +
+		"mastering display and a content light level in every segment: every PQ output declares a content\n" +
+		"light level, the source's, or measured on its pictures where it declares none above 0. Encoding a\n" +
+		"file to HEVC keeps its Dolby Vision as profile 8.1 (from a profile 8.1 or 7 source, with\n" +
+		"dovi_tool) and its HDR10+ (with hdr10plus_tool); what is not kept is said by a warning and\n" +
+		"tagged, and a Dolby Vision base layer of compatibility 0 is refused. A source declaring the HLG\n" +
+		"transfer is refused: libvmaf refuses HLG pictures for the HDR models.\n" +
 		"The PQ segments of a directory must all declare the same mastering display and content light\n" +
 		"level, and carry the same Dolby Vision and HDR10+ metadata, or none (see MANUAL.md, HDR\n" +
 		"sources).\n\n" +

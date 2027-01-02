@@ -50,13 +50,14 @@ The measurements behind the quality, banding, search time, file size and disk sp
 46. [The colours VideoToolbox writes](#the-colours-videotoolbox-writes)
 47. [Gray sources in limited range](#gray-sources-in-limited-range)
 48. [`hevc_d3d12va` on an NVIDIA GPU](#hevc_d3d12va-on-an-nvidia-gpu)
-49. [Odd picture sizes](#odd-picture-sizes)
-50. [Packets `av1_nvenc` cuts short](#packets-av1_nvenc-cuts-short)
-51. [The sequence header in the track of an AV1 encode](#the-sequence-header-in-the-track-of-an-av1-encode)
+49. [`hevc_vaapi` on an Intel GPU](#hevc_vaapi-on-an-intel-gpu)
+50. [Odd picture sizes](#odd-picture-sizes)
+51. [Packets `av1_nvenc` cuts short](#packets-av1_nvenc-cuts-short)
+52. [The sequence header in the track of an AV1 encode](#the-sequence-header-in-the-track-of-an-av1-encode)
 
 ## Setup
 
-- **Machines:** AMD Ryzen 9 9950X3D (16 cores, 32 threads), NVIDIA RTX 5090, Linux under WSL2 on Windows, ffmpeg n9.0.2 with libvmaf f85a8536 (a September 2026 build), for every run but those whose section names another machine: `hevc_vaapi`'s, on an Intel Core i7-14700T and its integrated GPU (Linux, iHD driver 26.3.2, ffmpeg n9.0.2; see [Encoders](#encoders) and [Two encodes at once](#two-encodes-at-once)), and those on an Apple M4 Max, VideoToolbox's (see [VideoToolbox](#videotoolbox)) and the runs of [Segments of one frame](#segments-of-one-frame) but its `av1_nvenc` run, [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes), [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property), [Pre-split segments holding their video at another index](#pre-split-segments-holding-their-video-at-another-index), [Files of a concat differing in a property](#files-of-a-concat-differing-in-a-property), [The same sizes on an Apple M4 Max](#the-same-sizes-on-an-apple-m4-max), [Scene detectors per shot](#scene-detectors-per-shot), [NEON, Apple M4 Max](#neon-apple-m4-max), the arm64 part of [Fused multiply-adds, on both machines](#fused-multiply-adds-on-both-machines), the second machine's runs in [TransNetV2's threads](#transnetv2s-threads) and [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs), [The counts through a hardware decoder](#the-counts-through-a-hardware-decoder) of [Frames of a pre-split directory against the original file](#frames-of-a-pre-split-directory-against-the-original-file), the two darwin/arm64 parts of [Children of a sptenc killed without notice](#children-of-a-sptenc-killed-without-notice), and the runs that name it in the other sections. Those of 2026-12-28 on that machine that link here ran, unless they say otherwise, on macOS 27.2.1 (build 26B131), with Homebrew ffmpeg 9.1, libvmaf reporting itself as 3.2.0, MKVToolNix v104.0 and sptenc built from `4a53410`, on synthetic clips, other work running on the machine.
+- **Machines:** AMD Ryzen 9 9950X3D (16 cores, 32 threads), NVIDIA RTX 5090, Linux under WSL2 on Windows, ffmpeg n9.0.2 with libvmaf f85a8536 (a September 2026 build), for every run but those whose section names another machine: `hevc_vaapi`'s, on an Intel Core i7-14700T and its integrated GPU (Linux, iHD driver 26.3.2, ffmpeg n9.0.2; see [Encoders](#encoders) and [Two encodes at once](#two-encodes-at-once); with iHD 26.4.3 in [`hevc_vaapi` on an Intel GPU](#hevc_vaapi-on-an-intel-gpu)), and those on an Apple M4 Max, VideoToolbox's (see [VideoToolbox](#videotoolbox)) and the runs of [Segments of one frame](#segments-of-one-frame) but its `av1_nvenc` run, [Pre-split segments of different picture sizes](#pre-split-segments-of-different-picture-sizes), [Pre-split segments differing in another property](#pre-split-segments-differing-in-another-property), [Pre-split segments holding their video at another index](#pre-split-segments-holding-their-video-at-another-index), [Files of a concat differing in a property](#files-of-a-concat-differing-in-a-property), [The same sizes on an Apple M4 Max](#the-same-sizes-on-an-apple-m4-max), [Scene detectors per shot](#scene-detectors-per-shot), [NEON, Apple M4 Max](#neon-apple-m4-max), the arm64 part of [Fused multiply-adds, on both machines](#fused-multiply-adds-on-both-machines), the second machine's runs in [TransNetV2's threads](#transnetv2s-threads) and [TransNetV2's probabilities against PyTorch's](#transnetv2s-probabilities-against-pytorchs), [The counts through a hardware decoder](#the-counts-through-a-hardware-decoder) of [Frames of a pre-split directory against the original file](#frames-of-a-pre-split-directory-against-the-original-file), the two darwin/arm64 parts of [Children of a sptenc killed without notice](#children-of-a-sptenc-killed-without-notice), and the runs that name it in the other sections. Those of 2026-12-28 on that machine that link here ran, unless they say otherwise, on macOS 27.2.1 (build 26B131), with Homebrew ffmpeg 9.1, libvmaf reporting itself as 3.2.0, MKVToolNix v104.0 and sptenc built from `4a53410`, on synthetic clips, other work running on the machine.
 - **Contents:** two 8-bit 1080p Blu-ray remuxes at 23.976 fps. A 26 min anime episode with dark gradients (37,393 frames, cut in 163 segments at threshold 8.0055) and a 101 min live-action film (145,397 frames, 225 segments at threshold 10), both by `scdet` with the 5 s minimum segment length, sptenc's defaults at the time (both since removed: see [Scene detectors per shot](#scene-detectors-per-shot)). Every run of a content on the first machine encoded the very same segments; the runs on the other machines cut the episode from its source, with builds cutting a few segments differently, and are compared on the segments cut the same way. Source files of 4.04 and 23.77 GiB, lossless FFV1 masters of 14.29 and 59.30 GiB (33.0 and 35.2 GiB per hour). A third content, another live-action film, serves the comparison of the scene detectors only (see [Scene detectors per shot](#scene-detectors-per-shot)).
 - **Runs:** `hevc_nvenc` with `-C 6` (in [Encoders](#encoders), `libx265` with `-C 3`, `hevc_vaapi` and `hevc_videotoolbox` with `-C 2`), a cold cache for each run (an empty cache directory), a harmonic mean gate unless said otherwise. sptenc v0.1.0 for the v0 runs, development builds of v0.2.0 for the others. NVENC ran with its adaptive quantization on, which sptenc has since turned off, except in the runs labeled AQ off (see [NVENC adaptive quantization](#nvenc-adaptive-quantization)). The NVENC encodes made by sptenc before 2026-12-24 ran with `-rc-lookahead 32`, as those of today do for every source but a PQ one (see [NVENC lookahead](#nvenc-lookahead)).
 - **Scores of the outputs:** each output scored against its source (or its lossless master, the same pictures), the whole file at once, then split back into its segments.
@@ -2087,7 +2088,7 @@ ffprobe describes the 4:0:0 H.264 as 4:2:0 (`yuvj420p`, `yuv420p10le`, profile H
 
 **What the wrong pictures cost.** Two segments of 24 frames at 640x360 (`testsrc2`, `mandelbrot`), limited range gray in 4:0:0 H.264, in a pre-split directory, a harmonic mean of 90. `hevc_nvenc`, which decodes with NVDEC, kept QP 51, its highest, on both, scoring 95.95, the reference being decoded as wrongly; decoded in software, QP 36 and 28. `av1_nvenc` kept 255, scoring 100, then 128 and 186. The same two in one file, `split --list-scenes --nvdec` found no cut, where the software decode finds the one there is, at 0.9874.
 
-**D3D12VA**, on the same GPU under Windows, with ffmpeg 9.1, gave the luma of the software decode on six clips of 8-bit 4:0:0 H.264, every sample. It fails on monochrome AV1. VA-API and VideoToolbox were not run.
+**D3D12VA**, on the same GPU under Windows, with ffmpeg 9.1, gave the luma of the software decode on six clips of 8-bit 4:0:0 H.264, every sample. It fails on monochrome AV1. VA-API on an Intel GPU does the same ([its decoding](#what-va-api-decodes)); VideoToolbox was not run.
 
 ### What the NVENC functions upload
 
@@ -2538,7 +2539,7 @@ On 2026-09-25, on the first machine (ffmpeg n9.0.2), the episode: its FFV1 maste
 - **Decoding:** 12 segments decoded at once, read from memory, ran at 411 frames per second from the HEVC master on NVDEC (NVDEC 87% busy) and at 693 from the FFV1 master on the CPU (its 32 threads). Read from the Windows drive mounted in WSL2 that held the runs' segments: 381 and 691.
 - **Size:** the HEVC master of the whole episode took 36.92 GiB, 2.58 times the FFV1 master. On a 2 min excerpt (2,878 frames), all-intra lossless masters took 2.42 times the FFV1 size with NVENC p1, 2.58 with x265 `ultrafast` and 1.93 with x265 `medium` (`lossless=1:keyint=1`), each bit for bit the FFV1 master's pictures, in software and on NVDEC.
 
-The x265 master declares Main 10 Intra, a profile of the range extensions, which ffmpeg's VA-API and DXVA decoders do not take (read in ffmpeg n9.0.2's source, not run).
+The x265 master declares Main 10 Intra, a profile of the range extensions, which ffmpeg's VA-API and DXVA decoders do not take (read in ffmpeg n9.0.2's source; seen with VA-API, [which decodes it in software](#what-va-api-decodes)).
 
 ## The weight of the cache's seed
 
@@ -2609,7 +2610,7 @@ Whether the mastering display and the light level of a PQ source reach the bitst
 
 The `libsvtav1` control of the `av1_nvenc` row, a clip of 3 frames, held metadata OBUs of both types, a light level of 1000 and a maximum luminance of 256000/256.
 
-**With sptenc writing them.** The functions of the hardware encoders, at QP 30 (100 for `av1_nvenc`, 50 for `hevc_videotoolbox`), on 12 clips of 320x192 at 24 fps declaring both: FFV1 ones of 1, 2, 12, 28, 29, 40, 251 and 300 frames, HEVC ones of 1, 12 and 28, and one of 12 whose pictures hold captions (`TestHardwareEncodersKeepHDRStaticMetadata`, 2026-12-30, driver 621.47 for the NVIDIA GPU). "By itself" counts the clips whose every keyframe was right in the file ffmpeg made, before sptenc wrote in it.
+**With sptenc writing them.** The functions of the hardware encoders, at QP 30 (100 for `av1_nvenc`, 50 for `hevc_videotoolbox`), on 12 clips of 320x192 at 24 fps declaring both: FFV1 ones of 1, 2, 12, 28, 29, 40, 251 and 300 frames, HEVC ones of 1, 12 and 28, and one of 12 whose pictures hold captions (`TestHardwareEncodersKeepHDRStaticMetadata`, 2026-12-30, driver 621.47 for the NVIDIA GPU; `hevc_vaapi` on 2027-01-02). "By itself" counts the clips whose every keyframe was right in the file ffmpeg made, before sptenc wrote in it.
 
 | Encoder | System and ffmpeg | By itself | With sptenc |
 |---|---|---|---|
@@ -2617,12 +2618,14 @@ The `libsvtav1` control of the `av1_nvenc` row, a clip of 3 frames, held metadat
 | `av1_nvenc` | the same three | 0 of 12 | 12 of 12 |
 | `hevc_d3d12va`, `-bf 0`, on the RTX 5090 | Windows, 9.1 | 0 of 12 | 12 of 12 |
 | `hevc_videotoolbox`, on an Apple M4 Max | macOS 27.2.1, 9.1 and `N-131011-gd65878e7c9` | 0 of 12, on each | 12 of 12 |
+| `hevc_vaapi`, on a UHD Graphics 770 (Core i7-14700T, iHD 26.4.3) | Linux, `N-130592-g2f9b44c128-20261223` and 9.0.2 | 12 of 12, on each | 12 of 12 |
 
 In each, every keyframe holds the values of the clip and the container too, and the packets' times and flags, the decoded pictures and the captions are those of the file ffmpeg made: `hevc_nvenc` writes all the captions of the clip, `av1_nvenc` too, `hevc_d3d12va` and `hevc_videotoolbox` none.
 
 - **Whole runs**, `encode -C 2` of an invented PQ source of 203 frames in 5 segments (60, 1, 12, 90 and 40 frames), with `hevc_nvenc` and `av1_nvenc`, from the file and from a directory of its segments, with the master build: 203 frames, the 5 keyframes right, the end check silent. Interrupted after 9 s, it leaves neither an output nor a file.
 - **`hevc_d3d12va` through its function alone.** `encode` can not take a PQ source on that machine: its ffmpeg has no HDR model.
-- **Not run**: `hevc_d3d12va` on an Intel or an AMD GPU, `hevc_vaapi` and `av1_vaapi`.
+- **Whole runs of `hevc_vaapi`** are in [its section](#pq-sources-and-whole-runs).
+- **Not run**: `hevc_d3d12va` on an Intel or an AMD GPU, `hevc_vaapi` on an AMD one, and `av1_vaapi`.
 
 **`hevc_videotoolbox` on an Apple M4 Max** (2026-12-30, macOS 27.2.1, ffmpeg 9.1 from Homebrew and `N-131011-gd65878e7c9`, called the master build here), on invented clips alone:
 
@@ -2960,7 +2963,7 @@ FFV1 masters of 48 frames of `testsrc2`, 640x360, 24000/1001 fps, 10-bit 4:2:0, 
 - **A master declaring none:** `libx265` flag 0 and `libsvtav1` position 0, their stream and frame read as `left` and unspecified; given `-chroma_sample_location topleft`, type 2 and position 2. The NVENC encoders as from a master declaring `topleft`.
 - `hevc_nvenc` writes its parameter sets into the `hvcC` of the Matroska track alone: an encode of 120 frames with 3 keyframes held one SPS, the extradata's, the same extradata at QP 20 and QP 40 (`init_qp_minus26` 0); written as a raw HEVC stream, it repeats them before every keyframe. So its bitstream filter changes the track's `hvcC` and not the packets (`-c copy -f framemd5` the same).
 - `hevc_nvenc`'s stream declared `topleft` where its bitstream declared nothing: its Matroska track takes the location of the frames, its bitstream none, and a decoder reads the bitstream (the frame `left`).
-- **VideoToolbox's chain**, without VideoToolbox: a `libx265` encode with its parameter sets out of band (`+global_header`, as VideoToolbox writes them) through `hevc_metadata=chroma_sample_loc_type=2,dump_extra`: every in-band SPS declared type 2, on both builds. VA-API and D3D12VA were not run.
+- **VideoToolbox's chain**, without VideoToolbox: a `libx265` encode with its parameter sets out of band (`+global_header`, as VideoToolbox writes them) through `hevc_metadata=chroma_sample_loc_type=2,dump_extra`: every in-band SPS declared type 2, on both builds. D3D12VA was not run; `hevc_vaapi` was, [on another machine](#the-colours-and-the-chroma-location-hevc_vaapi-writes).
 - **`hevc_videotoolbox`**, on 2026-12-28 on the machine of [The colours VideoToolbox writes](#the-colours-videotoolbox-writes), FFV1 clips of 300 frames of the same `testsrc2`, 2 keyframes: with `dump_extra` alone, `chroma_loc_info_present_flag` 0 in its 3 parameter sets whether the clip declares `topleft`, `left` or `center`, its stream declaring the clip's and its frame `left`; with `hevc_metadata=chroma_sample_loc_type=N,dump_extra`, the clip's location in the 3 parameter sets, the stream and the frame, the same pictures.
 
 ### What the master declares
@@ -3097,7 +3100,7 @@ A frame of each software pixel format of ffmpeg 9.1, declaring `pc` and `bt709`,
 
 The two outputs of the `fcc` file above, the one with the colours in its bitstream first, merged by ffmpeg's concat demuxer (`-c copy`, 192 frames), decoded by ffmpeg's command line and compared frame by frame with the outputs alone: the 96 frames of the second part differ, ffmpeg reconfiguring its filters and converting them, where the bitstream goes from `fcc` to unspecified. With `-reinit_filter 0`, none differs. In the other order, none differs either way.
 
-**What it does not settle.** One chip, one version of macOS and one of ffmpeg: what VideoToolbox accepts can change with each. Each value was tried with the others at BT.709, on synthetic pictures. Only ffmpeg read the outputs, no other player. The VA-API encoders were not run; the NVENC ones and `hevc_d3d12va` were, [on another machine](#hevc_d3d12va-on-an-nvidia-gpu).
+**What it does not settle.** One chip, one version of macOS and one of ffmpeg: what VideoToolbox accepts can change with each. Each value was tried with the others at BT.709, on synthetic pictures. Only ffmpeg read the outputs, no other player. `av1_vaapi` was not run; `hevc_vaapi` was, [on an Intel GPU](#the-colours-and-the-chroma-location-hevc_vaapi-writes), and the NVENC encoders and `hevc_d3d12va`, [on another machine](#hevc_d3d12va-on-an-nvidia-gpu).
 
 ## Gray sources in limited range
 
@@ -3192,7 +3195,7 @@ Harmonic mean of fidelity. "The right conversion" is the clip converted by the f
 - **A clip declaring limited range against the same one declaring none**, with `vmaf`: 100 without a word before, 75.10 with the first as the reference and 94.39 the other way round now, with a warning. ffmpeg reads the second as full range, so the two do not show the same levels.
 - **A full range gray clip declaring BT.709 against its own conversion declaring `smpte170m`**, with `vmaf`, which converts the matrix of the reference: 89.71 when the filter converting it is told full range, 100 when it is told limited range. ffmpeg has already converted the picture to limited range by then.
 
-**What it does not settle.** Flat synthetic bars, 12 frames, one machine. For the pictures a GPU decoder gives for gray, NVDEC's alone were read, from AV1 ([above](#what-the-nvenc-functions-upload)); the filter was run here on `nv12` and `p010le` pictures made by ffmpeg. The VA-API encoders were not run; `hevc_d3d12va` was, apart ([its bars](#d3d12va-encodes-of-sptenc)).
+**What it does not settle.** Flat synthetic bars, 12 frames, one machine. For the pictures a GPU decoder gives for gray, NVDEC's alone were read, from AV1 ([above](#what-the-nvenc-functions-upload)); the filter was run here on `nv12` and `p010le` pictures made by ffmpeg. `av1_vaapi` was not run; `hevc_d3d12va` and `hevc_vaapi` were, apart ([the bars of the first](#d3d12va-encodes-of-sptenc), [those of the second](#pq-sources-and-whole-runs)).
 
 ## `hevc_d3d12va` on an NVIDIA GPU
 
@@ -3279,6 +3282,129 @@ Eight black frames written with FFV1, encoded with B-frames, without, then with 
 
 **What it does not settle.** One GPU and one driver: no Intel nor AMD GPU was run, where B-frames are reported to work. Synthetic clips say nothing of its files against those of `hevc_nvenc`.
 
+## `hevc_vaapi` on an Intel GPU
+
+On 2027-01-02, on Linux with a Core i7-14700T and its integrated GPU, a UHD Graphics 770 (iHD 26.4.3, libva 2.24.1). ffmpeg's master build `N-130592-g2f9b44c128-20261223` and 9.0.2 (`n9.0.2-22-g46d8f462ee-20261001`), which gave the same on every run below unless one is named. Synthetic clips of ffmpeg. This GPU decodes AV1 and does not encode it: `av1_vaapi` was not run.
+
+### What VA-API decodes
+
+Clips of `testsrc2` under noise, 12 to 120 frames, decoded in software and with `-hwaccel vaapi`, brought to memory (`-pix_fmt` of the software decode) then left on the GPU and converted there (`scale_vaapi=format=p010le`), the pictures compared by their MD5, frame by frame.
+
+| Codec | The pictures of the software decode, both ways | In memory alone, ffmpeg decoding in software by itself | Others |
+|---|---|---|---|
+| H.264 (`libx264`) | 8-bit 4:2:0 in the Constrained Baseline, Main and High profiles, limited and full range; 4:0:0 | 10 bits, 4:2:2, 4:4:4, lossless 4:2:0, Baseline without its constraint flag | [4096x4096](#the-sizes-of-h264) |
+| HEVC (`libx265`) | 4:2:0 in 8, 10 and 12 bits, in 8 and 10 in full range too, lossless, one picture, all-intra in 12 bits | 4:0:0; all-intra 4:2:0 in 8 and 10 bits, limited and full range | none |
+| VP9 (`libvpx-vp9`) | 4:2:0 in 8, 10 and 12 bits, in 8 and 10 in full range too, lossless | 4:2:2, 4:4:0 | **RGB: other pictures, status 0, no message** |
+| AV1 (`libsvtav1`, `libaom-av1`) | 4:2:0 in 8 and 10 bits, limited and full range | none | **film grain: other pictures**; 4:0:0, 4:2:2 and 4:4:4: no picture, `Your platform doesn't support hardware accelerated AV1 decoding` |
+| MPEG-2, MJPEG | none | none | other pictures on every frame; MPEG-2: PSNR 64.0 dB, 62.7 to 66.1 by frame |
+
+- HEVC in 4:2:2 and 4:4:4, in 8, 10 and 12 bits, all-intra or not, and VP9 in 4:4:4 give the pictures of the software decode in memory. Left on the GPU, they have another chroma than ffmpeg's own conversion to 4:2:0, whose filter is another one.
+- The sizes: 640x360, 1920x1080 and 322x182 for H.264, HEVC, VP9 and AV1 in 4:2:0, 64x64, 128x128, 130x98 and 3840x2160 as well; 4096x4096 (24 frames), 8192x4320 and 8192x8192 (12 frames) for HEVC, VP9 and AV1 in 8 and 10 bits. Those of H.264 are [apart](#the-sizes-of-h264).
+- **H.264 in 10 bits** is named to the driver by ffmpeg (High 10), and this one has no such profile: `Codec h264 profile 110 not supported for hardware decode`, then software. `vainfo` lists Constrained Baseline, Main and High.
+- **8-bit HEVC in full range is `yuvj420p` for ffprobe**, where VP9 and AV1, and HEVC in 4:2:2 and 4:4:4, keep the name of the limited range.
+- **What is in the third column makes an encode fail** when its pictures are asked for on the GPU: `Failed setup for format vaapi: hwaccel initialisation returned error`, or `Impossible to convert between the formats`. Handed to VA-API, every encode of a directory of such segments fails with `hevc_vaapi`, but for 4:4:4 and 4:4:0, which get a 4:2:0 master first: 10-bit and lossless H.264, 10-bit all-intra HEVC and the 8-bit one in full range were run through `encode`, 4:2:2 H.264 and 4:2:2 VP9 through the encode function.
+- **A crop in the container** (640x360 H.264 cropped to 608x296 by `mkvmerge`): 608x296 in memory, the same pictures as in software; left on the GPU and encoded, 640x360.
+
+**The film grain of AV1.** 48 frames of `libsvtav1` (`film-grain=20`) and of `libaom-av1` (a denoise level of 30), in 8 and 10 bits, every frame holding grain parameters. PSNR over the clip:
+
+| Compared | `libsvtav1` | `libaom-av1` |
+|---|---|---|
+| decoded by VA-API, and in software | 40.6 and 40.9 dB, no frame identical | 35.2 and 35.3 dB, no frame identical |
+| decoded by VA-API, and in software without the grain | 43.6 and 43.9 dB | 38.2 and 38.3 dB |
+| decoded in software, with the grain and without | 43.6 and 43.9 dB | 38.2 and 38.3 dB |
+| decoded by VA-API twice | identical | identical |
+| decoded by VA-API and in software, both without the grain | identical | identical |
+
+The grain of VA-API has the strength of the software decoder's, and is not the same grain.
+
+### The sizes of H.264
+
+Clips of `libx264` in 8-bit 4:2:0, 24 frames of `testsrc2` under noise, compared as [above](#what-va-api-decodes), in memory and on the GPU, with both ffmpeg. Coded as fields: in macroblock-adaptive frames and fields (`-flags +ildct+ilme`), then as frames where a field could be coded apart (`fake-interlaced=1`), which changes how the parameter sets count the rows.
+
+| Coded at | As frames | As fields, both kinds |
+|---|---|---|
+| 720x576, 1920x1088 | [above](#what-va-api-decodes) for 1920x1088 | identical |
+| 4096x2160 | identical | identical |
+| 2160x4096 | identical | not run |
+| 4096x2304, 2304x4096, 3072x3072 (36,864 macroblocks, the most of the levels up to 5.2) | identical | identical |
+| 4096x2320, 4080x4080, 4080x4096, 4096x4080 | identical | not run |
+| **4096x4096** | **0 frames of 24 identical, status 0, no message** | **the same** |
+
+- At 4096x2304, the same for the Main profile, for the Constrained Baseline of the `ultrafast` preset, and for 12 frames all intra.
+- **Past 4096 on a side**, the driver refuses the pictures: `Hardware does not support image size 4096x4112 (constraints: width 0-4096 height 0-4096)`.
+- **Through `encode -e hevc_vaapi`**, with the master build, a file of 24 frames at 4096x4096: the output is black, at QP 52, a fidelity of 100, status 0, when VA-API decodes the source. Decoded in software, as sptenc does past 4096x2304: QP 31, 42.1 dB from the source. A directory of two such segments gives the same two results. One of 4352x2176 has no encode when VA-API is asked for it, and is at 41.9 dB decoded in software.
+
+### What is uploaded
+
+Every software pixel format ffmpeg lists, one picture through `format=X,hwupload,scale_vaapi=format=p010le` then `hevc_vaapi` at a low QP, in limited and in full range. `hwupload` fails on none: a format the driver has no surface for is converted by ffmpeg, which says it in its verbose log alone.
+
+| Input | The surface ffmpeg chose | What comes out of `scale_vaapi` and is declared |
+|---|---|---|
+| `yuv420p`, `yuv420p9le`, `yuv420p10le` | itself, `p010le` | the same samples as on the CPU, every one |
+| 4:2:2, 4:4:0, 4:1:1 and 4:4:4 in 8, 9 and 10 bits | itself, `y210le`, `xv30le` | the same luma, a chroma of another filter |
+| 4:2:0, 4:2:2 and 4:4:4 in 16 bits | `p012le`, `y212le`, `xv36le` | luma at 63 dB or more |
+| `gray` | itself | full range, the levels right: 64, 512 and 940 for 16, 128 and 235 |
+| **`gray10le`** | `x2rgb10le` | **the matrix of RGB, in full range: 121, 510 and 881 for 64, 512 and 940** |
+| **with an alpha channel: `yuva420p` and the others, `ya8`** | `rgba` | **the matrix of RGB, in full range** |
+
+Then the functions of sptenc, which upload 4:2:0 in 8 and 10 bits as it is and convert the rest to `p010le` on the CPU: 31 kinds of input, 12 frames of `testsrc2` at 320x192, `hevc_vaapi` at QP 4, compared as [those of NVENC](#what-the-nvenc-functions-upload) (`TestUploadEncodesEveryFormat`). Mean difference of the samples, in codes of 1023, with the master build:
+
+| Input | Luma | Chroma |
+|---|---|---|
+| Decoded by VA-API (H.264 in 8 bits, HEVC in 10), then HEVC in 12 bits | 0.27 to 0.33, then 0.66 | 0.37 to 0.42, then 0.67 |
+| Uploaded as it is | 0.12 to 0.30 | 0.00 to 0.47 |
+| Converted on the CPU | 0.12 to 0.35 | 0.00 to 0.44 |
+| Converted on the CPU, from `yuvj420p` (MJPEG, full range all-intra HEVC, H.264 without chroma) | 1.50 to 1.53 | 0.37 to 0.43, 0.00 without chroma |
+
+The luma of the last row is further for what it is compared with: given full range pictures in 8 bits, ffmpeg writes 255 as 1020 in `p010le`, the format uploaded, and as 1023 in `yuv420p10le`, the format compared.
+
+With every software decode uploaded as it is, and the streams of the third column [above](#what-va-api-decodes) given to VA-API, the same test fails on 17 of the 31: 6 have no encode, 10, gray or with an alpha channel, are in full range or declare the matrix of RGB, and the chroma of 4:4:4 in 10 bits is 7.07 codes away on average, where it is 0.41 converted on the CPU. Through `encode`, a directory of FFV1 segments with an alpha channel, declaring BT.709, then ended with status 0 and an output declaring the matrix of RGB in full range; converted on the CPU, it declares BT.709 in limited range.
+
+### The colours and the chroma location `hevc_vaapi` writes
+
+FFV1 clips of 12 frames, 10-bit 4:2:0, declaring one value each, encoded by ffmpeg alone with sptenc's arguments but its bitstream filter, read in the sequence parameter sets and in the Matroska track, which agree:
+
+- **Kept**: limited and full range; the 11 primaries ffmpeg names; 14 transfers, `bt709`, `smpte2084` and `arib-std-b67` among them; the matrices `bt709`, `fcc`, `bt470bg`, `smpte170m`, `smpte240m` and `bt2020nc`. The pictures are the same whatever is declared.
+- **No encode**: the transfers `log100` and `log316`, the matrices `ycgco`, `bt2020c`, `smpte2085`, `chroma-derived-nc`, `chroma-derived-c` and `ictcp`. ffmpeg's conversion to `p010le` refuses them before the encoder, [as for VideoToolbox](#each-value-by-itself).
+- **The chroma location**: the master build writes `left`, `center`, `topleft` and `top` in the parameter sets. 9.0.2 writes none, which decoders read as `left`. With sptenc's filter both declare the clip's (`TestEncodersDeclareChromaLocation`).
+
+### The keyframes and the B-frames
+
+288 frames of 1280x720 at 24 fps, QP 26: 3 keyframes, one every 120 frames, and 285 B-frames. ffmpeg says in its verbose log `Driver does not support P-frames, replacing them with B-frames`. With `-bf 0`, the file is 28% larger at the same QP (5,326,376 bytes against 4,170,661), its score not measured. Two encodes of the clip give the same pictures.
+
+### The sizes `hevc_vaapi` takes
+
+Two pictures through ffmpeg alone, the size read back.
+
+| Encoded, at their size | Refused |
+|---|---|
+| 32x32, 64x64, 96x96, 126x126, 128x128, 130x98, 130x130, 160x120, 322x182, 1278x718, 1918x1036, 1920x1080, 3840x2160, 7680x4320, 8192x8192, 8192x8194, 128x8194 | 16x16 and 16386x128: `Hardware does not support encoding at size 16x16 (constraints: width 32-16384 height 32-12288)`. 8200x128, 8194x4320, 12288x6480, 16384x128 and 16384x4320: `Failed to end picture encode issue: 24 (internal encoding error)` |
+
+The driver says 16384, and no width tried above 8192 was encoded. ffmpeg alone ends in 0.03 to 0.1 s on a size outside what the driver says.
+
+### PQ sources and whole runs
+
+What sptenc writes on the keyframes is in [Static metadata through the encoders](#static-metadata-through-the-encoders). `sptenc encode -e hevc_vaapi` with the master build, which has the HDR models, and MKVToolNix 104, on clips with a sound track made of three scenes (`testsrc2`, `mandelbrot` and a moving gradient under noise), each scene 40 frames at 1280x720 unless said otherwise. Read in the output: every keyframe of the bitstream (`-c copy -bsf:v trace_headers`), the track's Colour element (`mkvmerge -J`), which agree on every row, and the decoded frames.
+
+| Source | Frames | Keyframes | On every keyframe |
+|---|---|---|---|
+| H.264, 8 bits, BT.709; `-C 1`, then `-C 3` | 120 | 3 | nothing, as the source |
+| HEVC, PQ, declaring both; `-C 1`, then `-C 2` | 120 | 3 | both, the source's |
+| The same, from the directory `split` makes of it | 120 | 3 | both, the source's |
+| HEVC, PQ, declaring neither | 120 | 3 | the light level measured (10000 and 8543), no mastering display |
+| The same, from the directory `split` makes of it | 120 | 3 | the same |
+| 3840x2160, HEVC, PQ, declaring both, scenes of 12 frames | 36 | 3 | both, the source's |
+| BT.709 directories of three segments of 24 frames: H.264 in 10 bits, lossless H.264, all-intra HEVC in 10 bits, gray FFV1 in 10 bits, FFV1 with an alpha channel in 10 bits | 72 each | 3 each | nothing, as the source |
+
+- The status is 0 in all of them, and the output declares the limited range and the colours of its source. With `-C 1` and with more, the video streams have the same MD5, the decoded pictures too.
+- **The tests of `cmd/sptenc`** that keep Dolby Vision and HDR10+ from synthetic clips pass with `hevc_vaapi` (`TestEncodeKeepsDolbyVisionHardware`, `TestEncodeKeepsHDR10PlusHardware`, dovi_tool 2.3.5 and hdr10plus_tool 1.7.2): each frame of the output has its own RPU and its own HDR10+ message.
+- **Limited range gray bars** (64, 280, 500, 720 and 940 in 10 bits), 24 frames: 63, 279, 500, 720 and 942 in the output of a file and of a directory, the chroma at 512.
+- **Two encodes at once** (`cmd/concurrency-check`, its synthetic clip at QP 26): the 5 encodes alone and the 10 made two at a time have the same size and the same pictures.
+- **A device that does not exist** (`--vaapi-renderer-path /dev/dri/renderD199`): refused in 0.8 s, before the scenes are detected, with ffmpeg's `No VA display found for device` and the option to look at.
+- **A size the GPU does not take**, with `--vmaf-model vmaf_v0.6.1`, the default models refusing such pictures first: 128x24 is refused in 0.5 s, 8320x4320 in 27 s, the 20 s of waits included.
+
+**What it does not settle.** One GPU, one driver, synthetic clips: no AMD GPU, no older or newer Intel one, no real HDR content. What another driver takes, decodes and writes can differ.
+
 ## Odd picture sizes
 
 On 2026-12-29, on the first machine of [Setup](#setup) (RTX 5090, NVIDIA driver 621.47), with ffmpeg's master build N-130592 (SVT-AV1 v4.3.0-152, libaom 3.15.3) unless said otherwise. sptenc at `158383c`, before it refused any of them, and v0.2.0, which gave the same results on these clips.
@@ -3363,7 +3489,7 @@ What `encode` adds before its first long step: two black pictures made in FFV1, 
 - **A whole `encode` refused**, from its start to its end, ffprobe and the check of the VMAF model included: 1.4 to 3.0 s on a 7680x4320 file with `libsvtav1`, 0.5 s on a 1280x720 one with `hevc_nvenc` and no GPU (`CUDA_VISIBLE_DEVICES=-1`).
 - **While other encodes hold every session of the GPU**, `hevc_nvenc` on 30 s of 640x360. The driver of the RTX 5090 gives 12: with 11 held the trial passes, with 12 it fails (`OpenEncodeSessionEx failed: incompatible client key (21)`). Held for 2.5 s more, they stop a trial that tries again at once, where `158383c`, which tries nothing, completes: its first encode comes once they have ended. With the waits, 5 s then 15 s, the run completes at the second try; at the third, held for 16.5 s more; and is refused, held for 41.5 s more.
 
-What these runs do not settle: one GPU, whose limits are not those of older ones; `hevc_vaapi` and `av1_vaapi` were not run.
+What these runs do not settle: one GPU, whose limits are not those of older ones; `av1_vaapi` was not run, and the sizes of `hevc_vaapi` are [apart](#the-sizes-hevc_vaapi-takes).
 
 ### The trial of `hevc_videotoolbox`
 

@@ -140,15 +140,8 @@ var h264ChromaProfiles = []uint{44, 83, 86, 100, 110, 118, 122, 128, 134, 135, 1
 // format is yuv420p or yuv420p10le, its profile High. Headers holding no sequence parameter set are an
 // error, not an answer.
 func (h CodecHeaders) h264WithoutChroma() (without bool, err error) {
-	nals := h.sets
-	if !h.ParameterSets() {
-		nals = cutAnnexB(h.extradata)
-	}
-	read := false
-	for _, nal := range nals {
-		if parameterSetKind(CodecVideoAVC, nal) != spsKind {
-			continue
-		}
+	sets := h.h264SequenceSets()
+	for _, nal := range sets {
 		r := bitReader{data: removeEmulationPrevention(nal[1:])}
 		profile := r.bits(8)
 		r.skip(16)      // its constraints and the level
@@ -159,12 +152,125 @@ func (h CodecHeaders) h264WithoutChroma() (without bool, err error) {
 		if r.err != nil {
 			return false, fmt.Errorf("a sequence parameter set: %w", r.err)
 		}
-		read = true
 	}
-	if !read {
+	if len(sets) == 0 {
 		return false, errors.New("no sequence parameter set in its headers")
 	}
 	return without, nil
+}
+
+// h264VAAPIProfile tells whether ffmpeg hands the pictures of an H.264 stream to VA-API, from the profile of the
+// sequence parameter sets of its headers: Main, High and the Constrained Baseline that Baseline streams nearly always
+// are, all in 8-bit 4:2:0. The others say more than 8 bits, 4:2:2 or 4:4:4: a lossless stream of libx264 is High 4:4:4
+// Predictive whatever its chroma. High 10, which ffmpeg offers to the driver, is left to the CPU too: no driver taking
+// it was run.
+func (h CodecHeaders) h264VAAPIProfile() bool {
+	const baseline, main, high, constrained = 66, 77, 100, 0x40
+	sets := h.h264SequenceSets()
+	for _, nal := range sets {
+		if len(nal) < 3 {
+			return false
+		}
+		if profile := nal[1]; profile != main && profile != high && (profile != baseline || nal[2]&constrained == 0) {
+			return false
+		}
+	}
+	return len(sets) > 0
+}
+
+// The largest H.264 pictures given to VA-API: their sides, and how many macroblocks (16x16) they hold, those of a
+// 4096x2304 picture, the most any level up to 5.2 allows (ITU-T H.264, table A-1).
+const (
+	h264VAAPIMaxSide        = 4096
+	h264VAAPIMaxMacroblocks = 36864
+)
+
+// h264VAAPISize tells whether the pictures of an H.264 stream are of a size VA-API is given: every sequence parameter
+// set of its headers must say so. The size is the coded one, in whole macroblocks, before the crop of the stream: it is
+// what the GPU decodes, and ffprobe prints the other (1080 rows where a 1920x1080 stream has 1088). Headers holding no
+// sequence parameter set, or one that can not be read, are an error, not an answer.
+func (h CodecHeaders) h264VAAPISize() (taken bool, err error) {
+	sets := h.h264SequenceSets()
+	if len(sets) == 0 {
+		return false, errors.New("no sequence parameter set in its headers")
+	}
+	taken = true
+	for _, nal := range sets {
+		width, height, err := h264CodedSize(nal)
+		if err != nil {
+			return false, fmt.Errorf("a sequence parameter set: %w", err)
+		}
+		if width > h264VAAPIMaxSide || height > h264VAAPIMaxSide || width/16*(height/16) > h264VAAPIMaxMacroblocks {
+			taken = false
+		}
+	}
+	return
+}
+
+// h264CodedSize reads in a sequence parameter set the size its pictures are coded at, a multiple of 16 on each side and
+// of 32 in height where a field can be coded apart (ITU-T H.264, 7.3.2.1.1 and 7.4.2.1.1).
+func h264CodedSize(nal []byte) (width, height int, err error) {
+	const highestCode = 1<<32 - 2 // of any of its numbers
+	r := bitReader{data: removeEmulationPrevention(nal[1:])}
+	profile := r.bits(8)
+	r.skip(16)      // its constraints and the level
+	r.expGolomb(31) // the id
+	if slices.Contains(h264ChromaProfiles, profile) {
+		lists := 8
+		if r.expGolomb(3) == 3 { // the chroma format
+			r.skip(1) // three planes coded apart
+			lists = 12
+		}
+		r.expGolomb(6)      // the depth of the luma
+		r.expGolomb(6)      // the depth of the chroma
+		r.skip(1)           // the lossless transform bypass
+		if r.bits(1) == 1 { // scaling matrices
+			for i := range lists {
+				if r.bits(1) == 0 {
+					continue
+				}
+				coefficients := 16
+				if i >= 6 {
+					coefficients = 64
+				}
+				// each is the difference from the last one, and a zero ends the list
+				for last := 8; coefficients > 0 && r.err == nil; coefficients-- {
+					if last = (last + r.signedExpGolomb() + 256) % 256; last == 0 {
+						break
+					}
+				}
+			}
+		}
+	}
+	r.expGolomb(12) // the length of the frame numbers
+	switch r.expGolomb(2) {
+	case 0: // the length of the picture order counts
+		r.expGolomb(12)
+	case 1:
+		r.skip(1)
+		r.expGolomb(highestCode)
+		r.expGolomb(highestCode)
+		for range r.expGolomb(255) {
+			r.expGolomb(highestCode)
+		}
+	}
+	r.expGolomb(highestCode) // the reference frames
+	r.skip(1)                // gaps in the frame numbers
+	columns, rows := r.expGolomb(1<<16)+1, r.expGolomb(1<<16)+1
+	if r.bits(1) == 0 { // the rows are those of a field
+		rows *= 2
+	}
+	return int(columns) * 16, int(rows) * 16, r.err
+}
+
+// h264SequenceSets gives the sequence parameter sets of the headers of an H.264 stream, those of the record of a
+// container or, where it has none, of the units ffprobe takes from the first packets.
+func (h CodecHeaders) h264SequenceSets() [][]byte {
+	nals := h.sets
+	if !h.ParameterSets() {
+		nals = cutAnnexB(h.extradata)
+	}
+	return slices.DeleteFunc(slices.Clone(nals), func(nal []byte) bool { return parameterSetKind(CodecVideoAVC, nal) != spsKind })
 }
 
 // Same tells whether the packets of a stream with the headers other decode with these ones: the same
@@ -619,6 +725,15 @@ func (r *bitReader) expGolomb(highest uint) uint {
 		return 0
 	}
 	return value
+}
+
+// signedExpGolomb reads a signed Exp-Golomb code (se(v)), from -128 to 128.
+func (r *bitReader) signedExpGolomb() int {
+	code := int(r.expGolomb(256))
+	if code%2 == 1 {
+		return code/2 + 1
+	}
+	return -code / 2
 }
 
 // parseAVCDecoderConfiguration reads an H.264 decoder configuration record (ISO/IEC 14496-15, avcC):

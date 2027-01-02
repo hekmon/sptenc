@@ -128,19 +128,23 @@ func hevcColorsEncoders(t *testing.T, ctx context.Context, named ...Encoder) {
 
 // plainEncode encodes two 10-bit pictures, as every encode of sptenc, with the encoder and none of sptenc's arguments,
 // and gives why it could not, nil when it did: what tells an encoder the machine does not have from arguments the
-// encoder refuses. Never nil for those it says nothing of: the VA-API and D3D12VA encoders, which take pictures uploaded
-// to a device such a command does not open, and hevc_videotoolbox without Apple silicon, where ffmpeg refuses it the
-// constant quality sptenc sets (-q:v).
+// encoder refuses. The VA-API ones, which take pictures on their device alone, are given them there. Never nil for those
+// it says nothing of: hevc_d3d12va, whose device such a command does not open, and hevc_videotoolbox without Apple
+// silicon, where ffmpeg refuses it the constant quality sptenc sets (-q:v).
 func plainEncode(t *testing.T, encoder Encoder) error {
 	t.Helper()
+	args, pictures := []string{"-loglevel", "error", "-nostdin"}, "testsrc2=size=320x192:rate=24,format=yuv420p10le"
 	switch {
-	case encoder == HEVCEncoderVAAPI, encoder == AV1EncoderVAAPI, encoder == HEVCEncoderD3D12VA:
+	case encoder == HEVCEncoderVAAPI, encoder == AV1EncoderVAAPI:
+		args = append(args, "-init_hw_device", "vaapi=va:"+VAAPIDefaultDevice, "-filter_hw_device", "va", "-f", "lavfi", "-i", pictures, "-vf", "format=p010le,hwupload")
+	case encoder == HEVCEncoderD3D12VA:
 		return errors.New("not tried without sptenc's arguments: it needs a device")
 	case encoder == HEVCEncoderVideoToolbox && runtime.GOARCH != "arm64":
 		return errors.New("no constant quality without Apple silicon")
+	default:
+		args = append(args, "-f", "lavfi", "-i", pictures)
 	}
-	if output, err := exec.CommandContext(t.Context(), FFMPEGBinary, "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
-		"testsrc2=size=320x192:rate=24,format=yuv420p10le", "-frames:v", "2", "-c:v", string(encoder), "-f", "null", "-").CombinedOutput(); err != nil {
+	if output, err := exec.CommandContext(t.Context(), FFMPEGBinary, append(args, "-frames:v", "2", "-c:v", string(encoder), "-f", "null", "-")...).CombinedOutput(); err != nil {
 		return fmt.Errorf("%w\n%s", err, output)
 	}
 	return nil

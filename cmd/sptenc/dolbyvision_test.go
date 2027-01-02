@@ -1095,7 +1095,7 @@ func dvKeptAfterLeadingPictures(t *testing.T, ctx context.Context, source string
 		fmt.Sprintf("profile 8.1 from source profile 8.1, RPUs as the source's, dovi_tool %s, mkvmerge %s", doviTool, mkvmerge))
 }
 
-// TestEncodeKeepsDolbyVisionHardware runs encode for real with hevc_nvenc and hevc_videotoolbox on the
+// TestEncodeKeepsDolbyVisionHardware runs encode for real with hevc_nvenc, hevc_vaapi and hevc_videotoolbox on the
 // profile 8.1 source, each skipped where it does not encode: the output carries the source's RPUs on
 // its frames.
 func TestEncodeKeepsDolbyVisionHardware(t *testing.T) {
@@ -1104,7 +1104,7 @@ func TestEncodeKeepsDolbyVisionHardware(t *testing.T) {
 	source := dvSource(t, ctx, t.TempDir(), "dv.mkv", dvProfile81)
 	rpus, _ := dvShownRPUs(t, ctx, source)
 	doviTool, mkvmerge := dvVersions(t)
-	for _, encoder := range []ffmpeg.Encoder{ffmpeg.HEVCEncoderNVEnc, ffmpeg.HEVCEncoderVideoToolbox} {
+	for _, encoder := range []ffmpeg.Encoder{ffmpeg.HEVCEncoderNVEnc, ffmpeg.HEVCEncoderVAAPI, ffmpeg.HEVCEncoderVideoToolbox} {
 		t.Run(string(encoder), func(t *testing.T) {
 			needsEncoder(t, ctx, encoder, source)
 			dir := t.TempDir()
@@ -1122,16 +1122,22 @@ func TestEncodeKeepsDolbyVisionHardware(t *testing.T) {
 }
 
 // needsEncoder skips the test unless the encoder encodes the clip on this machine, asked of ffmpeg alone: with
-// arguments of sptenc's, one the encoder refuses would skip the test instead of failing it. hevc_videotoolbox
-// is skipped without Apple silicon, where ffmpeg refuses it the constant quality sptenc sets (-q:v).
+// arguments of sptenc's, one the encoder refuses would skip the test instead of failing it. hevc_vaapi, which takes
+// pictures on its device alone, is given them there. hevc_videotoolbox is skipped without Apple silicon, where ffmpeg
+// refuses it the constant quality sptenc sets (-q:v).
 func needsEncoder(t *testing.T, ctx context.Context, encoder ffmpeg.Encoder, clip string) {
 	t.Helper()
 	if encoder == ffmpeg.HEVCEncoderVideoToolbox && runtime.GOARCH != "arm64" {
 		t.Skipf("%s has no constant quality without Apple silicon", encoder)
 	}
-	output := filepath.Join(t.TempDir(), "probe.mkv")
-	if said, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, "-loglevel", "error", "-nostdin", "-y", "-i", clip, "-map", "0:V:0",
-		"-frames:v", "2", "-c:v", string(encoder), output).CombinedOutput(); err != nil {
+	args := []string{"-loglevel", "error", "-nostdin", "-y"}
+	if encoder == ffmpeg.HEVCEncoderVAAPI {
+		args = append(args, "-init_hw_device", "vaapi=va:"+ffmpeg.VAAPIDefaultDevice, "-filter_hw_device", "va", "-i", clip, "-vf", "format=p010le,hwupload")
+	} else {
+		args = append(args, "-i", clip)
+	}
+	args = append(args, "-map", "0:V:0", "-frames:v", "2", "-c:v", string(encoder), filepath.Join(t.TempDir(), "probe.mkv"))
+	if said, err := exec.CommandContext(ctx, ffmpeg.FFMPEGBinary, args...).CombinedOutput(); err != nil {
 		t.Skipf("%s does not encode on this machine: %s\n%s", encoder, err, said)
 	}
 }

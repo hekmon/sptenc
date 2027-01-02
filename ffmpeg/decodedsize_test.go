@@ -194,6 +194,12 @@ func TestDecodedSize(t *testing.T) {
 		AV1EncoderNVEnc: func(input, output string) error {
 			return AV1NVEncEncodeQP(ctx, AV1NVEncEncodeQPConfig{Input: input, Output: output, Quantization: 80, FromZero: true})
 		},
+		HEVCEncoderVAAPI: func(input, output string) error {
+			return HEVCVAAPIEncodeQP(ctx, HEVCVAAPIEncodeQPConfig{Input: input, Output: output, Quantization: 20, FromZero: true})
+		},
+		AV1EncoderVAAPI: func(input, output string) error {
+			return AV1VAAPIEncodeQP(ctx, AV1VAAPIEncodeQPConfig{Input: input, Output: output, Quantization: 80, FromZero: true})
+		},
 	} {
 		t.Run(string(encoder), func(t *testing.T) {
 			hevcColorsEncoders(t, ctx, encoder, "libx264")

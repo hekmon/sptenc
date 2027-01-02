@@ -192,7 +192,7 @@ func (video *FFProbeBinaryStream) DecodedSize() (width, height int) {
 
 // keepsOnGPU tells whether the encoder functions of a GPU leave the pictures of video, of the file at input, on it from the
 // decoder dec to their encoder: where that decoder gives the pictures of a software decode, and no container crops them,
-// which ffmpeg does to pictures in memory alone (NVDEC's were seen to keep their size, VA-API's were not run). Turned
+// which ffmpeg does to pictures in memory alone (NVDEC's and VA-API's were seen to keep their size). Turned
 // ones are left as they are coded, and their encode declares the matrix.
 func keepsOnGPU(ctx context.Context, dec HWDecoderConfig, input string, video *FFProbeBinaryStream, debug func(string), runtimeError func(error)) bool {
 	return video.AppliedCropping() == FFProbeCropping{} && dec.decoding(ctx, input, video, debug, runtimeError).Enabled()

@@ -802,11 +802,13 @@ func AV1VAAPIEncodeQP(ctx context.Context, config AV1VAAPIEncodeQPConfig) (err e
 	// Auto-detect VA-API decode compatibility from input codec
 	// The same probe gives the chroma location of the input (see the bitstream filter below)
 	vaapidec := false
+	pixFmt := ""
 	chromaLocation := ""
 	var video *FFProbeBinaryStream // nil when the probe fails
 	if stats, err := GetStreamsInfos(ctx, GetStreamsInfosConfig{Path: config.Input}); err == nil {
 		if video = stats.VideoTrackSkippingCovers(); video != nil {
 			vaapidec = keepsOnGPU(ctx, HWDecoderConfig{VAAPIDec: true}, config.Input, video, config.Debug, config.RuntimeError)
+			pixFmt = video.PixFmt
 			chromaLocation = EncodeChromaLocation(video)
 		}
 	} else if config.RuntimeError != nil {
@@ -837,6 +839,8 @@ func AV1VAAPIEncodeQP(ctx context.Context, config AV1VAAPIEncodeQPConfig) (err e
 	args = append(args, "-i", config.Input)
 	if vaapidec {
 		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",scale_vaapi=format=p010le") // convert to 10bits if necessary while staying on the GPU between decode and encode
+	} else if !uploadedToVAAPI(pixFmt) {
+		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",format=p010le,hwupload") // converted on the CPU, what is uploaded being what the encoder takes (see uploadedToVAAPI)
 	} else {
 		args = append(args, "-vf", encodeTimestamps(config.FromZero)+",hwupload,scale_vaapi=format=p010le") // perform the 10bits conversion on GPU for performance (as we are going to use vaapi encode)
 	}

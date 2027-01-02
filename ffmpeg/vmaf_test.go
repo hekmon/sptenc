@@ -1171,11 +1171,11 @@ func TestVMAFComputeCAMBIWindow(t *testing.T) {
 	}
 }
 
-// TestVMAFComputeHardwareDecoded scores an encode decoded by NVDEC as it scores it decoded in
+// TestVMAFComputeHardwareDecoded scores an encode decoded by NVDEC, and by VA-API, as it scores it decoded in
 // software, frame by frame: the pictures of a hardware decoder are handed back in the pixel format of
 // a software decode (see softwarePixelFormat). The reference is full range 4:4:4, the case where the
 // hardware decoded encode was converted into its format, not the reference into the encode's. Skipped
-// without NVDEC or libx265.
+// without libx265, and each decoder where there is none.
 func TestVMAFComputeHardwareDecoded(t *testing.T) {
 	if _, err := exec.LookPath(FFMPEGBinary); err != nil {
 		t.Skipf("%s not found: %s", FFMPEGBinary, err)
@@ -1194,11 +1194,7 @@ func TestVMAFComputeHardwareDecoded(t *testing.T) {
 			t.Skipf("can not make the clips (libx265 needed): %s\n%s", err, output)
 		}
 	}
-	if output, err := exec.CommandContext(ctx, FFMPEGBinary, "-loglevel", "error", "-nostdin", "-hwaccel", "cuda",
-		"-hwaccel_output_format", "cuda", "-i", encode, "-f", "null", "-").CombinedOutput(); err != nil {
-		t.Skipf("NVDEC does not decode the encode here: %s\n%s", err, output)
-	}
-	compute := func(nvdec bool) []float64 {
+	compute := func(t *testing.T, dec HWDecoderConfig) []float64 {
 		report, err := VMAFCompute(ctx, VMAFComputeConfig{
 			ReferencePath:   reference,
 			DistortedPath:   encode,
@@ -1208,13 +1204,13 @@ func TestVMAFComputeHardwareDecoded(t *testing.T) {
 			Model:           VMAFModelFHD,
 			ModelCAMBI:      true,
 			Measures:        VMAFMeasures{Fidelity: true},
-			HWDecoderConfig: HWDecoderConfig{NVDec: nvdec},
+			HWDecoderConfig: dec,
 		})
 		if errors.Is(err, ErrVMAFModelUnavailable) {
 			t.Skipf("the libvmaf of %s does not know %s: %s", FFMPEGBinary, VMAFModelFHD, err)
 		}
 		if err != nil {
-			t.Fatalf("VMAF (NVDEC %t): %s", nvdec, err)
+			t.Fatalf("VMAF (%s): %s", dec.Name(), err)
 		}
 		scores := make([]float64, len(report.Frames))
 		for i, frame := range report.Frames {
@@ -1222,8 +1218,22 @@ func TestVMAFComputeHardwareDecoded(t *testing.T) {
 		}
 		return scores
 	}
-	if software, nvdec := compute(false), compute(true); !slices.Equal(nvdec, software) {
-		t.Errorf("decoded by NVDEC, the encode scores\n%v\ndecoded in software\n%v", nvdec, software)
+	for _, tc := range []struct {
+		dec  HWDecoderConfig
+		args []string // ffmpeg's, which fail without the decoder
+	}{
+		{HWDecoderConfig{NVDec: true}, []string{"-hwaccel", "cuda", "-hwaccel_output_format", "cuda"}},
+		{HWDecoderConfig{VAAPIDec: true, VAAPIDevice: VAAPIDefaultDevice}, []string{"-hwaccel", "vaapi", "-hwaccel_device", VAAPIDefaultDevice, "-hwaccel_output_format", "vaapi"}},
+	} {
+		t.Run(tc.dec.Name(), func(t *testing.T) {
+			args := append(append([]string{"-loglevel", "error", "-nostdin"}, tc.args...), "-i", encode, "-f", "null", "-")
+			if output, err := exec.CommandContext(ctx, FFMPEGBinary, args...).CombinedOutput(); err != nil {
+				t.Skipf("%s does not decode the encode here: %s\n%s", tc.dec.Name(), err, output)
+			}
+			if software, hardware := compute(t, HWDecoderConfig{}), compute(t, tc.dec); !slices.Equal(hardware, software) {
+				t.Errorf("decoded by %s, the encode scores\n%v\ndecoded in software\n%v", tc.dec.Name(), hardware, software)
+			}
+		})
 	}
 }
 
